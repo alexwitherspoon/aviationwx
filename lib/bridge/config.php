@@ -24,7 +24,7 @@ function bridgeConfigAllowedFields(): array
  */
 function bridgeCacheBackedWeatherSourceTypes(): array
 {
-    return ['davis_weatherlink_live', 'tempest_udp', 'davis_weatherlink_ip'];
+    return ['davis_weatherlink_live', 'tempest_udp', 'davis_weatherlink_ip', 'mqtt'];
 }
 
 /**

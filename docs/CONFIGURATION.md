@@ -615,6 +615,7 @@ All weather sources are configured in a unified `weather_sources` array. Sources
 | `davis_weatherlink_live` | Davis WeatherLink Live via bridge push cache (`awxb_` key + enable row) | Adapter rate (typically ≤10s; ≤1 Hz ceiling) |
 | `tempest_udp` | WeatherFlow Tempest via bridge UDP push cache (`awxb_` key + enable row) | Up to 1 report per minute (obs_st) |
 | `davis_weatherlink_ip` | Legacy Davis WeatherLinkIP via bridge LOOP1 pull cache (`awxb_` key + enable row) | One poll per 60s (bridge floor); console clock framed to UTC |
+| `mqtt` | MQTT broker publish via bridge subscriber (canonical schema; `awxb_` key + enable row) | Up to 1 Hz (bridge thin) |
 | `wifilogger` | Davis station via WiFiLogger direct upload (`awxu_` token + wid/MAC) | Configurable push interval (see below) |
 | `madis_hfmetar` | NOAA MADIS HFMETAR (Federal ASOS, 5-minute marks; co-located only) | ~5 minutes (marks) |
 
@@ -667,6 +668,25 @@ Cache-backed bridge types live in `lib/bridge/weather-store.php` and `lib/weathe
 | `davis_weatherlink_ip` | Vantage serial over TCP, GETTIME + LOOP1 pull | temperature, humidity, pressure (station, inHg), wind, daily rain | LOOP1 ships no dewpoint and no gust (that is LOOP2); both stay unset rather than invented. Console clock framed to UTC (naive wall clock) |
 
 **Station clock policy:** observed_at must be a UTC instant. A source that emits a naive wall clock (a console clock with no timezone) is framed by alignment against UTC and the airport's timezone: aligned to UTC it is used as-is; aligned to the site timezone it is identified as local and normalized to UTC via the timezone at that instant (DST-aware, so no fixed offset); a value matching neither frame is unidentifiable and the observation fails closed until the console clock is corrected. Sources that emit no time rely on the bridge arrival stamp as the proxy. The recency tolerance exceeds the bridge replay window (10 minutes) so catch-up reposts are never dropped.
+
+**MQTT canonical schema:** an `mqtt` source expects the publisher to emit this exact JSON shape (all fields optional; unknown keys are ignored). Units are aviation-native so no conversion happens core-side. `observed_at` is the bridge's message arrival time, per the MQTT push exception.
+
+```json
+{
+  "temperature_c": 21.5,
+  "humidity": 55,
+  "pressure_inhg": 30.01,
+  "wind_kt": 12,
+  "gust_kt": 18,
+  "wind_dir_deg": 270,
+  "precip_in": 0.03
+}
+```
+
+- `temperature_c` air temperature in C; `humidity` relative humidity in %; `pressure_inhg` sea-level barometer in inHg.
+- `wind_kt` / `gust_kt` in knots; `wind_dir_deg` true-north degrees (360 reads as 0).
+- `precip_in` daily precipitation accumulation in inches.
+- Values outside sane instrument ranges are dropped per field (a metric-misconfigured payload cannot become plausible weather). Bounds: temperature -80 to 65 C; humidity 0 to 100; pressure 10 to 32 inHg; wind and gust 0 to 217 kt; precipitation 0 to 20 in; direction 0 to 360 (360 reads as 0).
 
 ```json
 "bridges": [
