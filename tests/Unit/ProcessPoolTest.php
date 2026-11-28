@@ -254,6 +254,39 @@ exit(1);
     }
 
     /**
+     * A worker that crashes by a non-stop signal (SIGSEGV) is still a
+     * failure, not a cancel: the wrappers report the death as 128 + 11
+     * (139), which the stop-signal check must not match.
+     */
+    public function testWorkerCrashSignalStillCountsAsFailed()
+    {
+        if (!function_exists('posix_kill')) {
+            $this->markTestSkipped('posix extension not available');
+        }
+        if (!is_writable(__DIR__ . '/../../scripts')) {
+            $this->markTestSkipped('scripts directory not writable in this environment');
+        }
+
+        $script = $this->makeWorkerScript('<?php
+if (php_sapi_name() === "cli" && $argv[1] === "--worker") {
+    usleep(200000);
+    posix_kill(getmypid(), SIGSEGV);
+    sleep(30);
+}
+exit(1);
+');
+
+        $pool = new ProcessPool(1, 10, basename($script), 'test-123');
+        $pool->addJob(['crash']);
+
+        $stats = $pool->waitForAll();
+
+        $this->assertSame(1, $stats['failed'], 'Crash-signal death should count as failed');
+        $this->assertSame(0, $stats['canceled'], 'Crash-signal death should not count as canceled');
+        $this->assertSame(0, $stats['completed']);
+    }
+
+    /**
      * A worker that self-times-out (exit 124, the SIGALRM handler's code)
      * counts as timed out, not failed.
      */

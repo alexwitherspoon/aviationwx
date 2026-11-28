@@ -66,6 +66,8 @@ class WorkerTimeoutHeartbeatTest extends TestCase
         file_put_contents($script, '<?php
 require_once ' . var_export(dirname(__DIR__, 2) . '/lib/worker-timeout.php', true) . ';
 initWorkerTimeout(30, null);
+echo "ready\n";
+fflush(STDOUT);
 while (true) {
     usleep(100000);
 }
@@ -76,8 +78,23 @@ while (true) {
         $this->assertIsResource($proc, 'worker process should start');
 
         try {
-            // Give initWorkerTimeout a moment to install the handlers
-            usleep(300000);
+            // Wait for the handlers to be installed before signaling. A fixed
+            // delay can race a loaded runner; the readiness marker cannot.
+            stream_set_blocking($pipes[1], false);
+            $deadline = microtime(true) + 10;
+            $startup = '';
+            while (strpos($startup, "ready\n") === false && microtime(true) < $deadline) {
+                $chunk = fread($pipes[1], 1024);
+                if ($chunk === false || $chunk === '') {
+                    if (feof($pipes[1])) {
+                        break;
+                    }
+                    usleep(50000);
+                    continue;
+                }
+                $startup .= $chunk;
+            }
+            $this->assertStringContainsString('ready', $startup, 'worker should install its handlers before being signaled');
 
             $pid = proc_get_status($proc)['pid'] ?? 0;
             $this->assertGreaterThan(0, $pid);

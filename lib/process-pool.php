@@ -349,12 +349,14 @@ class ProcessPool {
                         'exit_code' => $exitCode,
                         'elapsed' => $elapsed
                     ], 'app');
-                } elseif ($exitCode < 0 || ($exitCode >= 128 && $exitCode <= 165)) {
-                    // Killed from outside, not a worker fault. Negative means the
-                    // child died by signal (container teardown); 128..165 is the
-                    // 128+signum encoding that survives the timeout/nice wrappers
-                    // (143 = SIGTERM cancel, 137 = SIGKILL). No worker exits in
-                    // that band; PHP fatals (255) and self-timeouts (124) do not.
+                } elseif ($this->deathIsStopSignal($exitCode, $status)) {
+                    // Killed by a container-stop signal, not a worker fault.
+                    // 143/137 are the 128+signum encodings of SIGTERM/SIGKILL
+                    // that survive the timeout/nice wrappers; a negative exit
+                    // code with termsig 15 or 9 means the wrapper itself was
+                    // signaled (PHP reports signaled children as -1). A worker
+                    // that crashes (SIGSEGV 139, SIGABRT 134, ...) falls into
+                    // the failure branch below so its output is logged.
                     $stats['canceled']++;
                     aviationwx_log('info', 'process pool: worker canceled by signal', [
                         'invocation_id' => $this->invocationId,
@@ -386,7 +388,30 @@ class ProcessPool {
             }
         }
     }
-    
+
+    /**
+     * True when the death came from a container-stop signal (SIGTERM/SIGKILL),
+     * not from a worker fault.
+     *
+     * Encoded form: 143 (128+SIGTERM) or 137 (128+SIGKILL), what the
+     * timeout/nice wrappers report when the worker dies by a stop signal.
+     * Raw form: the wrapper itself was signaled; PHP reports that as a
+     * negative exit code with the signum in termsig. Any other signal stays
+     * a failure.
+     *
+     * @param int $exitCode Exit code from proc_get_status()
+     * @param array $status proc_get_status() result for the child
+     * @return bool
+     */
+    private function deathIsStopSignal($exitCode, array $status) {
+        if ($exitCode === 143 || $exitCode === 137) {
+            return true;
+        }
+        return $exitCode < 0
+            && !empty($status['signaled'])
+            && ($status['termsig'] === SIGTERM || $status['termsig'] === SIGKILL);
+    }
+
     /**
      * Close all pipes for a worker
      * 
