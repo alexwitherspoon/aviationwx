@@ -54,12 +54,25 @@ exit(1);
         $this->extraScripts[] = $path;
         return $path;
     }
+
+    /**
+     * Skip tests that spawn real workers when the pool's pinned interpreter
+     * is not present (bare CI hosts). In the repo's Docker test container
+     * the workers run for real.
+     */
+    private function requireWorkerPhp(): void
+    {
+        if (!ProcessPool::workerPhpAvailable()) {
+            $this->markTestSkipped('pool worker php (' . ProcessPool::WORKER_PHP . ') not available in this environment');
+        }
+    }
     
     /**
      * Test that process pool prevents duplicate jobs
      */
     public function testPreventsDuplicateJobs()
     {
+        $this->requireWorkerPhp();
         $pool = new ProcessPool(2, 5, basename($this->testScript), 'test-123');
         
         // Add same job twice
@@ -77,6 +90,7 @@ exit(1);
      */
     public function testRespectsMaxWorkers()
     {
+        $this->requireWorkerPhp();
         $pool = new ProcessPool(2, 5, basename($this->testScript), 'test-123');
         
         // Add 3 jobs with max 2 workers
@@ -101,6 +115,7 @@ exit(1);
      */
     public function testWorkersCleanedUp()
     {
+        $this->requireWorkerPhp();
         $pool = new ProcessPool(5, 10, basename($this->testScript), 'test-123');
         
         $pool->addJob(['job1']);
@@ -123,6 +138,7 @@ exit(1);
      */
     public function testWorkerTimeout()
     {
+        $this->requireWorkerPhp();
         // Create a script that hangs in scripts directory
         $scriptsDir = __DIR__ . '/../../scripts';
         $hangScript = $scriptsDir . '/test_hang_' . uniqid() . '.php';
@@ -163,6 +179,7 @@ exit(1);
      */
     public function testWorkerTerminatedBySignalCountsAsCanceled()
     {
+        $this->requireWorkerPhp();
         if (!function_exists('posix_kill')) {
             $this->markTestSkipped('posix extension not available');
         }
@@ -196,6 +213,7 @@ exit(1);
      */
     public function testWorkerWrapperChainKilledBySignalCountsAsCanceled()
     {
+        $this->requireWorkerPhp();
         if (!function_exists('posix_kill') || !function_exists('posix_getppid')) {
             $this->markTestSkipped('posix extension not available');
         }
@@ -243,6 +261,7 @@ exit(1);
      */
     public function testWorkerFailureStillCountsAsFailed()
     {
+        $this->requireWorkerPhp();
         $pool = new ProcessPool(1, 10, basename($this->testScript), 'test-123');
         $pool->addJob(['fail']);
 
@@ -260,6 +279,7 @@ exit(1);
      */
     public function testWorkerCrashSignalStillCountsAsFailed()
     {
+        $this->requireWorkerPhp();
         if (!function_exists('posix_kill')) {
             $this->markTestSkipped('posix extension not available');
         }
@@ -292,6 +312,7 @@ exit(1);
      */
     public function testWorkerSelfTimeoutCountsAsTimedOut()
     {
+        $this->requireWorkerPhp();
         if (!is_writable(__DIR__ . '/../../scripts')) {
             $this->markTestSkipped('scripts directory not writable in this environment');
         }

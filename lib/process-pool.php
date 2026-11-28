@@ -21,13 +21,29 @@ require_once __DIR__ . '/logger.php';
  * unified-webcam-worker.php) for parallel worker execution.
  */
 class ProcessPool {
+    /**
+     * Interpreter used to spawn workers. Pinned to the image's CLI binary
+     * because a pool can be created from a web request (fetch-weather.php's
+     * main path), where PHP_BINARY is the FPM binary and cannot run workers.
+     */
+    public const WORKER_PHP = '/usr/local/bin/php';
+
     private $maxWorkers;
     private $timeout;
     private $workers = [];
     private $activeJobs = []; // Track active jobs by key to prevent duplicates
     private $scriptName;
     private $invocationId;
-    
+
+    /**
+     * Whether the worker interpreter is present in this environment.
+     *
+     * @return bool
+     */
+    public static function workerPhpAvailable(): bool {
+        return is_executable(self::WORKER_PHP);
+    }
+
     /**
      * @param int $maxWorkers Maximum number of concurrent workers
      * @param int $timeout Timeout in seconds for each worker
@@ -197,7 +213,7 @@ class ProcessPool {
         $workerArgv[] = 'nice';
         $workerArgv[] = '-n';
         $workerArgv[] = (string)$workerNice;
-        $workerArgv[] = '/usr/local/bin/php';
+        $workerArgv[] = self::WORKER_PHP;
         $workerArgv[] = $scriptPath;
         $workerArgv[] = '--worker';
         
