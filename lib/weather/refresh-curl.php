@@ -82,20 +82,21 @@ function weatherCurlExecWithSignalDispatch(\CurlHandle $ch): array
         }
     } while ($stillRunning > 0);
 
-    // The transport error lives on the multi info entry, not on the handle:
-    // curl_error() is still empty after a failed multi transfer.
+    // The transport error code lives on the multi info entry, not on the
+    // handle: curl_error() is still empty after a failed multi transfer,
+    // and the entry's msg field is the completion constant (CURLMSG_DONE),
+    // not text.
     $error = curl_error($ch);
     $failed = false;
+    $failedCode = 0;
     while (($info = curl_multi_info_read($mh)) !== false) {
         if (($info['result'] ?? 0) !== CURLE_OK) {
             $failed = true;
-            if (($info['msg'] ?? '') !== '') {
-                $error = $info['msg'];
-            }
+            $failedCode = (int) $info['result'];
         }
     }
     if ($failed && $error === '') {
-        $error = 'curl multi transfer failed';
+        $error = curl_strerror($failedCode);
     }
 
     $body = $failed ? false : curl_multi_getcontent($ch);

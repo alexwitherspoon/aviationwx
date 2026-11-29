@@ -23,7 +23,17 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
     {
         $docRoot = sys_get_temp_dir() . '/wrefresh_' . bin2hex(random_bytes(4));
         mkdir($docRoot, 0777, true);
-        file_put_contents($docRoot . '/weather.php', '<?php sleep(' . $holdSeconds . '); echo "late";');
+        // The endpoint writes the ?marker= file before its sleep, so a test
+        // can synchronize on request acceptance instead of on the worker's
+        // readiness marker (which prints before the request is sent).
+        $serverScript = '<?php' . "\n"
+            . '$marker = isset($_GET["marker"]) ? (string) $_GET["marker"] : "";' . "\n"
+            . 'if ($marker !== "") {' . "\n"
+            . '    @file_put_contents($marker, "1");' . "\n"
+            . '}' . "\n"
+            . 'sleep(' . $holdSeconds . ');' . "\n"
+            . 'echo "late";';
+        file_put_contents($docRoot . '/weather.php', $serverScript);
 
         $serverPipes = [];
         $server = proc_open([PHP_BINARY, '-S', '127.0.0.1:0', '-t', $docRoot], [
@@ -97,6 +107,7 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
 
         $this->assertFalse($result['body']);
         $this->assertSame(0, $result['http_code']);
+        $this->assertIsString($result['error']);
         $this->assertNotSame('', $result['error']);
     }
 
@@ -115,6 +126,7 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
         }
 
         [$server, $serverPipes, $baseUrl, $docRoot] = $this->startHoldingServer(5);
+        $marker = sys_get_temp_dir() . '/wrefresh_marker_' . bin2hex(random_bytes(4));
 
         $worker = sys_get_temp_dir() . '/wrefresh_worker_' . bin2hex(random_bytes(4)) . '.php';
         file_put_contents($worker, '<?php
@@ -129,7 +141,7 @@ exit(1);
 ');
 
         $pipes = [];
-        $proc = proc_open([PHP_BINARY, $worker, $baseUrl . '/weather.php?airport=KXYZ'], [
+        $proc = proc_open([PHP_BINARY, $worker, $baseUrl . '/weather.php?airport=KXYZ&marker=' . rawurlencode($marker)], [
             1 => ['pipe', 'w'],
             2 => ['pipe', 'w'],
         ], $pipes);
@@ -155,8 +167,19 @@ exit(1);
             }
             $this->assertStringContainsString('ready', $startup, 'worker should install its handlers before the transfer starts');
 
-            // Transfer is in flight; the held response would take 5s to arrive.
-            usleep(2000000);
+            // Synchronize on request acceptance, not on ready: the held
+            // endpoint writes the marker before its sleep, so the hold's
+            // clock starts when the marker appears.
+            $acceptedBy = microtime(true) + 10;
+            while (!file_exists($marker) && microtime(true) < $acceptedBy) {
+                usleep(20000);
+            }
+            $this->assertFileExists($marker, 'held endpoint should accept the request before the signal');
+
+            // 0.5s after acceptance, roughly 4.5s of the hold remain, so a
+            // worker that waits out the response cannot exit within the
+            // assertion below.
+            usleep(500000);
 
             $pid = proc_get_status($proc)['pid'] ?? 0;
             $this->assertGreaterThan(0, $pid);
@@ -171,7 +194,7 @@ exit(1);
             $status = proc_get_status($proc);
             $this->assertFalse($status['running'], 'worker should exit after SIGTERM');
             $this->assertSame(143, $status['exitcode'], 'trapped SIGTERM should exit 143 mid-transfer');
-            $this->assertLessThan(3.0, $elapsed, 'trap should fire mid-transfer, not after the 5s response completes');
+            $this->assertLessThan(1.0, $elapsed, 'trap should fire mid-transfer, not after the remaining hold completes');
         } finally {
             if (is_resource($proc)) {
                 proc_close($proc);
@@ -181,6 +204,7 @@ exit(1);
                 proc_close($server);
             }
             @unlink($worker);
+            @unlink($marker);
             @unlink($docRoot . '/weather.php');
             @rmdir($docRoot);
         }
