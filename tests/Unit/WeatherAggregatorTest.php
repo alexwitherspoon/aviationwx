@@ -49,7 +49,8 @@ class WeatherAggregatorTest extends TestCase {
         ?int $obsTime = null,
         ?string $metarStationId = null,
         ?string $stationId = null,
-        ?array $metarFieldCompleteness = null
+        ?array $metarFieldCompleteness = null,
+        ?array $sourceHealth = null
     ): WeatherSnapshot {
         $obsTime = $obsTime ?? $this->now;
         
@@ -97,7 +98,8 @@ class WeatherAggregatorTest extends TestCase {
             isValid: true,
             metarStationId: $metarStationId,
             stationId: $stationId,
-            metarFieldCompleteness: $metarFieldCompleteness
+            metarFieldCompleteness: $metarFieldCompleteness,
+            sourceHealth: $sourceHealth
         );
     }
     
@@ -161,6 +163,40 @@ class WeatherAggregatorTest extends TestCase {
         // Check attribution
         $this->assertEquals('tempest', $result['_field_source_map']['temperature']);
         $this->assertEquals('tempest', $result['_field_source_map']['wind_speed']);
+    }
+    
+    public function testSourceHealth_CollectedPerSourceType(): void {
+        $healthy = $this->createSnapshot('tempest', [
+            'temperature' => 20.5,
+            'humidity' => 75,
+            'pressure' => 29.92,
+        ], null, null, null, null, [
+            'sensor_alive' => true,
+            'logger_alive' => true,
+            'reason' => '',
+        ]);
+        $degraded = $this->createSnapshot('ambient', [
+            'pressure' => 29.24,
+        ], null, null, null, null, [
+            'sensor_alive' => false,
+            'logger_alive' => true,
+            'reason' => 'sensor_silent',
+        ]);
+        // A source without a health atom (for example a metar-only snapshot) must not appear.
+        $noAtom = $this->createSnapshot('metar', [
+            'visibility' => 10,
+        ]);
+
+        $aggregator = new WeatherAggregator($this->now);
+        $result = $aggregator->aggregate([$healthy, $degraded, $noAtom]);
+
+        $this->assertArrayHasKey('_source_health', $result);
+        $this->assertArrayNotHasKey('metar', $result['_source_health']);
+        $this->assertSame(
+            ['sensor_alive' => true, 'logger_alive' => true, 'reason' => ''],
+            $result['_source_health']['tempest']
+        );
+        $this->assertSame('sensor_silent', $result['_source_health']['ambient']['reason']);
     }
     
     public function testWindGroupMustBeComplete(): void {

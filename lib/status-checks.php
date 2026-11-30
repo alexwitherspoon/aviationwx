@@ -31,6 +31,23 @@ require_once __DIR__ . '/notam-health.php';
 require_once __DIR__ . '/weather/outage-detection.php';
 
 /**
+ * Human-readable copy for a sensor/logger health reason code (issue #455).
+ *
+ * @param string $reason Reason code from a sourceHealth atom ('', 'sensor_silent', 'station_silent')
+ * @return string Display message; empty when the source is healthy
+ */
+function getSourceHealthReasonMessage(string $reason): string {
+    switch ($reason) {
+        case 'sensor_silent':
+            return 'Outdoor sensor not reporting';
+        case 'station_silent':
+            return 'No sensor or logger data';
+        default:
+            return '';
+    }
+}
+
+/**
  * Check system health
  * 
  * @return array {
@@ -1333,6 +1350,18 @@ function checkAirportHealth(string $airportId, array $airport): array {
     
     $sourceTimestamps = getSourceTimestamps($airportId, $airport);
     
+    // Per-source sensor/logger health (issue #455). The weather cache carries a
+    // sourceHealth atom per source; read it so a degraded station (logger alive,
+    // sensor silent) does not render as fully healthy when the upload is fresh.
+    $weatherCacheFile = getWeatherCachePath($airportId);
+    $sourceHealthMap = [];
+    if (file_exists($weatherCacheFile)) {
+        $weatherCacheData = @json_decode(@file_get_contents($weatherCacheFile), true);
+        if (is_array($weatherCacheData)) {
+            $sourceHealthMap = $weatherCacheData['_source_health'] ?? [];
+        }
+    }
+
     $weatherRefresh = isset($airport['weather_refresh_seconds']) 
         ? intval($airport['weather_refresh_seconds']) 
         : getDefaultWeatherRefresh();
@@ -1460,6 +1489,28 @@ function checkAirportHealth(string $airportId, array $airport): array {
             }
         }
         
+        // Sensor/logger split (issue #455): a primary on-site station whose
+        // logger uploads but whose sensor is silent is degrading even when the
+        // upload is fresh. Surface it and drop the airport to degraded.
+        $primaryHealth = $sourceHealthMap[$sourceType] ?? null;
+        $primaryHealthComplete = is_array($primaryHealth)
+            && array_key_exists('sensor_alive', $primaryHealth)
+            && array_key_exists('logger_alive', $primaryHealth)
+            && !empty($primaryHealth['sensor_alive']);
+        if (!$primaryHealthComplete && is_array($primaryHealth)) {
+            $sensorSilentMessage = getSourceHealthReasonMessage((string) ($primaryHealth['reason'] ?? ''));
+            if ($sensorSilentMessage !== '') {
+                if ($primaryMessage === '') {
+                    $primaryMessage = $sensorSilentMessage;
+                } else {
+                    $primaryMessage .= ' - ' . $sensorSilentMessage;
+                }
+                if ($primaryStatus === 'operational') {
+                    $primaryStatus = 'degraded';
+                }
+            }
+        }
+
         $weatherSources[] = [
             'name' => $sourceName,
             'status' => $primaryStatus,
