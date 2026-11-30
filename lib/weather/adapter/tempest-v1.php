@@ -157,6 +157,21 @@ class TempestAdapter {
         $obsTime = $parsed['obs_time'] ?? time();
         $source = self::SOURCE_TYPE;
         
+        // Sensor/logger split (issue #455). A timestamp-only heartbeat upload
+        // means the logger is alive but the ST sensor is silent; the snapshot
+        // stays valid so stale-but-uploaded data is not invented, and the
+        // shared surfacing PR renders the degraded state from these flags.
+        $sensorAlive = $parsed['_sensor_alive'] ?? false;
+        $loggerAlive = $parsed['_logger_alive'] ?? false;
+        $sourceHealth = [
+            'sensor_alive' => $sensorAlive,
+            'logger_alive' => $loggerAlive,
+            'reason' => $sensorAlive ? '' : ($loggerAlive ? 'sensor_silent' : 'station_silent'),
+        ];
+        if (($parsed['_battery_volts'] ?? null) !== null) {
+            $sourceHealth['battery_volts'] = (float) $parsed['_battery_volts'];
+        }
+
         return new WeatherSnapshot(
             source: $source,
             fetchTime: time(),
@@ -177,7 +192,8 @@ class TempestAdapter {
             visibility: WeatherReading::null($source), // Tempest doesn't provide visibility
             ceiling: WeatherReading::null($source),    // Tempest doesn't provide ceiling
             cloudCover: WeatherReading::null($source), // Tempest doesn't provide cloud cover
-            isValid: true
+            isValid: true,
+            sourceHealth: $sourceHealth
         );
     }
 }
@@ -293,6 +309,10 @@ function tempestObsStRowToStationObservationAssoc(array $row): ?array {
     }
     if (isset($row[18]) && is_numeric($row[18])) {
         $assoc['precip_accum_local_day_final'] = (float) $row[18];
+    }
+    if (isset($row[16]) && is_numeric($row[16])) {
+        // Battery voltage, observed live at 2.63 V on a healthy ST device.
+        $assoc['battery_volts'] = (float) $row[16];
     }
     return $assoc;
 }
@@ -496,8 +516,8 @@ function parseTempestResponse($response): ?array {
     if ($gustSpeedKts !== null) {
         $peakGust = $gustSpeedKts;
     }
-    
-    return [
+
+    $result = [
         'temperature' => isset($obs['air_temperature']) ? $obs['air_temperature'] : null, // Celsius
         'humidity' => isset($obs['relative_humidity']) ? $obs['relative_humidity'] : null,
         'pressure' => $pressureInHg, // sea level pressure in inHg
@@ -513,6 +533,16 @@ function parseTempestResponse($response): ?array {
         'peak_gust' => $peakGust,
         'obs_time' => $obsTime, // Observation time when weather was actually measured
     ];
+
+    // Sensor/logger split (issue #455). sensor_alive reuses the same gate as
+    // the device fallback trigger, so a payload is either sensor-full enough to
+    // serve directly or flagged sensor_silent here; the two paths cannot
+    // disagree. logger_alive only needs a timestamp, which any valid upload has.
+    $result['_sensor_alive'] = tempestParsedObservationHasUsableSensorFields($result);
+    $result['_logger_alive'] = $obsTime !== null;
+    $result['_battery_volts'] = isset($obs['battery_volts']) && is_numeric($obs['battery_volts']) ? (float) $obs['battery_volts'] : null;
+
+    return $result;
 }
 
 /**
