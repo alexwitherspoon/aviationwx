@@ -122,6 +122,19 @@ class AmbientAdapter {
         
         $hasCompleteWind = $parsed['wind_speed'] !== null && $parsed['wind_direction'] !== null;
         
+        // Sensor/logger split (issue #455): a logger-only payload is valid but the
+        // station is degraded. Emit the halves so the status page and the shared
+        // surfacing PR can render the state instead of treating a fresh upload
+        // as fully healthy. reason is a stable code, not display copy; rendering
+        // composes the sentence from source type and these flags.
+        $sensorAlive = $parsed['_sensor_alive'] ?? false;
+        $loggerAlive = $parsed['_logger_alive'] ?? false;
+        $sourceHealth = [
+            'sensor_alive' => $sensorAlive,
+            'logger_alive' => $loggerAlive,
+            'reason' => $sensorAlive ? '' : ($loggerAlive ? 'sensor_silent' : 'station_silent'),
+        ];
+
         return new WeatherSnapshot(
             source: $source,
             fetchTime: time(),
@@ -142,7 +155,8 @@ class AmbientAdapter {
             visibility: WeatherReading::null($source), // Ambient doesn't provide visibility
             ceiling: WeatherReading::null($source),    // Ambient doesn't provide ceiling
             cloudCover: WeatherReading::null($source), // Ambient doesn't provide cloud cover
-            isValid: true
+            isValid: true,
+            sourceHealth: $sourceHealth
         );
     }
 }
@@ -209,7 +223,21 @@ function parseAmbientResponse($response): ?array {
     // Daily peak gust tracking is handled by the application using current gust values.
     $peakGustHistorical = null;
     $peakGustHistoricalObsTime = null;
-    
+
+    // Split the station into its two physical halves (issue #455):
+    // - sensor: the outdoor array that measures temp, humidity, wind, dewpoint
+    // - logger: the console that uploads the reading
+    // An upload with only logger fields is valid but the source is degraded.
+    // Barometric pressure is not used as a logger signal: on some models the
+    // barometer lives in the outdoor unit, so a present baromrelin cannot prove
+    // the console half is alive.
+    $sensorAlive = isset($obs['tempf']) && is_numeric($obs['tempf'])
+        || isset($obs['windspeedmph']) && is_numeric($obs['windspeedmph'])
+        || isset($obs['humidity']) && is_numeric($obs['humidity'])
+        || isset($obs['windgustmph']) && is_numeric($obs['windgustmph']);
+    $loggerAlive = isset($obs['tempinf']) && is_numeric($obs['tempinf'])
+        || isset($obs['humidityin']) && is_numeric($obs['humidityin']);
+
     return [
         'temperature' => $temperature,
         'humidity' => $humidity,
@@ -227,6 +255,8 @@ function parseAmbientResponse($response): ?array {
         'peak_gust_historical' => $peakGustHistorical, // Daily peak gust from API if available
         'peak_gust_historical_obs_time' => $peakGustHistoricalObsTime,
         'obs_time' => $obsTime, // Observation time when weather was actually measured
+        '_sensor_alive' => $sensorAlive,
+        '_logger_alive' => $loggerAlive,
     ];
 }
 

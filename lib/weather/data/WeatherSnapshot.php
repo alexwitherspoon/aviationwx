@@ -79,11 +79,23 @@ class WeatherSnapshot {
     public readonly bool $isValid;
 
     /**
+     * Per-source health split into the two physical halves of a weather station:
+     * the sensor that measures conditions and the logger that receives and
+     * uploads them. When the logger is alive but the sensor is silent, the
+     * source should be reported degraded even though the upload is valid and
+     * fresh (issue #455). Null for adapters that do not populate it.
+     *
+     * @var array{sensor_alive: bool, logger_alive: bool, reason: string}|null
+     */
+    public readonly ?array $sourceHealth;
+
+    /**
      * Create a new WeatherSnapshot
      *
      * @param string|null $metarStationId For METAR source: station ICAO. Null for non-METAR or when unknown.
      * @param string|null $stationId For ICAO-keyed sources (swob, nws, awosnet): station ICAO for attribution.
      * @param array{visibility_reported: bool, ceiling_reported: bool}|null $metarFieldCompleteness METAR-only ICAO completeness flags
+     * @param array{sensor_alive: bool, logger_alive: bool, reason: string}|null $sourceHealth Per-source sensor/logger split (issue #455)
      */
     public function __construct(
         string $source,
@@ -101,7 +113,8 @@ class WeatherSnapshot {
         bool $isValid = true,
         ?string $metarStationId = null,
         ?string $stationId = null,
-        ?array $metarFieldCompleteness = null
+        ?array $metarFieldCompleteness = null,
+        ?array $sourceHealth = null
     ) {
         $this->source = $source;
         $this->fetchTime = $fetchTime;
@@ -119,6 +132,7 @@ class WeatherSnapshot {
         $this->metarStationId = $metarStationId;
         $this->stationId = $stationId;
         $this->metarFieldCompleteness = $metarFieldCompleteness;
+        $this->sourceHealth = $sourceHealth;
     }
 
     /**
