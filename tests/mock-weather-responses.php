@@ -181,6 +181,8 @@ function getMockWeatherLinkResponse() {
         'sensors' => [
             [
                 'lsid' => 5271270,
+                'data_structure_type' => 10, // WeatherLink Live ISS current conditions
+                'sensor_type' => 43,
                 'data' => [
                     [
                         'ts' => $timestamp,

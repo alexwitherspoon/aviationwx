@@ -4,7 +4,8 @@
  * 
  * Handles fetching and parsing weather data from WeatherLink v2 API.
  * Supports: WeatherLink Live, WeatherLink Console, EnviroMonitor, WeatherLinkIP,
- *           Vantage Connect, and other Davis devices using data_structure_type 1 or 2.
+ *           Vantage Connect, and other Davis devices using the v2 sensor catalog
+ *           data structures.
  * 
  * API documentation: https://weatherlink.github.io/v2-api/
  * 
@@ -30,9 +31,9 @@ use AviationWX\Weather\Data\WeatherSnapshot;
  * Davis Instruments WeatherLink stations provide real-time weather data.
  * The v2 API supports all modern Davis devices connected to WeatherLink.com.
  * 
- * Supports two data structure types:
- * - Type 1: WeatherLink Live, Console (fields like temp, hum, wind_speed_last)
- * - Type 2: WeatherLinkIP, Vantage Connect (fields like temp_out, hum_out, wind_speed)
+ * Supports two wire shapes in the v2 API:
+ * - Nested field object (WeatherLink Live): fields in data[0].data, like temp, hum, wind_speed_last
+ * - Flat field object (WeatherLinkIP/Vantage Connect): fields directly in data[0], like temp_out, hum_out, wind_speed
  */
 class WeatherLinkV2Adapter {
     
@@ -47,6 +48,15 @@ class WeatherLinkV2Adapter {
         'gust_speed',
         'precip_accum',
     ];
+
+    /**
+     * Data structure types that carry Integrated Sensor Suite current conditions.
+     * From the WeatherLink v2 data structure types table: 1/2 WeatherLinkIP and
+     * Vantage Connect current, 6 EnviroMonitor ISS current, 10 WeatherLink Live
+     * ISS current, 23 WeatherLink Console ISS current. Health (14/15/18/27),
+     * barometer (12), and AirLink (16) rows are not sensor measurements.
+     */
+    public const ISS_CURRENT_STRUCTURES = [1, 2, 6, 10, 23];
     
     /** Typical update frequency in seconds */
     public const UPDATE_FREQUENCY = 60;
@@ -148,6 +158,18 @@ class WeatherLinkV2Adapter {
         
         $hasCompleteWind = $parsed['wind_speed'] !== null && $parsed['wind_direction'] !== null;
         
+        // Sensor/logger split (issue #455): a gateway health row or an indoor
+        // barometer row proves the logger half uploaded, but only ISS outdoor
+        // measurements prove the sensor half is alive. The snapshot stays valid
+        // either way; the shared surfacing PR renders the degraded state.
+        $sensorAlive = $parsed['_sensor_alive'] ?? false;
+        $loggerAlive = $parsed['_logger_alive'] ?? false;
+        $sourceHealth = [
+            'sensor_alive' => $sensorAlive,
+            'logger_alive' => $loggerAlive,
+            'reason' => $sensorAlive ? '' : ($loggerAlive ? 'sensor_silent' : 'station_silent'),
+        ];
+
         return new WeatherSnapshot(
             source: $source,
             fetchTime: time(),
@@ -168,16 +190,17 @@ class WeatherLinkV2Adapter {
             visibility: WeatherReading::null($source),
             ceiling: WeatherReading::null($source),
             cloudCover: WeatherReading::null($source),
-            isValid: true
+            isValid: true,
+            sourceHealth: $sourceHealth
         );
     }
     
     /**
      * Parse WeatherLink v2 API response
      * 
-     * Handles two data structure types:
-     * - Type 1 (WeatherLink Live/Console): Nested data object, fields like temp, hum, wind_speed_last
-     * - Type 2 (WeatherLinkIP/Vantage Connect): Flat structure, fields like temp_out, hum_out, wind_speed
+     * Handles the two wire shapes the v2 API returns:
+     * - Nested data object (WeatherLink Live): fields in data[0].data, like temp, hum, wind_speed_last
+     * - Flat structure (WeatherLinkIP/Vantage Connect): fields directly in data[0], like temp_out, hum_out, wind_speed
      * 
      * @param string|null $response JSON response from WeatherLink v2 API
      * @return array|null Weather data array with standard keys, or null on parse error
@@ -214,6 +237,11 @@ class WeatherLinkV2Adapter {
         ];
         
         $latestTimestamp = null;
+        // Sensor/logger split (issue #455): only ISS current-condition rows with
+        // outdoor measurements prove the sensor half is alive. AirLink, barometer,
+        // and health rows must not stand in for the ISS.
+        $sensorAlive = false;
+        $loggerAlive = false;
         
         foreach ($data['sensors'] as $sensor) {
             if (!isset($sensor['data']) || !is_array($sensor['data']) || empty($sensor['data'])) {
@@ -222,7 +250,7 @@ class WeatherLinkV2Adapter {
             
             $sensorData = $sensor['data'][0];
             
-            // Type 1 has nested 'data' object, Type 2 has fields directly in sensorData
+            // WLL shape: fields nested under data[0].data; WLIP shape: fields directly in data[0]
             $dataFields = isset($sensorData['data']) && is_array($sensorData['data']) 
                 ? $sensorData['data'] 
                 : $sensorData;
@@ -233,20 +261,37 @@ class WeatherLinkV2Adapter {
                 if ($latestTimestamp === null || $timestamp > $latestTimestamp) {
                     $latestTimestamp = $timestamp;
                 }
+                // Any row with a timestamp proves the logger half uploaded.
+                $loggerAlive = true;
             }
             
+            // Sensor/logger split (issue #455): only ISS current-condition rows with
+            // outdoor measurements prove the sensor half is alive. AirLink,
+            // barometer, and health rows must not stand in for the ISS. When the
+            // API omits data_structure_type (legacy shapes), let field presence
+            // on the row decide instead of assuming a non-ISS sensor.
+            $structureType = $sensor['data_structure_type'] ?? null;
+            $issCandidate = $structureType === null
+                || in_array((int) $structureType, self::ISS_CURRENT_STRUCTURES, true);
+
             // Temperature (Fahrenheit → Celsius)
-            // Type 1: temp, Type 2: temp_out
+            // WLL shape: temp; WLIP shape: temp_out
             $tempF = self::getFirstNumeric($dataFields, ['temp', 'temp_out']);
             if ($tempF !== null) {
                 $result['temperature'] = ($tempF - 32) / 1.8;
+                if ($issCandidate) {
+                    $sensorAlive = true;
+                }
             }
             
             // Humidity (percentage)
-            // Type 1: hum, Type 2: hum_out
+            // WLL shape: hum; WLIP shape: hum_out
             $humidity = self::getFirstNumeric($dataFields, ['hum', 'hum_out']);
             if ($humidity !== null) {
                 $result['humidity'] = $humidity;
+                if ($issCandidate) {
+                    $sensorAlive = true;
+                }
             }
             
             // Dewpoint (Fahrenheit → Celsius)
@@ -262,8 +307,8 @@ class WeatherLinkV2Adapter {
             }
             
             // Wind speed (mph → knots)
-            // Type 1: wind_speed_last, wind_speed_avg_last_1_min, wind_speed_avg_last_10_min
-            // Type 2: wind_speed, wind_speed_10_min_avg
+            // WLL shape: wind_speed_last, wind_speed_avg_last_1_min, wind_speed_avg_last_10_min
+            // WLIP shape: wind_speed, wind_speed_10_min_avg
             $windMph = self::getFirstNumeric($dataFields, [
                 'wind_speed_last',
                 'wind_speed_avg_last_1_min', 
@@ -273,11 +318,14 @@ class WeatherLinkV2Adapter {
             ]);
             if ($windMph !== null) {
                 $result['wind_speed'] = (int)round($windMph * 0.868976);
+                if ($issCandidate) {
+                    $sensorAlive = true;
+                }
             }
             
             // Wind direction (degrees)
-            // Type 1: wind_dir_last, wind_dir_scalar_avg_last_1_min, wind_dir_scalar_avg_last_10_min
-            // Type 2: wind_dir
+            // WLL shape: wind_dir_last, wind_dir_scalar_avg_last_1_min, wind_dir_scalar_avg_last_10_min
+            // WLIP shape: wind_dir
             $windDir = self::getFirstNumeric($dataFields, [
                 'wind_dir_last',
                 'wind_dir_scalar_avg_last_1_min',
@@ -286,11 +334,14 @@ class WeatherLinkV2Adapter {
             ]);
             if ($windDir !== null) {
                 $result['wind_direction'] = (int)round($windDir);
+                if ($issCandidate) {
+                    $sensorAlive = true;
+                }
             }
             
             // Wind gust (mph → knots)
-            // Type 1: wind_speed_hi_last_2_min, wind_speed_hi_last_10_min
-            // Type 2: wind_gust_10_min
+            // WLL shape: wind_speed_hi_last_2_min, wind_speed_hi_last_10_min
+            // WLIP shape: wind_gust_10_min
             $gustMph = self::getFirstNumeric($dataFields, [
                 'wind_speed_hi_last_2_min',
                 'wind_speed_hi_last_10_min',
@@ -303,15 +354,21 @@ class WeatherLinkV2Adapter {
             }
             
             // Precipitation (inches)
-            // Type 1: rainfall_daily_in, rainfall_daily_mm (convert)
-            // Type 2: rain_day_in, rain_day_mm (convert)
+            // WLL shape: rainfall_daily_in, rainfall_daily_mm (convert)
+            // WLIP shape: rain_day_in, rain_day_mm (convert)
             $precipIn = self::getFirstNumeric($dataFields, ['rainfall_daily_in', 'rain_day_in']);
             if ($precipIn !== null) {
                 $result['precip_accum'] = $precipIn;
+                if ($issCandidate) {
+                    $sensorAlive = true;
+                }
             } else {
                 $precipMm = self::getFirstNumeric($dataFields, ['rainfall_daily_mm', 'rain_day_mm']);
                 if ($precipMm !== null) {
                     $result['precip_accum'] = mmToInches((float) $precipMm);
+                    if ($issCandidate) {
+                        $sensorAlive = true;
+                    }
                 }
             }
         }
@@ -325,6 +382,9 @@ class WeatherLinkV2Adapter {
             $result['precip_accum'] = 0;
         }
         
+        $result['_sensor_alive'] = $sensorAlive;
+        $result['_logger_alive'] = $loggerAlive;
+
         return $result;
     }
     
