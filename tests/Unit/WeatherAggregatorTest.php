@@ -198,7 +198,7 @@ class WeatherAggregatorTest extends TestCase {
         );
         $this->assertSame('sensor_silent', $result['_source_health']['ambient']['reason']);
     }
-    
+
     public function testWindGroupMustBeComplete(): void {
         // Primary has only wind speed (no direction)
         $primary = $this->createSnapshot('tempest', [
@@ -229,7 +229,7 @@ class WeatherAggregatorTest extends TestCase {
         $this->assertEquals('synopticdata', $result['_field_source_map']['wind_speed']);
         $this->assertEquals('synopticdata', $result['_field_source_map']['wind_direction']);
     }
-    
+
     public function testFreshnessBasedVisibilitySelection(): void {
         // Primary has visibility but is older
         $primaryTime = $this->now - 600; // 10 minutes ago
