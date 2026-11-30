@@ -666,6 +666,43 @@ class StatusPageTest extends TestCase
         }
     }
 
+    public function testCheckAirportHealth_PrimaryHealthy_StaysOperational(): void {
+        $airportId = 'sensorhealthy';
+        $airport = [
+            'weather_sources' => [
+                ['type' => 'ambient', 'mac_address' => 'AA:BB:CC:DD:EE:FF'],
+            ],
+        ];
+        $cacheFile = getWeatherCachePath($airportId);
+        $cacheDir = dirname($cacheFile);
+        if (!is_dir($cacheDir)) {
+            mkdir($cacheDir, 0755, true);
+        }
+        $weatherData = [
+            'obs_time_primary' => time() - 60,
+            'temperature' => 20.0,
+            'pressure' => 29.9,
+            '_source_health' => [
+                'ambient' => [
+                    'sensor_alive' => true,
+                    'logger_alive' => true,
+                    'reason' => '',
+                ],
+            ],
+        ];
+        file_put_contents($cacheFile, json_encode($weatherData));
+
+        $health = checkAirportHealth($airportId, $airport);
+        $sources = $health['components']['weather']['sources'] ?? [];
+        $this->assertNotEmpty($sources, 'weather sources should be present');
+        $this->assertSame('operational', $sources[0]['status']);
+        $this->assertStringNotContainsString('Outdoor sensor not reporting', $sources[0]['message']);
+
+        if (file_exists($cacheFile)) {
+            unlink($cacheFile);
+        }
+    }
+
     public function testCheckAirportHealth_PrimaryNoHealthAtom_StaysOperational(): void {
         $airportId = 'sensorhealthnoatom';
         $airport = [
