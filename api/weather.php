@@ -764,9 +764,11 @@ function generateMockWeatherData($airportId, $airport) {
         }
         // A transition needs a prior state to compare against. Without one
         // (first ever fetch, cache cleared), do not log a false healthy-to-silent
-        // warning: the source was never observed healthy here.
+        // warning: the source was never observed healthy here. Log only when the
+        // prior source was explicitly healthy, so a source that has been silent
+        // across consecutive refreshes does not warn every cycle.
         $priorSource = $priorHealth[$sourceType] ?? null;
-        if (!is_array($priorSource) || (($priorSource['sensor_alive'] ?? true) === true)) {
+        if (!is_array($priorSource) || (($priorSource['sensor_alive'] ?? null) !== true)) {
             continue;
         }
         aviationwx_log('warning', 'weather source sensor half stopped reporting', [
