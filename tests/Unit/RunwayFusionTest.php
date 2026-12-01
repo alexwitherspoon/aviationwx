@@ -797,6 +797,37 @@ class RunwayFusionTest extends TestCase
         $this->assertSame(145, $effective['ends'][1]['heading_mag']);
     }
 
+    public function testEffectiveSourceRow_OperatorHeadingsMapOntoOperatorEndsWithThresholdData(): void
+    {
+        // Operator rows with per-end threshold data and top-level headings:
+        // the headings must still land on the ends (the config parser puts no
+        // heading_mag in runway_ends rows) without losing the threshold data.
+        $configRow = [
+            'rwy_id' => '14/32',
+            'length_ft' => 5000,
+            'heading_1' => 145,
+            'heading_2' => 325,
+            'ends' => [
+                ['end_id' => '14', 'displaced_thr_len' => 100],
+                ['end_id' => '32', 'tkof_dist_avbl' => 200],
+            ],
+        ];
+        $lowerRow = [
+            'rwy_id' => '14/32',
+            'length_ft' => 4000,
+            'ends' => [
+                ['end_id' => '14', 'true_alignment' => null],
+                ['end_id' => '32', 'true_alignment' => null],
+            ],
+        ];
+
+        $effective = runwayFusionEffectiveSourceRow($configRow, $lowerRow, null);
+        $this->assertSame(145, $effective['ends'][0]['heading_mag']);
+        $this->assertSame(325, $effective['ends'][1]['heading_mag']);
+        $this->assertSame(100, $effective['ends'][0]['displaced_thr_len']);
+        $this->assertSame(200, $effective['ends'][1]['tkof_dist_avbl']);
+    }
+
     public function testConfigFactsForRow_BareWinnerFallsBackToNasrStrictKey(): void
     {
         // A bare config row wins a pair while NASR carries lettered parallels

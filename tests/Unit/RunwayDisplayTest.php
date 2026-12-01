@@ -306,6 +306,39 @@ class RunwayDisplayTest extends TestCase
         $this->assertTrue($row['closed']);
     }
 
+    public function testRunwayDisplayRunwayClosedFromNotam_PairClosureMatchesSourceAlias(): void
+    {
+        // A config winner renames the pair (18/36) while the published
+        // designator is lettered (18L/36R). NOTAM pair closures reference
+        // the published designator, so the retained source alias must match.
+        $closures = [
+            'aerodrome_closed' => false,
+            'closed_pair_designators' => ['18L/36R'],
+            'closed_end_idents' => [],
+        ];
+
+        $this->assertTrue(runwayDisplayRunwayClosedFromNotam('18/36', [
+            ['end_id' => '18'],
+            ['end_id' => '36'],
+        ], $closures, ['18L/36R']));
+    }
+
+    public function testRunwayDisplayRunwayClosedFromNotam_AliasDoesNotCloseUnrelatedParallelPair(): void
+    {
+        // The alias is scoped to the fused pair: a closure of the other
+        // parallel pair must not close this one through the alias.
+        $closures = [
+            'aerodrome_closed' => false,
+            'closed_pair_designators' => ['18R/36L'],
+            'closed_end_idents' => [],
+        ];
+
+        $this->assertFalse(runwayDisplayRunwayClosedFromNotam('18/36', [
+            ['end_id' => '18'],
+            ['end_id' => '36'],
+        ], $closures, ['18L/36R']));
+    }
+
     public function testRunwayDisplayMagneticDeclinationDeg_NoCoordinates_ReturnsNull(): void
     {
         $this->assertNull(runwayDisplayMagneticDeclinationDeg(['id' => 'ktest']));

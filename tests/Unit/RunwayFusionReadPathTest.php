@@ -304,6 +304,68 @@ class RunwayFusionReadPathTest extends TestCase
         $this->assertTrue($row['closed']);
     }
 
+    public function testList_ConfigRowRenamesPair_NotamPairClosureClosesThroughSourceAlias(): void
+    {
+        // The NOTAM references the published lettered designator (18L/36R),
+        // but the operator's config row renamed the pair to 18/36. The fused
+        // list must close the row the way the live NASR path does.
+        $airport = $this->goodspeedAirport();
+        $airport['runway_length_ft'] = 5000;
+        $airport['runways'] = [
+            ['name' => '18/36', 'heading_1' => 180, 'heading_2' => 360],
+        ];
+
+        $this->writeArtifact([
+            '42b' => [
+                'rows' => [
+                    [
+                        'key' => '18/36',
+                        'source' => 'config',
+                        'effective_date' => '2026-10-01',
+                        'is_water' => false,
+                        'closed' => false,
+                        'field_sources' => ['length_ft' => 'config'],
+                        'nasr' => [
+                            'rwy_id' => '18L/36R',
+                            'length_ft' => 4800,
+                            'width_ft' => 100,
+                            'surface' => 'ASPH',
+                            'condition' => 'GOOD',
+                            'lights_code' => 'LOW',
+                            'ends' => [
+                                ['end_id' => '18L', 'true_alignment' => null],
+                                ['end_id' => '36R', 'true_alignment' => null],
+                            ],
+                        ],
+                        'oa' => null,
+                        'config' => [
+                            'rwy_id' => '18/36',
+                            'length_ft' => 5000,
+                            'surface' => 'ASPH',
+                            'ends' => [],
+                        ],
+                    ],
+                ],
+                'segments' => [],
+                'calm_wind' => null,
+            ],
+        ]);
+
+        $display = getRunwayDisplayForAirport($airport, '42b', [
+            'notam_closures' => [
+                'aerodrome_closed' => false,
+                'closed_pair_designators' => ['18L/36R'],
+                'closed_end_idents' => [],
+            ],
+        ]);
+
+        $this->assertIsArray($display);
+        $this->assertCount(1, $display['runways']);
+        $row = $display['runways'][0];
+        $this->assertSame('18/36', $row['rwy_id']);
+        $this->assertTrue($row['closed']);
+    }
+
     public function testList_ConfigRowWinsPair_ExplicitSurfaceOverrideBeatsNasr(): void
     {
         $airport = $this->goodspeedAirport();

@@ -400,13 +400,14 @@ function runwayFusionEffectiveSourceRow(array $configRow, array $lowerRow, ?stri
 
     // The read path consumes the runways' ends, not the top-level heading
     // keys (those only feed the synthesized-ends fallback for a row with no
-    // ends). When the operator set a heading but did not supply ends, the
-    // ends came from the lower source row, so carry the operator heading
-    // onto the matching designator end, or it would be silently dropped.
+    // ends). When the operator set a heading, carry it onto the matching
+    // designator end in whatever ends the effective row has, or it would be
+    // silently dropped: the config parser puts no heading_mag in runway_ends
+    // rows, so an operator row with ends plus headings would otherwise
+    // display the end-ident number fallback.
     $heading1 = isset($configRow['heading_1']) && is_numeric($configRow['heading_1']) ? (float) $configRow['heading_1'] : null;
     $heading2 = isset($configRow['heading_2']) && is_numeric($configRow['heading_2']) ? (float) $configRow['heading_2'] : null;
-    $operatorEnds = (isset($configRow['ends']) && is_array($configRow['ends'])) ? $configRow['ends'] : [];
-    if (($heading1 !== null || $heading2 !== null) && $operatorEnds === [] && is_array($effective['ends'])) {
+    if (($heading1 !== null || $heading2 !== null) && is_array($effective['ends'])) {
         $tokens = explode('/', trim((string) ($configRow['rwy_id'] ?? $effective['rwy_id'] ?? '')));
         $targets = [];
         foreach ($tokens as $index => $token) {

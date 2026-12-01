@@ -322,16 +322,29 @@ function runwayDisplayIsHelipad(string $rwyId): bool
  *
  * @param list<array<string, mixed>> $ends
  * @param array{aerodrome_closed: bool, closed_pair_designators: list<string>, closed_end_idents: list<string>} $notamClosures
+ * @param list<string> $aliasDesignators Other published designators of the same pair (the fused row's source rows), checked for pair closures
  */
-function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $notamClosures): bool
+function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $notamClosures, array $aliasDesignators = []): bool
 {
     if ($notamClosures['aerodrome_closed'] ?? false) {
         return true;
     }
 
+    // A config winner can rename the pair (18/36 for a published 18L/36R),
+    // and NOTAM pair closures reference the published designator. Check the
+    // retained source designators of the same pair so the fused row closes
+    // the way the live source row does.
+    $pairCandidates = [$rwyId];
+    foreach ($aliasDesignators as $alias) {
+        if (is_string($alias) && $alias !== '' && !in_array($alias, $pairCandidates, true)) {
+            $pairCandidates[] = $alias;
+        }
+    }
     foreach ($notamClosures['closed_pair_designators'] ?? [] as $pair) {
-        if (densityAltitudePerformanceRunwayPairMatchesDesignator($rwyId, $pair)) {
-            return true;
+        foreach ($pairCandidates as $candidate) {
+            if (densityAltitudePerformanceRunwayPairMatchesDesignator($candidate, $pair)) {
+                return true;
+            }
         }
     }
 
@@ -367,6 +380,7 @@ function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $n
  * @param array<string, mixed> $oaRow
  * @param array{aerodrome_closed: bool, closed_pair_designators: list<string>, closed_end_idents: list<string>} $notamClosures
  * @param array<string, string> $fieldSourcesOverride Per-field provenance from the fused artifact; overrides the computed labels
+ * @param list<string> $closureAliasDesignators Source designators of the fused pair, for NOTAM pair-closure matching
  */
 function runwayDisplayFormatRunwayRow(
     array $sourceRow,
@@ -376,7 +390,8 @@ function runwayDisplayFormatRunwayRow(
     array $notamClosures,
     string $sourceName,
     ?float $declinationDeg,
-    array $fieldSourcesOverride = []
+    array $fieldSourcesOverride = [],
+    array $closureAliasDesignators = []
 ): ?array {
     $rwyId = (string) ($sourceRow['rwy_id'] ?? '');
     if ($rwyId === '') {
@@ -448,7 +463,7 @@ function runwayDisplayFormatRunwayRow(
     if (isset($configRow['closed'])) {
         $closed = (bool) $configRow['closed'];
     }
-    if (runwayDisplayRunwayClosedFromNotam($rwyId, $ends, $notamClosures)) {
+    if (runwayDisplayRunwayClosedFromNotam($rwyId, $ends, $notamClosures, $closureAliasDesignators)) {
         $closed = true;
     }
 
@@ -598,6 +613,16 @@ function runwayDisplayBuildFromFusedEntry(array $fusedEntry, array $configFacts,
         $sourceRow = is_array($row['config'] ?? null)
             ? runwayFusionEffectiveSourceRow($winner, $row['nasr'] ?? $row['oa'] ?? [], $explicitSurface)
             : $winner;
+        // The fused row keeps each source row of the pair; their published
+        // designators are the closure-matching aliases when a config winner
+        // renamed the pair.
+        $aliasDesignators = [];
+        foreach (['nasr', 'oa'] as $sourceName) {
+            $source = $row[$sourceName] ?? null;
+            if (is_array($source) && is_string($source['rwy_id'] ?? null) && $source['rwy_id'] !== '') {
+                $aliasDesignators[] = $source['rwy_id'];
+            }
+        }
         $formatted[] = runwayDisplayFormatRunwayRow(
             $sourceRow,
             runwayFusionConfigFactsForRow(
@@ -611,7 +636,8 @@ function runwayDisplayBuildFromFusedEntry(array $fusedEntry, array $configFacts,
             $notamClosures,
             (string) ($row['source'] ?? 'unknown'),
             $declinationDeg,
-            is_array($row['field_sources'] ?? null) ? $row['field_sources'] : []
+            is_array($row['field_sources'] ?? null) ? $row['field_sources'] : [],
+            $aliasDesignators
         );
     }
     $formatted = array_filter($formatted, 'is_array');
