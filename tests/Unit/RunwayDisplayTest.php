@@ -320,7 +320,9 @@ class RunwayDisplayTest extends TestCase
         $this->assertTrue(runwayDisplayRunwayClosedFromNotam('18/36', [
             ['end_id' => '18'],
             ['end_id' => '36'],
-        ], $closures, ['18L/36R']));
+        ], $closures, [
+            ['rwy_id' => '18L/36R', 'ends' => [['end_id' => '18L'], ['end_id' => '36R']]],
+        ]));
     }
 
     public function testRunwayDisplayRunwayClosedFromNotam_AliasDoesNotCloseUnrelatedParallelPair(): void
@@ -336,7 +338,45 @@ class RunwayDisplayTest extends TestCase
         $this->assertFalse(runwayDisplayRunwayClosedFromNotam('18/36', [
             ['end_id' => '18'],
             ['end_id' => '36'],
-        ], $closures, ['18L/36R']));
+        ], $closures, [
+            ['rwy_id' => '18L/36R', 'ends' => [['end_id' => '18L'], ['end_id' => '36R']]],
+        ]));
+    }
+
+    public function testRunwayDisplayRunwayClosedFromNotam_SingleEndClosuresMatchSourceAliasEnds(): void
+    {
+        // The operator supplied bare ends (18/36) while the published ends
+        // are lettered (18L/36R); two single-end closures reference the
+        // published idents. Every published end is closed, so the row is.
+        $closures = [
+            'aerodrome_closed' => false,
+            'closed_pair_designators' => [],
+            'closed_end_idents' => ['18L', '36R'],
+        ];
+
+        $this->assertTrue(runwayDisplayRunwayClosedFromNotam('18/36', [
+            ['end_id' => '18'],
+            ['end_id' => '36'],
+        ], $closures, [
+            ['rwy_id' => '18L/36R', 'ends' => [['end_id' => '18L'], ['end_id' => '36R']]],
+        ]));
+    }
+
+    public function testRunwayDisplayRunwayClosedFromNotam_PartialSourceEndClosure_ReturnsFalse(): void
+    {
+        // One closed published end is not a full closure of the pair.
+        $closures = [
+            'aerodrome_closed' => false,
+            'closed_pair_designators' => [],
+            'closed_end_idents' => ['18L'],
+        ];
+
+        $this->assertFalse(runwayDisplayRunwayClosedFromNotam('18/36', [
+            ['end_id' => '18'],
+            ['end_id' => '36'],
+        ], $closures, [
+            ['rwy_id' => '18L/36R', 'ends' => [['end_id' => '18L'], ['end_id' => '36R']]],
+        ]));
     }
 
     public function testRunwayDisplayMagneticDeclinationDeg_NoCoordinates_ReturnsNull(): void

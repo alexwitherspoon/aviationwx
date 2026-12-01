@@ -322,22 +322,25 @@ function runwayDisplayIsHelipad(string $rwyId): bool
  *
  * @param list<array<string, mixed>> $ends
  * @param array{aerodrome_closed: bool, closed_pair_designators: list<string>, closed_end_idents: list<string>} $notamClosures
- * @param list<string> $aliasDesignators Other published designators of the same pair (the fused row's source rows), checked for pair closures
+ * @param list<array<string, mixed>> $sourceRows Retained source rows of the same fused pair (NASR/OurAirports), matched through their published designators and end idents
  */
-function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $notamClosures, array $aliasDesignators = []): bool
+function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $notamClosures, array $sourceRows = []): bool
 {
     if ($notamClosures['aerodrome_closed'] ?? false) {
         return true;
     }
 
     // A config winner can rename the pair (18/36 for a published 18L/36R),
-    // and NOTAM pair closures reference the published designator. Check the
-    // retained source designators of the same pair so the fused row closes
-    // the way the live source row does.
+    // and NOTAM closures reference the published designators. Check the
+    // retained source rows of the same fused pair so the row closes the way
+    // the live source row does; unrelated parallels are other fused rows.
     $pairCandidates = [$rwyId];
-    foreach ($aliasDesignators as $alias) {
-        if (is_string($alias) && $alias !== '' && !in_array($alias, $pairCandidates, true)) {
-            $pairCandidates[] = $alias;
+    foreach ($sourceRows as $sourceRow) {
+        if (is_array($sourceRow)
+            && is_string($sourceRow['rwy_id'] ?? null)
+            && $sourceRow['rwy_id'] !== ''
+            && !in_array($sourceRow['rwy_id'], $pairCandidates, true)) {
+            $pairCandidates[] = $sourceRow['rwy_id'];
         }
     }
     foreach ($notamClosures['closed_pair_designators'] ?? [] as $pair) {
@@ -349,11 +352,13 @@ function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $n
     }
 
     $closedEndIdents = $notamClosures['closed_end_idents'] ?? [];
-    if ($ends === [] || $closedEndIdents === []) {
+    if ($closedEndIdents === []) {
         return false;
     }
 
     $hasEnd = false;
+    $validEndCount = 0;
+    $allEffectiveEndsClosed = true;
     foreach ($ends as $end) {
         if (!is_array($end)) {
             continue;
@@ -363,12 +368,51 @@ function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $n
             continue;
         }
         $hasEnd = true;
+        $validEndCount++;
         if (!in_array($endIdent, $closedEndIdents, true)) {
-            return false;
+            $allEffectiveEndsClosed = false;
+        }
+    }
+    if ($hasEnd && $allEffectiveEndsClosed) {
+        return true;
+    }
+
+    // Single-end closures reference the published end idents, which a config
+    // winner can rename (18L/36R to 18/36 when the operator supplies bare
+    // ends). When a retained source row of the pair publishes the same
+    // number of ends and every one of them is closed, close the row the way
+    // the live source path would; one closed end or an unrelated parallel
+    // must not.
+    foreach ($sourceRows as $sourceRow) {
+        if (!is_array($sourceRow) || !is_array($sourceRow['ends'] ?? null)) {
+            continue;
+        }
+        $sourceEndIdents = [];
+        foreach ($sourceRow['ends'] as $end) {
+            if (!is_array($end)) {
+                continue;
+            }
+            $endIdent = canonicalizeRunwayEndIdent((string) ($end['end_id'] ?? ''));
+            if ($endIdent !== null) {
+                $sourceEndIdents[] = $endIdent;
+            }
+        }
+        if ($sourceEndIdents === [] || count($sourceEndIdents) !== $validEndCount) {
+            continue;
+        }
+        $allSourceEndsClosed = true;
+        foreach ($sourceEndIdents as $endIdent) {
+            if (!in_array($endIdent, $closedEndIdents, true)) {
+                $allSourceEndsClosed = false;
+                break;
+            }
+        }
+        if ($allSourceEndsClosed) {
+            return true;
         }
     }
 
-    return $hasEnd;
+    return false;
 }
 
 /**
@@ -380,7 +424,7 @@ function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $n
  * @param array<string, mixed> $oaRow
  * @param array{aerodrome_closed: bool, closed_pair_designators: list<string>, closed_end_idents: list<string>} $notamClosures
  * @param array<string, string> $fieldSourcesOverride Per-field provenance from the fused artifact; overrides the computed labels
- * @param list<string> $closureAliasDesignators Source designators of the fused pair, for NOTAM pair-closure matching
+ * @param list<array<string, mixed>> $closureAliasRows Source rows of the fused pair, for NOTAM closure matching through published designators
  */
 function runwayDisplayFormatRunwayRow(
     array $sourceRow,
@@ -391,7 +435,7 @@ function runwayDisplayFormatRunwayRow(
     string $sourceName,
     ?float $declinationDeg,
     array $fieldSourcesOverride = [],
-    array $closureAliasDesignators = []
+    array $closureAliasRows = []
 ): ?array {
     $rwyId = (string) ($sourceRow['rwy_id'] ?? '');
     if ($rwyId === '') {
@@ -463,7 +507,7 @@ function runwayDisplayFormatRunwayRow(
     if (isset($configRow['closed'])) {
         $closed = (bool) $configRow['closed'];
     }
-    if (runwayDisplayRunwayClosedFromNotam($rwyId, $ends, $notamClosures, $closureAliasDesignators)) {
+    if (runwayDisplayRunwayClosedFromNotam($rwyId, $ends, $notamClosures, $closureAliasRows)) {
         $closed = true;
     }
 
@@ -614,22 +658,16 @@ function runwayDisplayBuildFromFusedEntry(array $fusedEntry, array $configFacts,
             ? runwayFusionEffectiveSourceRow($winner, $row['nasr'] ?? $row['oa'] ?? [], $explicitSurface)
             : $winner;
         // The fused row keeps each source row of the pair; their published
-        // designators are the closure-matching aliases when a config winner
-        // renamed the pair.
-        $aliasDesignators = [];
-        foreach (['nasr', 'oa'] as $sourceName) {
-            $source = $row[$sourceName] ?? null;
-            if (is_array($source) && is_string($source['rwy_id'] ?? null) && $source['rwy_id'] !== '') {
-                $aliasDesignators[] = $source['rwy_id'];
-            }
-        }
+        // designators and end idents are the closure-matching aliases when a
+        // config winner renamed the pair or its ends.
+        $aliasRows = array_values(array_filter([$row['nasr'] ?? null, $row['oa'] ?? null], 'is_array'));
         $formatted[] = runwayDisplayFormatRunwayRow(
             $sourceRow,
             runwayFusionConfigFactsForRow(
                 $configFacts,
                 $key,
                 $winner,
-                array_values(array_filter([$row['nasr'] ?? null, $row['oa'] ?? null], 'is_array'))
+                $aliasRows
             ),
             $calmWind,
             $row['oa'] ?? [],
@@ -637,7 +675,7 @@ function runwayDisplayBuildFromFusedEntry(array $fusedEntry, array $configFacts,
             (string) ($row['source'] ?? 'unknown'),
             $declinationDeg,
             is_array($row['field_sources'] ?? null) ? $row['field_sources'] : [],
-            $aliasDesignators
+            $aliasRows
         );
     }
     $formatted = array_filter($formatted, 'is_array');
