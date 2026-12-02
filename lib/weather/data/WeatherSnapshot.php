@@ -83,9 +83,11 @@ class WeatherSnapshot {
      * the sensor that measures conditions and the logger that receives and
      * uploads them. When the logger is alive but the sensor is silent, the
      * source should be reported degraded even though the upload is valid and
-     * fresh (issue #455). Null for adapters that do not populate it.
+     * fresh (issue #455). Null for adapters that do not populate it. Adapters
+     * may add source-specific keys; Tempest carries battery_volts from the
+     * device observation path when available.
      *
-     * @var array{sensor_alive: bool, logger_alive: bool, reason: string}|null
+     * @var array{sensor_alive: bool, logger_alive: bool, reason: string, battery_volts?: float}|null
      */
     public readonly ?array $sourceHealth;
 
@@ -95,7 +97,7 @@ class WeatherSnapshot {
      * @param string|null $metarStationId For METAR source: station ICAO. Null for non-METAR or when unknown.
      * @param string|null $stationId For ICAO-keyed sources (swob, nws, awosnet): station ICAO for attribution.
      * @param array{visibility_reported: bool, ceiling_reported: bool}|null $metarFieldCompleteness METAR-only ICAO completeness flags
-     * @param array{sensor_alive: bool, logger_alive: bool, reason: string}|null $sourceHealth Per-source sensor/logger split (issue #455)
+     * @param array{sensor_alive: bool, logger_alive: bool, reason: string, battery_volts?: float}|null $sourceHealth Per-source sensor/logger split (issue #455)
      */
     public function __construct(
         string $source,
