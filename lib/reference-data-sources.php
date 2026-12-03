@@ -412,7 +412,7 @@ function reference_data_country_resolution_source_health(?array $config, ?string
 /**
  * @return array<string, mixed>
  */
-function reference_data_runway_fusion_source_health(): array
+function reference_data_runway_fusion_source_health(?string $configSha256 = null): array
 {
     reference_data_require_status_checks();
 
@@ -420,7 +420,7 @@ function reference_data_runway_fusion_source_health(): array
         'runway_fusion',
         'Fused runway inventory',
         'computed',
-        checkRunwayFusionHealth()
+        checkRunwayFusionHealth($configSha256)
     );
 }
 

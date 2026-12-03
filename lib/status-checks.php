@@ -60,8 +60,12 @@ function checkSystemHealth(): array {
     $configSha256ForStatus = '';
     if ($resolvedConfigPath !== null && is_readable($resolvedConfigPath)) {
         // @ suppresses fopen warnings if the path flips unreadable between is_readable and read (TOCTOU).
+        // A 0-byte file reads as '', not false, so hash it: loadConfig publishes
+        // the empty-string digest before the JSON parse fails, and the read path
+        // withholds on that digest. A 0-byte config is invalid, so degrading is
+        // the right verdict.
         $rawCfgForSha = @file_get_contents($resolvedConfigPath);
-        if ($rawCfgForSha !== false && $rawCfgForSha !== '') {
+        if ($rawCfgForSha !== false) {
             $configSha256ForStatus = hash('sha256', $rawCfgForSha);
         }
     }
@@ -750,11 +754,12 @@ function checkAirportCountryResolutionHealth(?array $config, ?string $configSha2
  * changing flips the freshness verdict. isTestMode() skips APCu for
  * deterministic PHPUnit runs.
  *
+ * @param string|null $configSha256 SHA-256 hex of raw airports.json when the caller already read the file (avoids a second read)
  * @return array{name: string, status: string, message: string, lastChanged: int, details?: array<string, mixed>}
  */
-function checkRunwayFusionHealth(): array {
+function checkRunwayFusionHealth(?string $configSha256 = null): array {
     if (isTestMode()) {
-        return computeRunwayFusionHealth();
+        return computeRunwayFusionHealth($configSha256);
     }
 
     $artifactMtime = 0;
@@ -782,8 +787,8 @@ function checkRunwayFusionHealth(): array {
     $cacheKey = 'status_rf_health_' . substr(hash('sha256', $cacheBasis), 0, 16);
 
     return getCachedData(
-        static function (): array {
-            return computeRunwayFusionHealth();
+        static function () use ($configSha256): array {
+            return computeRunwayFusionHealth($configSha256);
         },
         $cacheKey,
         null,
@@ -800,9 +805,10 @@ function checkRunwayFusionHealth(): array {
  * inventory (its rows were valid at build time); a merge cache that existed
  * at build time and is now gone does (the geometry it assumed is gone).
  *
+ * @param string|null $configSha256 SHA-256 hex of raw airports.json; when null or empty, SHA is taken from getConfigFilePath()
  * @return array{name: string, status: string, message: string, lastChanged: int, details?: array<string, mixed>}
  */
-function computeRunwayFusionHealth(): array {
+function computeRunwayFusionHealth(?string $configSha256 = null): array {
     $name = 'Runway Fusion Inventory';
     $path = CACHE_RUNWAY_FUSION_FILE;
     $basename = basename($path);
@@ -918,6 +924,9 @@ function computeRunwayFusionHealth(): array {
         'local_age_seconds' => $age,
         'airport_count' => count($airportsMap),
         'effective_date' => $effectiveDate,
+        // Null until the digest check below can compare; the read-path gate
+        // withholds the artifact on a mismatch, so the status must agree.
+        'config_sha_matches' => null,
     ];
 
     if ($age > RUNWAY_FUSION_MAX_AGE) {
@@ -983,6 +992,43 @@ function computeRunwayFusionHealth(): array {
             'name' => $name,
             'status' => 'degraded',
             'message' => 'Airport config newer than inventory; rebuild pending',
+            'lastChanged' => $mtime,
+            'details' => $details,
+        ];
+    }
+
+    // The read-path gate compares the artifact's recorded config digest
+    // against the caller's sha when one is supplied (runway-fusion.php),
+    // so a same-mtime content change withholds the artifact. The status
+    // page must reach the same verdict: a config that changed after the
+    // build is recorded under a different digest and must not read as
+    // servable. The comparison mirrors the read path exactly, including
+    // treating a present-but-empty recorded digest (a corrupted artifact)
+    // as a mismatch. The config path is verified as a regular file above,
+    // so the fallback read is safe.
+    $currentSha = '';
+    if (is_string($configSha256) && $configSha256 !== '') {
+        $currentSha = $configSha256;
+    } else {
+        // Same rule as checkSystemHealth(): hash a 0-byte file as the
+        // empty-string digest, because that is what loadConfig publishes
+        // and what the read path withholds on.
+        $cfgRaw = @file_get_contents($configPath);
+        if ($cfgRaw !== false) {
+            $currentSha = hash('sha256', $cfgRaw);
+        }
+    }
+    $recordedSha = isset($inputs['config_sha']) && is_string($inputs['config_sha']) ? $inputs['config_sha'] : null;
+    $shaComparable = $currentSha !== '' && $recordedSha !== null;
+    $shaMatches = $shaComparable
+        && strlen($currentSha) === strlen($recordedSha)
+        && hash_equals($currentSha, $recordedSha);
+    $details['config_sha_matches'] = $shaComparable ? $shaMatches : null;
+    if ($shaComparable && !$shaMatches) {
+        return [
+            'name' => $name,
+            'status' => 'degraded',
+            'message' => 'Airport config digest differs from inventory; rebuild pending',
             'lastChanged' => $mtime,
             'details' => $details,
         ];

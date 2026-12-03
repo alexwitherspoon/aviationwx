@@ -197,7 +197,7 @@ function reference_data_health_build(?array $config, ?string $configSha256 = nul
             reference_data_ourairports_bulk_source_health('runways', 'ourairports_runways', 'OurAirports runways'),
         ], 'Uses OurAirports airports.csv for centers and FAA to ICAO mapping (see airport_identity).'),
         reference_data_build_consumer('runway_display', 'Runway display', [
-            reference_data_runway_fusion_source_health(),
+            reference_data_runway_fusion_source_health($configSha256),
         ], 'Fused per-airport runway inventory (config, NASR, OurAirports); the runway list and wind diagram serve it while fresh.'),
         reference_data_build_consumer('runway_performance', 'Runway performance', [
             $configSourceHealth,
