@@ -210,6 +210,98 @@ class RunwayFusionWorkerTest extends TestCase
         $this->assertFileDoesNotExist($cacheDir . '/runways/runway_fusion.json');
     }
 
+    public function testWorker_IsolatesPerAirportBuildFailure(): void
+    {
+        // A throw inside runwayFusionBuildAirportEntry() for one airport must
+        // not take down the batch: the failing airport is skipped and logged,
+        // the rest still publish, and the worker exits 0.
+        //
+        // zzz is listed first so the worker hits the failure before the good
+        // airport. If the catch ever stopped iteration, 42b would be missing
+        // and the assertion below would catch it.
+        $cacheDir = $this->seedWorkerInputs();
+        $configPath = $this->writeConfig([
+            'zzz' => [
+                'name' => 'Failing Field',
+                'enabled' => true,
+                'lat' => 35.0,
+                'lon' => -100.0,
+            ],
+            '42b' => [
+                'name' => 'Goodspeed Airport',
+                'enabled' => true,
+                'faa' => '42B',
+                'ourairports_ident' => '42B',
+                'lat' => 41.44565444,
+                'lon' => -72.4556425,
+                'elevation_ft' => 9,
+                'magnetic_declination' => -14.0,
+            ],
+        ]);
+        $logDir = $this->tmpDir . '/logs';
+        @mkdir($logDir, 0755, true);
+
+        [$exitCode, $stdout, $stderr] = $this->runWorker($cacheDir, $configPath, [
+            'RUNWAY_FUSION_TEST_FAIL_AIRPORT' => 'zzz',
+        ], $logDir);
+
+        $this->assertSame(0, $exitCode, "worker must survive a per-airport failure:\n{$stdout}\n{$stderr}");
+
+        $artifactPath = $cacheDir . '/runways/runway_fusion.json';
+        $this->assertFileExists($artifactPath);
+        $artifact = json_decode((string) file_get_contents($artifactPath), true);
+        $this->assertIsArray($artifact);
+        $this->assertArrayHasKey('42b', $artifact['airports']);
+        $this->assertArrayNotHasKey('zzz', $artifact['airports']);
+
+        $log = (string) file_get_contents($logDir . '/app.log');
+        $entry = $this->findLogEntry($log, 'runway_fusion: airport build failed; continuing with remaining airports');
+        $this->assertIsArray($entry, 'failure must be logged with the airport id and exception');
+        $this->assertSame('error', $entry['level']);
+        $this->assertSame('zzz', $entry['context']['airport']);
+        $this->assertSame('simulated runway fusion failure', $entry['context']['error']);
+    }
+
+    public function testWorker_FailsClosedWhenEveryAirportFails(): void
+    {
+        // If the seam takes every airport down, the batch is empty and the
+        // publish guard must still fail closed: exit 1, no artifact.
+        $cacheDir = $this->seedWorkerInputs();
+        $configPath = $this->writeConfig([
+            '42b' => [
+                'name' => 'Goodspeed Airport',
+                'enabled' => true,
+                'faa' => '42B',
+                'ourairports_ident' => '42B',
+                'lat' => 41.44565444,
+                'lon' => -72.4556425,
+                'elevation_ft' => 9,
+                'magnetic_declination' => -14.0,
+            ],
+            'zzz' => [
+                'name' => 'Failing Field',
+                'enabled' => true,
+                'lat' => 35.0,
+                'lon' => -100.0,
+            ],
+        ]);
+        $logDir = $this->tmpDir . '/logs';
+        @mkdir($logDir, 0755, true);
+
+        [$exitCode, $stdout, $stderr] = $this->runWorker($cacheDir, $configPath, [
+            'RUNWAY_FUSION_TEST_FAIL_AIRPORT' => '42b, zzz',
+        ], $logDir);
+
+        $this->assertSame(1, $exitCode, "worker must fail closed when no airport survives:\n{$stdout}\n{$stderr}");
+        $this->assertFileDoesNotExist($cacheDir . '/runways/runway_fusion.json');
+
+        $log = (string) file_get_contents($logDir . '/app.log');
+        $this->assertStringContainsString(
+            'runway_fusion: no configured airport produced rows; keeping existing artifact',
+            $log
+        );
+    }
+
     // --- Helpers ------------------------------------------------------------
 
     /**
@@ -347,26 +439,38 @@ class RunwayFusionWorkerTest extends TestCase
     }
 
     /**
+     * @param array<string, string> $extraEnv Extra environment for the worker
+     * @param string|null $logDir When set, a prelude defines AVIATIONWX_LOG_DIR
+     *   so the worker's structured logs land in a temp file the test can read.
      * @return array{0: int, 1: string, 2: string} exit code, stdout, stderr
      */
-    private function runWorker(string $cacheDir, ?string $configPath = null): array
+    private function runWorker(string $cacheDir, ?string $configPath = null, array $extraEnv = [], ?string $logDir = null): array
     {
         if ($configPath === null) {
             $configPath = $this->tmpDir . '/airports.json';
         }
 
         $php = PHP_BINARY !== '' && PHP_BINARY !== false ? PHP_BINARY : 'php';
-        $cmd = sprintf(
-            '%s %s',
-            escapeshellarg($php),
-            escapeshellarg($this->root . '/scripts/build-runway-fusion.php')
-        );
+        $script = escapeshellarg($this->root . '/scripts/build-runway-fusion.php');
+
+        $prepend = null;
+        if ($logDir !== null) {
+            $prepend = $this->tmpDir . '/worker_prepend.php';
+            $prependBody = '<?php' . PHP_EOL
+                . 'define(\'AVIATIONWX_LOG_DIR\', ' . var_export($logDir, true) . ');' . PHP_EOL;
+            file_put_contents($prepend, $prependBody);
+            $cmd = escapeshellarg($php)
+                . ' -d auto_prepend_file=' . escapeshellarg($prepend)
+                . ' ' . $script;
+        } else {
+            $cmd = escapeshellarg($php) . ' ' . $script;
+        }
 
         $env = array_merge($_ENV, [
             'TEST_CACHE_DIR' => $cacheDir,
             'CONFIG_PATH' => $configPath,
             'APP_ENV' => '',
-        ]);
+        ], $extraEnv);
 
         $descriptors = [
             0 => ['pipe', 'r'],
@@ -380,8 +484,30 @@ class RunwayFusionWorkerTest extends TestCase
         $stderr = (string) stream_get_contents($pipes[2]);
         fclose($pipes[1]);
         fclose($pipes[2]);
+        $exitCode = proc_close($proc);
 
-        return [proc_close($proc), $stdout, $stderr];
+        if ($prepend !== null) {
+            @unlink($prepend);
+        }
+
+        return [$exitCode, $stdout, $stderr];
+    }
+
+    /**
+     * Decode the JSONL log and return the first entry whose message matches.
+     */
+    private function findLogEntry(string $log, string $message): ?array
+    {
+        foreach (explode("\n", $log) as $line) {
+            if (trim($line) === '') {
+                continue;
+            }
+            $entry = json_decode($line, true);
+            if (is_array($entry) && ($entry['message'] ?? null) === $message) {
+                return $entry;
+            }
+        }
+        return null;
     }
 
     private function removeDir(string $dir): void

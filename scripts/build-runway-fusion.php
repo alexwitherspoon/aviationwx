@@ -11,7 +11,9 @@
  * cache, airports.json) is newer than the recorded input stamps.
  *
  * Fails open per input: a missing NASR cache builds without official rows and
- * logs a warning. Fails closed on publish: zero airport rows means no write.
+ * logs a warning. A per-airport build failure is isolated and logged, and the
+ * remaining airports in the batch still publish. Fails closed on publish:
+ * zero airport rows means no write.
  * A change the publish gate detects (cache mtime or config digest, checked
  * right before the write) leaves the existing artifact in place for the next
  * loop. The mtime stamps cannot see a same-mtime content change: a config
@@ -114,6 +116,14 @@ if ($driftKey !== null) {
     exit(0);
 }
 
+// Test seam: comma-separated airport ids to simulate a per-airport build
+// failure (RUNWAY_FUSION_TEST_FAIL_AIRPORT). The scheduler never sets it,
+// so production builds are unaffected.
+$failIds = getenv('RUNWAY_FUSION_TEST_FAIL_AIRPORT');
+$failList = (is_string($failIds) && $failIds !== '')
+    ? array_map('trim', explode(',', $failIds))
+    : [];
+
 $airportsOut = [];
 foreach ($config['airports'] as $aid => $ap) {
     if (!is_string($aid) || $aid === '' || !is_array($ap)) {
@@ -122,9 +132,19 @@ foreach ($config['airports'] as $aid => $ap) {
     if (!isAirportEnabled($ap)) {
         continue;
     }
-    $entry = runwayFusionBuildAirportEntry($aid, $ap, $nasrPayload, $runwaysData);
-    if ($entry !== null) {
-        $airportsOut[strtolower($aid)] = $entry;
+    try {
+        if (in_array($aid, $failList, true)) {
+            throw new RuntimeException('simulated runway fusion failure');
+        }
+        $entry = runwayFusionBuildAirportEntry($aid, $ap, $nasrPayload, $runwaysData);
+        if ($entry !== null) {
+            $airportsOut[strtolower($aid)] = $entry;
+        }
+    } catch (Throwable $e) {
+        aviationwx_log('error', 'runway_fusion: airport build failed; continuing with remaining airports', [
+            'airport' => $aid,
+            'error' => $e->getMessage(),
+        ], 'app');
     }
 }
 
