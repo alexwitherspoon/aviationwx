@@ -215,8 +215,18 @@ class RunwayFusionWorkerTest extends TestCase
         // A throw inside runwayFusionBuildAirportEntry() for one airport must
         // not take down the batch: the failing airport is skipped and logged,
         // the rest still publish, and the worker exits 0.
+        //
+        // zzz is listed first so the worker hits the failure before the good
+        // airport. If the catch ever stopped iteration, 42b would be missing
+        // and the assertion below would catch it.
         $cacheDir = $this->seedWorkerInputs();
         $configPath = $this->writeConfig([
+            'zzz' => [
+                'name' => 'Failing Field',
+                'enabled' => true,
+                'lat' => 35.0,
+                'lon' => -100.0,
+            ],
             '42b' => [
                 'name' => 'Goodspeed Airport',
                 'enabled' => true,
@@ -226,12 +236,6 @@ class RunwayFusionWorkerTest extends TestCase
                 'lon' => -72.4556425,
                 'elevation_ft' => 9,
                 'magnetic_declination' => -14.0,
-            ],
-            'zzz' => [
-                'name' => 'Failing Field',
-                'enabled' => true,
-                'lat' => 35.0,
-                'lon' => -100.0,
             ],
         ]);
         $logDir = $this->tmpDir . '/logs';
