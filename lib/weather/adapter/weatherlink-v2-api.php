@@ -237,9 +237,6 @@ class WeatherLinkV2Adapter {
         ];
         
         $latestTimestamp = null;
-        // Sensor/logger split (issue #455): only ISS current-condition rows with
-        // outdoor measurements prove the sensor half is alive. AirLink, barometer,
-        // and health rows must not stand in for the ISS.
         $sensorAlive = false;
         $loggerAlive = false;
         
