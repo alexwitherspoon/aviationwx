@@ -179,6 +179,87 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         $this->assertStringContainsString('config newer', $h['message']);
     }
 
+    public function testHealth_ConfigShaMismatch_ReturnsDegraded(): void
+    {
+        // The read-path gate withholds the artifact when the config digest
+        // on disk differs from the one recorded at build time (a same-mtime
+        // content change the mtime checks miss). The status page must reach
+        // the same verdict, so a mismatched digest degrades.
+        $this->resolvedAirportsConfigPathForShaTests();
+        $inputs = $this->truthStamps();
+        $inputs['config_sha'] = str_repeat('a', 64);
+        $this->writeArtifact([
+            'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
+            'built_at' => time() - 60,
+            'inputs' => $inputs,
+            'airports' => [],
+        ]);
+        $h = checkRunwayFusionHealth();
+        $this->assertSame('degraded', $h['status']);
+        $this->assertStringContainsString('digest differs', $h['message']);
+        $this->assertSame(false, $h['details']['config_sha_matches']);
+    }
+
+    public function testHealth_ConfigShaMatches_ReturnsOperational(): void
+    {
+        // A digest that matches the config on disk stays servable; the
+        // mismatch path must not over-degrade a healthy inventory.
+        $cfgPath = $this->resolvedAirportsConfigPathForShaTests();
+        $raw = file_get_contents($cfgPath);
+        $this->assertNotFalse($raw);
+        $inputs = $this->truthStamps();
+        $inputs['config_sha'] = hash('sha256', $raw);
+        $this->writeArtifact([
+            'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
+            'built_at' => time() - 60,
+            'inputs' => $inputs,
+            'airports' => [],
+        ]);
+        $h = checkRunwayFusionHealth();
+        $this->assertSame('operational', $h['status']);
+        $this->assertSame(true, $h['details']['config_sha_matches']);
+    }
+
+    public function testHealth_ConfigShaRecordedEmpty_ReturnsDegraded(): void
+    {
+        // A recorded digest that is present but empty (a corrupted artifact)
+        // must degrade, matching the read path, which withholds on any
+        // recorded digest that differs from the caller's.
+        $this->resolvedAirportsConfigPathForShaTests();
+        $inputs = $this->truthStamps();
+        $inputs['config_sha'] = '';
+        $this->writeArtifact([
+            'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
+            'built_at' => time() - 60,
+            'inputs' => $inputs,
+            'airports' => [],
+        ]);
+        $h = checkRunwayFusionHealth();
+        $this->assertSame('degraded', $h['status']);
+        $this->assertStringContainsString('digest differs', $h['message']);
+        $this->assertSame(false, $h['details']['config_sha_matches']);
+    }
+
+    public function testHealth_ConfigShaMismatchExplicitArg_ReturnsDegraded(): void
+    {
+        // The status-page caller hands over the sha it already computed, so
+        // a mismatch must also degrade when the digest arrives as an
+        // argument rather than from a file read.
+        $this->resolvedAirportsConfigPathForShaTests();
+        $inputs = $this->truthStamps();
+        $inputs['config_sha'] = str_repeat('a', 64);
+        $this->writeArtifact([
+            'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
+            'built_at' => time() - 60,
+            'inputs' => $inputs,
+            'airports' => [],
+        ]);
+        $h = checkRunwayFusionHealth(str_repeat('b', 64));
+        $this->assertSame('degraded', $h['status']);
+        $this->assertStringContainsString('digest differs', $h['message']);
+        $this->assertSame(false, $h['details']['config_sha_matches']);
+    }
+
     public function testHealth_ConfigUnresolvable_ReturnsDegraded(): void
     {
         // The read-path gate falls back to the live resolver when the config
@@ -300,6 +381,20 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
                 ? (int) filemtime($configPath)
                 : 0,
         ];
+    }
+
+    /**
+     * SHA-based tests need a readable resolved airports.json; skip if the
+     * resolver returns null/empty (the digest would be non-comparable).
+     */
+    private function resolvedAirportsConfigPathForShaTests(): string
+    {
+        $cfgPath = getConfigFilePath();
+        if (!is_string($cfgPath) || $cfgPath === '' || !is_file($cfgPath)) {
+            self::markTestSkipped('No resolved airports.json path for this environment');
+        }
+
+        return $cfgPath;
     }
 
     private function hideFileIfPresent(string $path): ?string
