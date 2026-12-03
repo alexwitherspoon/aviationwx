@@ -60,8 +60,12 @@ function checkSystemHealth(): array {
     $configSha256ForStatus = '';
     if ($resolvedConfigPath !== null && is_readable($resolvedConfigPath)) {
         // @ suppresses fopen warnings if the path flips unreadable between is_readable and read (TOCTOU).
+        // A 0-byte file reads as '', not false, so hash it: loadConfig publishes
+        // the empty-string digest before the JSON parse fails, and the read path
+        // withholds on that digest. A 0-byte config is invalid, so degrading is
+        // the right verdict.
         $rawCfgForSha = @file_get_contents($resolvedConfigPath);
-        if ($rawCfgForSha !== false && $rawCfgForSha !== '') {
+        if ($rawCfgForSha !== false) {
             $configSha256ForStatus = hash('sha256', $rawCfgForSha);
         }
     }
@@ -1006,8 +1010,11 @@ function computeRunwayFusionHealth(?string $configSha256 = null): array {
     if (is_string($configSha256) && $configSha256 !== '') {
         $currentSha = $configSha256;
     } else {
+        // Same rule as checkSystemHealth(): hash a 0-byte file as the
+        // empty-string digest, because that is what loadConfig publishes
+        // and what the read path withholds on.
         $cfgRaw = @file_get_contents($configPath);
-        if ($cfgRaw !== false && $cfgRaw !== '') {
+        if ($cfgRaw !== false) {
             $currentSha = hash('sha256', $cfgRaw);
         }
     }

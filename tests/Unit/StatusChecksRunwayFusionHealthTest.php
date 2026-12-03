@@ -240,6 +240,45 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         $this->assertSame(false, $h['details']['config_sha_matches']);
     }
 
+    public function testHealth_ZeroByteConfig_ReturnsDegraded(): void
+    {
+        // A 0-byte airports.json is invalid, but loadConfig hashes the empty
+        // bytes and publishes that digest before the JSON parse fails, and
+        // the read path withholds the artifact on that digest. The status
+        // page must hash the same empty bytes and reach the same verdict,
+        // not skip the check because the file reads as ''.
+        $prior = getenv('CONFIG_PATH');
+        $zero = tempnam(sys_get_temp_dir(), 'airports-zero-') . '.test';
+        file_put_contents($zero, '');
+        try {
+            putenv('CONFIG_PATH=' . $zero);
+            $inputs = $this->truthStamps();
+            // The 0-byte file is newer than the fixture it replaced, so lift
+            // the mtime gate and let the digest check decide. A real recorded
+            // digest from a valid build; the empty-bytes digest on disk
+            // differs, so the artifact must not read as servable.
+            $inputs['config_mtime'] = PHP_INT_MAX;
+            $inputs['config_sha'] = str_repeat('a', 64);
+            $this->writeArtifact([
+                'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
+                'built_at' => time() - 60,
+                'inputs' => $inputs,
+                'airports' => [],
+            ]);
+            $h = checkRunwayFusionHealth();
+            $this->assertSame('degraded', $h['status']);
+            $this->assertStringContainsString('digest differs', $h['message']);
+            $this->assertSame(false, $h['details']['config_sha_matches']);
+        } finally {
+            if ($prior === false) {
+                putenv('CONFIG_PATH');
+            } else {
+                putenv('CONFIG_PATH=' . $prior);
+            }
+            @unlink($zero);
+        }
+    }
+
     public function testHealth_ConfigShaMismatchExplicitArg_ReturnsDegraded(): void
     {
         // The status-page caller hands over the sha it already computed, so
