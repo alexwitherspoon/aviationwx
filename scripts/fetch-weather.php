@@ -13,6 +13,7 @@ require_once __DIR__ . '/../lib/config.php';
 require_once __DIR__ . '/../lib/internal-http-url.php';
 require_once __DIR__ . '/../lib/logger.php';
 require_once __DIR__ . '/../lib/process-pool.php';
+require_once __DIR__ . '/../lib/weather/refresh-curl.php';
 require_once __DIR__ . '/../lib/weather/utils.php';
 
 // Check for worker mode
@@ -59,21 +60,12 @@ function getWeatherBaseUrl(): string {
 function processAirportWeather(string $airportId, string $baseUrl, string $invocationId, string $triggerType, bool $expectFailures = false): bool
 {
     $weatherUrl = $baseUrl . '/weather.php?airport=' . urlencode($airportId);
-    $ch = curl_init();
-    curl_setopt_array($ch, [
-        CURLOPT_URL => $weatherUrl,
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 45, // Match weather.php timeout
-        CURLOPT_CONNECTTIMEOUT => 10,
-        CURLOPT_USERAGENT => 'AviationWX Weather Cron Bot',
-        CURLOPT_HTTPHEADER => [
-            'Accept: application/json',
-        ],
-    ]);
+    $ch = weatherRefreshCurlHandle($weatherUrl);
     
-    $response = curl_exec($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $error = curl_error($ch);
+    $result = weatherCurlExecWithSignalDispatch($ch);
+    $response = $result['body'];
+    $httpCode = $result['http_code'];
+    $error = $result['error'];
     
     $success = false;
     

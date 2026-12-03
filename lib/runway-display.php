@@ -322,25 +322,43 @@ function runwayDisplayIsHelipad(string $rwyId): bool
  *
  * @param list<array<string, mixed>> $ends
  * @param array{aerodrome_closed: bool, closed_pair_designators: list<string>, closed_end_idents: list<string>} $notamClosures
+ * @param list<array<string, mixed>> $sourceRows Retained source rows of the same fused pair (NASR/OurAirports), matched through their published designators and end idents
  */
-function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $notamClosures): bool
+function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $notamClosures, array $sourceRows = []): bool
 {
     if ($notamClosures['aerodrome_closed'] ?? false) {
         return true;
     }
 
+    // A config winner can rename the pair (18/36 for a published 18L/36R),
+    // and NOTAM closures reference the published designators. Check the
+    // retained source rows of the same fused pair so the row closes the way
+    // the live source row does; unrelated parallels are other fused rows.
+    $pairCandidates = [$rwyId];
+    foreach ($sourceRows as $sourceRow) {
+        if (is_array($sourceRow)
+            && is_string($sourceRow['rwy_id'] ?? null)
+            && $sourceRow['rwy_id'] !== ''
+            && !in_array($sourceRow['rwy_id'], $pairCandidates, true)) {
+            $pairCandidates[] = $sourceRow['rwy_id'];
+        }
+    }
     foreach ($notamClosures['closed_pair_designators'] ?? [] as $pair) {
-        if (densityAltitudePerformanceRunwayPairMatchesDesignator($rwyId, $pair)) {
-            return true;
+        foreach ($pairCandidates as $candidate) {
+            if (densityAltitudePerformanceRunwayPairMatchesDesignator($candidate, $pair)) {
+                return true;
+            }
         }
     }
 
     $closedEndIdents = $notamClosures['closed_end_idents'] ?? [];
-    if ($ends === [] || $closedEndIdents === []) {
+    if ($closedEndIdents === []) {
         return false;
     }
 
     $hasEnd = false;
+    $validEndCount = 0;
+    $allEffectiveEndsClosed = true;
     foreach ($ends as $end) {
         if (!is_array($end)) {
             continue;
@@ -350,12 +368,51 @@ function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $n
             continue;
         }
         $hasEnd = true;
+        $validEndCount++;
         if (!in_array($endIdent, $closedEndIdents, true)) {
-            return false;
+            $allEffectiveEndsClosed = false;
+        }
+    }
+    if ($hasEnd && $allEffectiveEndsClosed) {
+        return true;
+    }
+
+    // Single-end closures reference the published end idents, which a config
+    // winner can rename (18L/36R to 18/36 when the operator supplies bare
+    // ends). When a retained source row of the pair publishes the same
+    // number of ends and every one of them is closed, close the row the way
+    // the live source path would; one closed end or an unrelated parallel
+    // must not.
+    foreach ($sourceRows as $sourceRow) {
+        if (!is_array($sourceRow) || !is_array($sourceRow['ends'] ?? null)) {
+            continue;
+        }
+        $sourceEndIdents = [];
+        foreach ($sourceRow['ends'] as $end) {
+            if (!is_array($end)) {
+                continue;
+            }
+            $endIdent = canonicalizeRunwayEndIdent((string) ($end['end_id'] ?? ''));
+            if ($endIdent !== null) {
+                $sourceEndIdents[] = $endIdent;
+            }
+        }
+        if ($sourceEndIdents === [] || count($sourceEndIdents) !== $validEndCount) {
+            continue;
+        }
+        $allSourceEndsClosed = true;
+        foreach ($sourceEndIdents as $endIdent) {
+            if (!in_array($endIdent, $closedEndIdents, true)) {
+                $allSourceEndsClosed = false;
+                break;
+            }
+        }
+        if ($allSourceEndsClosed) {
+            return true;
         }
     }
 
-    return $hasEnd;
+    return false;
 }
 
 /**
@@ -366,6 +423,8 @@ function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $n
  * @param array<string, mixed> $airportCalmWind
  * @param array<string, mixed> $oaRow
  * @param array{aerodrome_closed: bool, closed_pair_designators: list<string>, closed_end_idents: list<string>} $notamClosures
+ * @param array<string, string> $fieldSourcesOverride Per-field provenance from the fused artifact; overrides the computed labels
+ * @param list<array<string, mixed>> $closureAliasRows Source rows of the fused pair, for NOTAM closure matching through published designators
  */
 function runwayDisplayFormatRunwayRow(
     array $sourceRow,
@@ -374,7 +433,9 @@ function runwayDisplayFormatRunwayRow(
     array $oaRow,
     array $notamClosures,
     string $sourceName,
-    ?float $declinationDeg
+    ?float $declinationDeg,
+    array $fieldSourcesOverride = [],
+    array $closureAliasRows = []
 ): ?array {
     $rwyId = (string) ($sourceRow['rwy_id'] ?? '');
     if ($rwyId === '') {
@@ -446,7 +507,7 @@ function runwayDisplayFormatRunwayRow(
     if (isset($configRow['closed'])) {
         $closed = (bool) $configRow['closed'];
     }
-    if (runwayDisplayRunwayClosedFromNotam($rwyId, $ends, $notamClosures)) {
+    if (runwayDisplayRunwayClosedFromNotam($rwyId, $ends, $notamClosures, $closureAliasRows)) {
         $closed = true;
     }
 
@@ -461,6 +522,12 @@ function runwayDisplayFormatRunwayRow(
         'surface' => $surfaceSource,
         'lights' => $lightsSource,
     ]);
+    foreach (['length_ft', 'width_ft', 'surface', 'lights'] as $field) {
+        $override = $fieldSourcesOverride[$field] ?? null;
+        if (is_string($override) && $override !== '') {
+            $fieldSources[$field] = $override;
+        }
+    }
 
     return [
         'rwy_id' => $rwyId,
@@ -507,6 +574,125 @@ function runwayDisplayMagneticDeclinationDeg(?array $airport): ?float
 }
 
 /**
+ * Assemble the runway display payload from a fresh fused artifact entry.
+ *
+ * Membership is the artifact's union (config, NASR, OurAirports); per-field
+ * resolution, NOTAM overlay, and provenance run through the same formatter
+ * as the live path, so rows render identically. The payload keeps the
+ * source fields (runway_source, source_reference, effective_date) for API
+ * consumers; the UI presents the inventory as AviationWX.org facts and does
+ * not display them.
+ *
+ * @param array{rows: list<array<string, mixed>>, segments: list<array<string, mixed>>, calm_wind: array<string, mixed>|null} $fusedEntry
+ * @param array<string, array<string, mixed>> $configFacts Config runway_facts indexed by pair key
+ * @param array{aerodrome_closed: bool, closed_pair_designators: list<string>, closed_end_idents: list<string>} $notamClosures
+ * @param string|null $explicitSurface Operator's runway_surface, null when unset
+ * @return array{
+ *   runway_source: ?string,
+ *   source_reference: ?string,
+ *   effective_date: ?string,
+ *   runways: list<array<string, mixed>>
+ * }|null
+ */
+function runwayDisplayBuildFromFusedEntry(array $fusedEntry, array $configFacts, array $notamClosures, ?float $declinationDeg, ?string $explicitSurface = null): ?array
+{
+    $rows = is_array($fusedEntry['rows'] ?? null) ? $fusedEntry['rows'] : [];
+    if ($rows === []) {
+        return null;
+    }
+
+    $calmWind = is_array($fusedEntry['calm_wind'] ?? null) ? $fusedEntry['calm_wind'] : [];
+
+    // Airport-level source line: the highest-precedence source that
+    // contributed a row. Operator rows are a correction layer, so an
+    // officially sourced inventory still reads as the official source.
+    $hasNasr = false;
+    $hasOa = false;
+    $hasConfig = false;
+    $effectiveDate = null;
+    foreach ($rows as $row) {
+        if (!is_array($row)) {
+            continue;
+        }
+        if (isset($row['nasr'])) {
+            $hasNasr = true;
+        }
+        if (isset($row['oa'])) {
+            $hasOa = true;
+        }
+        if (isset($row['config'])) {
+            $hasConfig = true;
+        }
+        if ($effectiveDate === null && is_string($row['effective_date'] ?? null) && $row['effective_date'] !== '') {
+            $effectiveDate = $row['effective_date'];
+        }
+    }
+
+    if ($hasNasr) {
+        $runwaySource = 'nasr';
+        $sourceReference = 'FAA NASR';
+    } elseif ($hasOa) {
+        $runwaySource = 'ourairports';
+        $sourceReference = 'OurAirports';
+    } elseif ($hasConfig) {
+        $runwaySource = 'config';
+        $sourceReference = 'Operator configuration';
+    } else {
+        return null;
+    }
+
+    $formatted = [];
+    foreach ($rows as $row) {
+        if (!is_array($row)) {
+            continue;
+        }
+        $key = (string) ($row['key'] ?? '');
+        $winner = $row['config'] ?? $row['nasr'] ?? $row['oa'];
+        if (!is_array($winner)) {
+            continue;
+        }
+        // A config winner contributes only the fields the operator set;
+        // the rest falls through to the lower source row, matching the
+        // live resolver's chain.
+        $sourceRow = is_array($row['config'] ?? null)
+            ? runwayFusionEffectiveSourceRow($winner, $row['nasr'] ?? $row['oa'] ?? [], $explicitSurface)
+            : $winner;
+        // The fused row keeps each source row of the pair; their published
+        // designators and end idents are the closure-matching aliases when a
+        // config winner renamed the pair or its ends.
+        $aliasRows = array_values(array_filter([$row['nasr'] ?? null, $row['oa'] ?? null], 'is_array'));
+        $formatted[] = runwayDisplayFormatRunwayRow(
+            $sourceRow,
+            runwayFusionConfigFactsForRow(
+                $configFacts,
+                $key,
+                $winner,
+                $aliasRows
+            ),
+            $calmWind,
+            $row['oa'] ?? [],
+            $notamClosures,
+            (string) ($row['source'] ?? 'unknown'),
+            $declinationDeg,
+            is_array($row['field_sources'] ?? null) ? $row['field_sources'] : [],
+            $aliasRows
+        );
+    }
+    $formatted = array_filter($formatted, 'is_array');
+
+    if ($formatted === []) {
+        return null;
+    }
+
+    return [
+        'runway_source' => $runwaySource,
+        'source_reference' => $sourceReference,
+        'effective_date' => $effectiveDate,
+        'runways' => array_values($formatted),
+    ];
+}
+
+/**
  * Build runway display payload for an airport.
  *
  * @param array<string, mixed> $airport
@@ -536,6 +722,27 @@ function getRunwayDisplayForAirport(array $airport, ?string $airportId = null, a
             $notamClosures = $options['notam_closures'];
         } else {
             $notamClosures = getActiveRunwayNotamClosuresForAirport($resolvedAirportId, $airport);
+        }
+    }
+
+    // Fused inventory first: the union of config/NASR/OurAirports for this
+    // airport, served only while the artifact is fresh. A stale or missing
+    // artifact falls through to the live resolver below, so degradation is
+    // exactly status quo. NOTAM closures stay a live overlay either way.
+    if ($resolvedAirportId !== '') {
+        require_once __DIR__ . '/runway-fusion.php';
+        $fusedEntry = runwayFusionEntryForAirport($resolvedAirportId, $GLOBALS['AVIATIONWX_CONFIG_PARSED_SHA'] ?? null);
+        if ($fusedEntry !== null) {
+            $fusedDisplay = runwayDisplayBuildFromFusedEntry(
+                $fusedEntry,
+                $configFacts,
+                $notamClosures,
+                $declination,
+                getConfigRunwaySurfaceOverride($airport)
+            );
+            if ($fusedDisplay !== null) {
+                return $fusedDisplay;
+            }
         }
     }
 

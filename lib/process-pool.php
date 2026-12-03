@@ -21,13 +21,29 @@ require_once __DIR__ . '/logger.php';
  * unified-webcam-worker.php) for parallel worker execution.
  */
 class ProcessPool {
+    /**
+     * Interpreter used to spawn workers. Pinned to the image's CLI binary
+     * because a pool can be created from a web request (fetch-weather.php's
+     * main path), where PHP_BINARY is the FPM binary and cannot run workers.
+     */
+    public const WORKER_PHP = '/usr/local/bin/php';
+
     private $maxWorkers;
     private $timeout;
     private $workers = [];
     private $activeJobs = []; // Track active jobs by key to prevent duplicates
     private $scriptName;
     private $invocationId;
-    
+
+    /**
+     * Whether the worker interpreter is present in this environment.
+     *
+     * @return bool
+     */
+    public static function workerPhpAvailable(): bool {
+        return is_executable(self::WORKER_PHP);
+    }
+
     /**
      * @param int $maxWorkers Maximum number of concurrent workers
      * @param int $timeout Timeout in seconds for each worker
@@ -64,7 +80,7 @@ class ProcessPool {
      * @return bool True if job is running, false otherwise
      */
     private function isJobRunning($jobKey) {
-        $dummyStats = ['completed' => 0, 'timed_out' => 0, 'failed' => 0, 'skipped' => 0];
+        $dummyStats = ['completed' => 0, 'timed_out' => 0, 'failed' => 0, 'skipped' => 0, 'canceled' => 0];
         $this->cleanupFinished($dummyStats);
         return isset($this->activeJobs[$jobKey]);
     }
@@ -113,11 +129,12 @@ class ProcessPool {
      *   'completed' => int,   // Number of successfully completed jobs
      *   'timed_out' => int,   // Number of jobs that exceeded timeout
      *   'failed' => int,      // Number of jobs that failed (exit code 1)
-     *   'skipped' => int      // Number of jobs that were skipped (exit code 2 - circuit breaker, etc.)
+     *   'skipped' => int,     // Number of jobs that were skipped (exit code 2 - circuit breaker, etc.)
+     *   'canceled' => int     // Number of jobs killed from outside by signal (container stop, drain, manual kill)
      * }
      */
     public function waitForAll() {
-        $stats = ['completed' => 0, 'timed_out' => 0, 'failed' => 0, 'skipped' => 0];
+        $stats = ['completed' => 0, 'timed_out' => 0, 'failed' => 0, 'skipped' => 0, 'canceled' => 0];
         
         while (!empty($this->workers)) {
             $this->cleanupFinished($stats);
@@ -136,7 +153,7 @@ class ProcessPool {
      * @return int Number of active workers (0 to maxWorkers)
      */
     public function getActiveCount() {
-        $dummyStats = ['completed' => 0, 'timed_out' => 0, 'failed' => 0, 'skipped' => 0];
+        $dummyStats = ['completed' => 0, 'timed_out' => 0, 'failed' => 0, 'skipped' => 0, 'canceled' => 0];
         $this->cleanupFinished($dummyStats);
         return count($this->workers);
     }
@@ -196,7 +213,7 @@ class ProcessPool {
         $workerArgv[] = 'nice';
         $workerArgv[] = '-n';
         $workerArgv[] = (string)$workerNice;
-        $workerArgv[] = '/usr/local/bin/php';
+        $workerArgv[] = self::WORKER_PHP;
         $workerArgv[] = $scriptPath;
         $workerArgv[] = '--worker';
         
@@ -257,6 +274,7 @@ class ProcessPool {
      *   - 'timed_out' => int (incremented for timed-out jobs)
      *   - 'failed' => int (incremented for failed jobs, exit code 1)
      *   - 'skipped' => int (incremented for skipped jobs, exit code 2)
+     *   - 'canceled' => int (incremented for jobs killed from outside by signal)
      * @return void
      */
     public function cleanupFinished(array &$stats) {
@@ -334,6 +352,36 @@ class ProcessPool {
                 } elseif ($exitCode === 2) {
                     // Exit code 2 = skip (circuit breaker, fresh cache, etc.) - not a failure
                     $stats['skipped']++;
+                } elseif ($exitCode === 124) {
+                    // Exit code 124 = a timeout: the worker's SIGALRM self-timeout
+                    // or the timeout wrapper's own expiry. The pool's timeout
+                    // branch reaps most of these first; this catches the rest.
+                    $stats['timed_out']++;
+                    aviationwx_log('warning', 'process pool: worker timed out', [
+                        'invocation_id' => $this->invocationId,
+                        'script' => $this->scriptName,
+                        'args' => $worker['args'],
+                        'pid' => $worker['pid'],
+                        'exit_code' => $exitCode,
+                        'elapsed' => $elapsed
+                    ], 'app');
+                } elseif ($this->deathIsStopSignal($exitCode, $status)) {
+                    // Killed by a container-stop signal, not a worker fault.
+                    // 143/137 are the 128+signum encodings of SIGTERM/SIGKILL
+                    // that survive the timeout/nice wrappers; a negative exit
+                    // code with termsig 15 or 9 means the wrapper itself was
+                    // signaled (PHP reports signaled children as -1). A worker
+                    // that crashes (SIGSEGV 139, SIGABRT 134, ...) falls into
+                    // the failure branch below so its output is logged.
+                    $stats['canceled']++;
+                    aviationwx_log('info', 'process pool: worker canceled by signal', [
+                        'invocation_id' => $this->invocationId,
+                        'script' => $this->scriptName,
+                        'args' => $worker['args'],
+                        'pid' => $worker['pid'],
+                        'exit_code' => $exitCode,
+                        'elapsed' => $elapsed
+                    ], 'app');
                 } else {
                     $stats['failed']++;
                     // Include worker output in log for debugging
@@ -356,7 +404,30 @@ class ProcessPool {
             }
         }
     }
-    
+
+    /**
+     * True when the death came from a container-stop signal (SIGTERM/SIGKILL),
+     * not from a worker fault.
+     *
+     * Encoded form: 143 (128+SIGTERM) or 137 (128+SIGKILL), what the
+     * timeout/nice wrappers report when the worker dies by a stop signal.
+     * Raw form: the wrapper itself was signaled; PHP reports that as a
+     * negative exit code with the signum in termsig. Any other signal stays
+     * a failure.
+     *
+     * @param int $exitCode Exit code from proc_get_status()
+     * @param array $status proc_get_status() result for the child
+     * @return bool
+     */
+    private function deathIsStopSignal($exitCode, array $status) {
+        if ($exitCode === 143 || $exitCode === 137) {
+            return true;
+        }
+        return $exitCode < 0
+            && !empty($status['signaled'])
+            && ($status['termsig'] === SIGTERM || $status['termsig'] === SIGKILL);
+    }
+
     /**
      * Close all pipes for a worker
      * 
@@ -388,7 +459,7 @@ class ProcessPool {
         $waited = 0;
         
         while (count($this->workers) >= $this->maxWorkers && $waited < $maxWait) {
-            $dummyStats = ['completed' => 0, 'timed_out' => 0, 'failed' => 0, 'skipped' => 0];
+            $dummyStats = ['completed' => 0, 'timed_out' => 0, 'failed' => 0, 'skipped' => 0, 'canceled' => 0];
             $this->cleanupFinished($dummyStats);
             
             if (count($this->workers) < $this->maxWorkers) {
