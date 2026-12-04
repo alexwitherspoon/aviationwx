@@ -161,7 +161,9 @@ function bridgeNormalizeWeatherItem(array $item, ?string $siteTz = null): array
     // clock cannot win observed_unix ordering. A clock that matches no frame
     // is rejected here, fail-closed, so it never reaches the cache.
     $clockNormalized = false;
+    $rawConsoleEpoch = null;
     if (($item['provider'] ?? null) === 'davis_weatherlink_ip') {
+        $rawConsoleEpoch = $observedTs;
         $framed = stationClockFrameNaive($observedTs, time(), ['site_timezone' => $siteTz]);
         if (!$framed['ok']) {
             return [
@@ -269,6 +271,10 @@ function bridgeNormalizeWeatherItem(array $item, ?string $siteTz = null): array
         // timezone advances it by the offset and can resurrect stale
         // weather); it checks age separately via stationClockPlausibleUtc.
         $record['clock_normalized'] = true;
+        // Preserve the raw console clock separately so the correction is
+        // auditable: observed_unix is the framed UTC instant, console_time
+        // is what GETTIME actually reported (naive site-local wall clock).
+        $record['console_time'] = $rawConsoleEpoch;
     }
     if (isset($item['bridge_id']) && is_string($item['bridge_id'])) {
         $record['body_bridge_id'] = $item['bridge_id'];
