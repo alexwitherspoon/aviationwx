@@ -147,6 +147,17 @@ class WeatherUtilsTest extends TestCase
         $this->assertEquals('Nav Canada Weather', $swobMan['name']);
     }
 
+    /**
+     * getWeatherSourceInfo returns bridge display info for cache-backed bridge types
+     */
+    public function testGetWeatherSourceInfo_DavisWeatherlinkIp_ReturnsBridgeDisplayInfo(): void
+    {
+        $info = getWeatherSourceInfo('davis_weatherlink_ip');
+        $this->assertNotNull($info);
+        $this->assertEquals('Davis WeatherLinkIP (Bridge)', $info['name']);
+        $this->assertEquals('https://weatherlink.com', $info['url']);
+    }
+
     public function testAirportIsMetarOnly_TempestAndMetar_ReturnsFalse(): void
     {
         $airport = [

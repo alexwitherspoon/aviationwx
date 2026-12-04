@@ -2034,6 +2034,33 @@ class ConfigValidationTest extends TestCase
         $this->assertTrue($result['valid'], 'Valid tempest weather source should pass validation');
     }
 
+    public function testWeatherSource_ValidDavisWeatherlinkIp()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'bridges' => [[
+                        'id' => 'bridge-spb-1',
+                        'api_key' => 'awxb_' . str_repeat('a', 48)
+                    ]],
+                    'weather_sources' => [[
+                        'type' => 'davis_weatherlink_ip',
+                        'bridge_id' => 'bridge-spb-1',
+                        'bridge_source_id' => 'station-scappoose-weatherlinkip'
+                    ]]
+                ]
+            ]
+        ];
+        
+        $result = validateAirportsJsonStructure($config);
+        $this->assertTrue($result['valid'], 'Valid davis_weatherlink_ip weather source should pass validation');
+    }
+
     public function testWeatherSource_ValidAmbient()
     {
         $config = [
