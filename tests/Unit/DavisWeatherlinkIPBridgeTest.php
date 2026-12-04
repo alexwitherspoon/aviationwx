@@ -291,4 +291,93 @@ class DavisWeatherlinkIPBridgeTest extends TestCase
         ];
         $this->assertNull(DavisWeatherlinkIPBridgeAdapter::snapshotFromLatestRecord($record, []));
     }
+
+    public function testSnapshot_MarkedFreshUsesStoredEpochWithoutReframing(): void
+    {
+        // A record marked clock_normalized at ingest already carries a UTC
+        // instant. The read path must not re-frame it: re-framing a normalized
+        // UTC value as site-local would advance it by the site offset and turn
+        // a fresh sample into a future one.
+        $now = time() - 30;
+        $packet = self::buildLoopPacket([]);
+        $record = [
+            'observed_at' => gmdate('c', $now),
+            'observed_unix' => $now,
+            'clock_normalized' => true,
+            'provider' => 'davis_weatherlink_ip',
+            'provider_meta' => [
+                'api' => 'vantage_serial_v1',
+                'raw' => ['loop_base64' => base64_encode($packet)],
+            ],
+        ];
+        $snap = DavisWeatherlinkIPBridgeAdapter::snapshotFromLatestRecord($record, [], [
+            'timezone' => 'America/Chicago',
+        ]);
+        $this->assertNotNull($snap);
+        $this->assertTrue($snap->isValid);
+        // The stored UTC instant is used as-is, no offset applied.
+        $this->assertSame($now, $snap->temperature->observationTime ?? 0);
+    }
+
+    public function testSnapshot_MarkedStaleRejectedAtRead(): void
+    {
+        // F3: re-framing on every read could make an expired sample fresh again.
+        // A marked record is a UTC instant, so the read path checks age instead
+        // of re-framing. An outage that leaves a 20-minute-old marked record
+        // must stay rejected, not get advanced into the present.
+        $now = time() - 20 * 60;
+        $packet = self::buildLoopPacket([]);
+        $record = [
+            'observed_at' => gmdate('c', $now),
+            'observed_unix' => $now,
+            'clock_normalized' => true,
+            'provider' => 'davis_weatherlink_ip',
+            'provider_meta' => [
+                'api' => 'vantage_serial_v1',
+                'raw' => ['loop_base64' => base64_encode($packet)],
+            ],
+        ];
+        $this->assertNull(DavisWeatherlinkIPBridgeAdapter::snapshotFromLatestRecord($record, [], [
+            'timezone' => 'America/Chicago',
+        ]));
+    }
+
+    public function testStore_BadClockPostCannotPinLatest(): void
+    {
+        // A +12h console clock used to inflate observed_unix and pin latest for
+        // twelve hours, discarding corrected samples. Ingest now fails closed
+        // on unidentifiable clocks, so the bad post never stores and a
+        // corrected post becomes latest.
+        $bad = [
+            'observed_at' => gmdate('c', time() + 12 * 3600),
+            'source_id' => 'station-wlip',
+            'provider' => 'davis_weatherlink_ip',
+            'provider_meta' => [
+                'api' => 'vantage_serial_v1',
+                'port' => 22222,
+                'raw' => ['loop_base64' => base64_encode(str_repeat("\x00", 99))],
+            ],
+        ];
+        $nBad = bridgeNormalizeWeatherItem($bad);
+        $this->assertFalse($nBad['ok']);
+
+        $goodTs = time() - 30;
+        $good = [
+            'observed_at' => gmdate('c', $goodTs),
+            'source_id' => 'station-wlip',
+            'provider' => 'davis_weatherlink_ip',
+            'provider_meta' => [
+                'api' => 'vantage_serial_v1',
+                'port' => 22222,
+                'raw' => ['loop_base64' => base64_encode(str_repeat("\x00", 99))],
+            ],
+        ];
+        $nGood = bridgeNormalizeWeatherItem($good);
+        $this->assertTrue($nGood['ok'], $nGood['error'] ?? '');
+        $this->assertTrue(bridgeStoreWeatherObservation('kspb', 'bridge-spb', $nGood['record']));
+
+        $latest = bridgeLoadWeatherLatest('kspb', 'bridge-spb', 'station-wlip');
+        $this->assertNotNull($latest);
+        $this->assertSame($goodTs, (int) $latest['observed_unix']);
+    }
 }
