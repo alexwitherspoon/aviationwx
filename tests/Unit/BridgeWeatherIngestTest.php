@@ -366,6 +366,10 @@ class BridgeWeatherIngestTest extends TestCase
         $this->assertSame('davis_weatherlink_ip', $n['record']['provider']);
         $this->assertSame($naive - 19800, (int) $n['record']['observed_unix']);
         $this->assertTrue((bool) ($n['record']['clock_normalized'] ?? false));
+        // The raw console clock is preserved separately so the correction
+        // is auditable: observed_unix is UTC, console_time is what the
+        // console reported.
+        $this->assertSame($naive, (int) $n['record']['console_time']);
     }
 
     public function testNormalize_WeatherLinkIPFarFutureRejectedAtIngest(): void
@@ -422,6 +426,7 @@ class BridgeWeatherIngestTest extends TestCase
         $this->assertSame('davis_weatherlink_ip', $latest['provider']);
         $this->assertSame($observedTs - 19800, (int) $latest['observed_unix']);
         $this->assertTrue((bool) ($latest['clock_normalized'] ?? false));
+        $this->assertSame($observedTs, (int) $latest['console_time']);
         $this->assertSame('vantage_serial_v1', $latest['provider_meta']['api']);
         $this->assertArrayHasKey('loop_base64', $latest['provider_meta']['raw']);
     }
