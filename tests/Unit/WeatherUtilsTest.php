@@ -147,6 +147,17 @@ class WeatherUtilsTest extends TestCase
         $this->assertEquals('Nav Canada Weather', $swobMan['name']);
     }
 
+    /**
+     * getWeatherSourceInfo returns bridge display info for cache-backed bridge types
+     */
+    public function testGetWeatherSourceInfo_Mqtt_ReturnsBridgeDisplayInfo(): void
+    {
+        $info = getWeatherSourceInfo('mqtt');
+        $this->assertNotNull($info);
+        $this->assertEquals('MQTT (Bridge)', $info['name']);
+        $this->assertNull($info['url']);
+    }
+
     public function testAirportIsMetarOnly_TempestAndMetar_ReturnsFalse(): void
     {
         $airport = [
