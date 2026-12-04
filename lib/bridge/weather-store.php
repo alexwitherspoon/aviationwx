@@ -148,8 +148,16 @@ function bridgeNormalizeWeatherItem(array $item): array
     if ($observedTs === false) {
         return ['ok' => false, 'code' => 'INVALID_REQUEST', 'error' => 'observed_at must be a valid timestamp'];
     }
-    // Future timestamps would bypass WeatherReading staleness (negative age looks fresh)
-    if ($observedTs > time() + BRIDGE_WEATHER_FUTURE_SKEW_SECONDS) {
+    // Future timestamps would bypass WeatherReading staleness (negative age looks fresh).
+    // davis_weatherlink_ip is exempt: its observed_at is the console clock from
+    // GETTIME, a naive wall clock labeled UTC that reads ahead of UTC east of
+    // UTC. The read path re-frames in the site timezone and is fail-closed on
+    // future or unidentifiable clocks, so the gate would only 400 valid posts.
+    // The provider read is null-safe: this gate runs before provider validation.
+    $provider = $item['provider'] ?? null;
+    if ($observedTs > time() + BRIDGE_WEATHER_FUTURE_SKEW_SECONDS
+        && $provider !== 'davis_weatherlink_ip'
+    ) {
         return [
             'ok' => false,
             'code' => 'INVALID_REQUEST',
