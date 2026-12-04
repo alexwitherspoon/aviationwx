@@ -143,6 +143,41 @@ class BridgeWeatherIngestTest extends TestCase
     }
 
     /**
+     * Minimal mqtt-shaped observation matching the bridge wire contract.
+     *
+     * observed_at is the bridge's message arrival time (the MQTT push
+     * exception). raw is the operator's publish payload, forwarded verbatim;
+     * any ts in it is operator-supplied and ignored by the adapter, which
+     * reads observed_at.
+     *
+     * @return array<string, mixed>
+     */
+    private function mqttObservation(
+        string $sourceId = 'station-mqtt-1',
+        int $ts = 1753800000
+    ): array {
+        return [
+            'observed_at' => gmdate('c', $ts),
+            'source_id' => $sourceId,
+            'provider' => 'mqtt',
+            'provider_meta' => [
+                'api' => 'mqtt_v1',
+                'topic' => 'weather/station/mqtt',
+                'raw' => [
+                    'temperature_c' => 21.5,
+                    'humidity' => 55,
+                    'pressure_inhg' => 30.01,
+                    'wind_kt' => 12,
+                    'gust_kt' => 18,
+                    'wind_dir_deg' => 270,
+                    'precip_in' => 0.03,
+                ],
+            ],
+        ];
+    }
+
+
+    /**
      * @return list<array<string, mixed>>
      */
     private function sampleRing(string $airportId, string $bridgeId, string $sourceId): array
@@ -430,6 +465,84 @@ class BridgeWeatherIngestTest extends TestCase
         $this->assertSame('vantage_serial_v1', $latest['provider_meta']['api']);
         $this->assertArrayHasKey('loop_base64', $latest['provider_meta']['raw']);
     }
+
+    public function testNormalize_MqttExemptFromRawTsGate_MillisecondEpoch(): void
+    {
+        // Operator publishes a 13-digit ms epoch. As a seconds epoch it is
+        // absurdly future and disagrees with observed_at by ~1000x, so the
+        // raw.ts gate would 400 it. The adapter never reads raw.ts for mqtt,
+        // so it must be accepted.
+        $observedTs = time();
+        $item = $this->mqttObservation('station-mqtt-1', $observedTs);
+        $item['provider_meta']['raw']['ts'] = $observedTs * 1000;
+        $n = bridgeNormalizeWeatherItem($item);
+        $this->assertTrue($n['ok'], $n['error'] ?? '');
+        $this->assertSame('mqtt', $n['record']['provider']);
+    }
+
+    public function testNormalize_MqttExemptFromRawTsGate_LaggingTs(): void
+    {
+        // Station ts lags bridge arrival by 5 minutes (slow publish). The raw.ts
+        // skew check would reject it; mqtt ignores raw.ts, so accept.
+        $observedTs = time();
+        $item = $this->mqttObservation('station-mqtt-1', $observedTs);
+        $item['provider_meta']['raw']['ts'] = $observedTs - 300;
+        $n = bridgeNormalizeWeatherItem($item);
+        $this->assertTrue($n['ok'], $n['error'] ?? '');
+    }
+
+    public function testNormalize_MqttStillValidatesFutureObservedAt(): void
+    {
+        // The observed_at future gate applies to every provider, including mqtt.
+        $item = $this->mqttObservation('station-mqtt-1', time() + 120);
+        $n = bridgeNormalizeWeatherItem($item);
+        $this->assertFalse($n['ok']);
+        $this->assertStringContainsString('future', $n['error'] ?? '');
+    }
+
+    public function testNormalize_MqttStillRequiresRaw(): void
+    {
+        // raw is still required on usable mqtt rows; only the ts gate is exempt.
+        $item = $this->mqttObservation('station-mqtt-1', time());
+        unset($item['provider_meta']['raw']);
+        $n = bridgeNormalizeWeatherItem($item);
+        $this->assertFalse($n['ok']);
+        $this->assertStringContainsString('provider_meta.raw', $n['error'] ?? '');
+    }
+
+    public function testStore_MqttIngestRoundTrip(): void
+    {
+        // Full ingest path for an mqtt post: prepare-batch (the API entry point)
+        // then store. MqttBridgeTest seeds the cache directly, bypassing
+        // normalize, so this is the ingest fixture for the mqtt provider.
+        $airport = [
+            'weather_sources' => [
+                [
+                    'type' => 'mqtt',
+                    'bridge_id' => 'bridge-1',
+                    'bridge_source_id' => 'station-mqtt-1',
+                    'station_id' => 'wx-spb-bridge-mqtt',
+                    'txid' => 1,
+                ],
+            ],
+        ];
+        $observedTs = time() - 10;
+        $item = $this->mqttObservation('station-mqtt-1', $observedTs);
+        $item['provider_meta']['raw']['ts'] = $observedTs - 300; // lagging, ignored
+        $prepared = bridgePrepareWeatherIngestBatch([$item], 'bridge-1', $airport);
+        $this->assertTrue($prepared['ok'], $prepared['error'] ?? '');
+        $this->assertCount(1, $prepared['pending']);
+        $this->assertTrue($prepared['pending'][0]['enabled']);
+        $this->assertTrue(bridgeStoreWeatherObservation('kspb', 'bridge-1', $prepared['pending'][0]['record']));
+
+        $latest = bridgeLoadWeatherLatest('kspb', 'bridge-1', 'station-mqtt-1');
+        $this->assertNotNull($latest);
+        $this->assertSame('mqtt', $latest['provider']);
+        $this->assertSame($observedTs, (int) $latest['observed_unix']);
+        $this->assertSame(21.5, (float) $latest['provider_meta']['raw']['temperature_c']);
+        $this->assertSame('mqtt_v1', $latest['provider_meta']['api']);
+    }
+
 
     public function testStore_KeepsNewerLatestOnOutOfOrderPost(): void
     {
