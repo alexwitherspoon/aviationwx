@@ -22,10 +22,12 @@
  * of now-in-the-site-timezone it is local. Identified local times are
  * normalized to UTC by trying each offset the zone has used in the year and
  * keeping the candidate that is plausible against the processing instant
- * (DST-aware, transition days and repeated fall-back hours included). Times
- * that match no frame are unidentifiable and are rejected rather than
- * guessed at. Epochs get a recency guard: a device clock older than the
- * tolerance is stale and rejected.
+ * (DST-aware, transition days and repeated fall-back hours included). A
+ * candidate must also be an instant at which the zone actually runs the
+ * offset that derived it; that rejects wrong-seasonal matches and
+ * nonexistent gap-wall times. Times that match no frame are unidentifiable
+ * and are rejected rather than guessed at. Epochs get a recency guard: a
+ * device clock older than the tolerance is stale and rejected.
  *
  * The bridge replays failed POSTs for up to ten minutes, so the recency
  * tolerance must exceed the replay window; it also absorbs poll cadence.
@@ -87,6 +89,13 @@ function stationClockFrameNaive(int $naive, int $now, array $opts = []): array
         foreach (array_keys($distinctOffsets) as $offsetSec) {
             $epochUtc = $naive - $offsetSec;
             if ($epochUtc > $futureLimit) {
+                continue;
+            }
+            // The candidate must actually run the offset that derived it. A
+            // wrong-seasonal offset would otherwise stamp an hour-old reading
+            // (a July wall time matched against the winter offset) or a
+            // nonexistent gap-wall time as current.
+            if ($tz->getOffset(new DateTime('@' . $epochUtc)) !== $offsetSec) {
                 continue;
             }
             $ageLocal = $now - $epochUtc;
