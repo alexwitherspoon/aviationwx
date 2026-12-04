@@ -19,10 +19,14 @@
  * garbage and the absurdity bounds below reject it.
  *
  * observed_at comes from the console clock via GETTIME: a naive wall-clock
- * value with no timezone. The clock is framed by stationClockFrameNaive():
- * aligned to UTC it is accepted as UTC, aligned to the site timezone it is
- * identified as local and normalized to UTC; a value matching no frame is
- * unidentifiable and fails closed until the console is corrected.
+ * value with no timezone. Ingest frames it to UTC with stationClockFrameNaive()
+ * and marks the record clock_normalized; this read path trusts the marked
+ * epoch and only checks age with stationClockPlausibleUtc(), because re-framing
+ * a UTC instant at the site timezone would advance it by the offset and can
+ * resurrect stale weather. Unmarked legacy records are still framed here as a
+ * safety net: aligned to UTC it is accepted as UTC, aligned to the site
+ * timezone it is identified as local and normalized; a value matching no frame
+ * is unidentifiable and fails closed until the console is corrected.
  */
 
 require_once __DIR__ . '/../data/WeatherReading.php';
@@ -389,11 +393,15 @@ class DavisWeatherlinkIPBridgeAdapter
     }
 
     /**
-     * Frame the console clock from the stored record and normalize to UTC.
+     * Resolve the console clock from the stored record to a UTC epoch.
+     *
+     * Records marked clock_normalized at ingest carry a UTC instant and get a
+     * recency check only. Unmarked legacy records are framed here as a safety
+     * net.
      *
      * @param array $record Stored record
      * @param array|null $airport Airport config (site timezone)
-     * @return int|null Normalized UTC epoch, or null with a logged reason
+     * @return int|null UTC epoch, or null with a logged reason
      */
     private static function observedTimeFromRecord(array $record, ?array $airport = null): ?int
     {
@@ -406,6 +414,17 @@ class DavisWeatherlinkIPBridgeAdapter
         if ($ts === false || $ts <= 0) {
             self::logReject('invalid_observed_at', ['observed_at' => $observedAt]);
             return null;
+        }
+
+        if (!empty($record['clock_normalized'])) {
+            // Ingest framed this console clock to UTC. Re-framing would shift
+            // the instant by the site offset, so check age separately.
+            $clockOk = stationClockPlausibleUtc($ts, time());
+            if (!$clockOk['ok']) {
+                self::logReject($clockOk['reason'], ['observed_at' => $observedAt]);
+                return null;
+            }
+            return $ts;
         }
 
         $siteTz = null;

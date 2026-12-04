@@ -114,10 +114,12 @@ class BridgeWeatherIngestTest extends TestCase
      *
      * observed_at is the console clock from GETTIME: a naive wall clock with no
      * timezone, labeled UTC on the wire. East of UTC it reads ahead of true
-     * UTC, which is why the ingest future gate exempts this provider; the read
-     * path re-frames in the site timezone and is fail-closed on future or
-     * unidentifiable clocks. raw carries the LOOP1 packet; there is no ts, so
-     * the raw.ts gate does not apply.
+     * UTC. Ingest frames the naive value in the site timezone before the
+     * future gate, rewrites observed_at to the normalized UTC instant, and
+     * stamps the record clock_normalized so the read path checks age instead
+     * of re-framing. Unmarked legacy records still frame at read time. raw
+     * carries the LOOP1 packet; there is no ts, so the raw.ts gate does not
+     * apply.
      *
      * @return array<string, mixed>
      */
@@ -354,30 +356,34 @@ class BridgeWeatherIngestTest extends TestCase
         // A console east of UTC (say Kolkata, +5:30) reports its local wall
         // clock through GETTIME. Labeled UTC on the wire, that is ~5.5 hours
         // ahead of true UTC and the observed_at future gate would 400 every
-        // post. Exempt the provider: the read path re-frames in the site
-        // timezone and is fail-closed on future or unidentifiable clocks.
-        $item = $this->weatherLinkIPObservation('station-weatherlinkip-1', time() + 5 * 3600 + 1800);
-        $n = bridgeNormalizeWeatherItem($item);
+        // post. Ingest frames the naive clock in the site timezone before the
+        // gate and stores the corrected UTC instant, marked clock_normalized
+        // so the read path checks age instead of re-framing.
+        $naive = time() + 5 * 3600 + 1800;
+        $item = $this->weatherLinkIPObservation('station-weatherlinkip-1', $naive);
+        $n = bridgeNormalizeWeatherItem($item, 'Asia/Kolkata');
         $this->assertTrue($n['ok'], $n['error'] ?? '');
         $this->assertSame('davis_weatherlink_ip', $n['record']['provider']);
+        $this->assertSame($naive - 19800, (int) $n['record']['observed_unix']);
+        $this->assertTrue((bool) ($n['record']['clock_normalized'] ?? false));
     }
 
-    public function testNormalize_WeatherLinkIPFarFutureStillAcceptedAtIngest(): void
+    public function testNormalize_WeatherLinkIPFarFutureRejectedAtIngest(): void
     {
-        // The exemption is not a looser skew: a genuinely broken console
-        // clock (+12 hours) also passes ingest. The safety net is the read
-        // path, which re-frames in the site timezone and rejects future or
-        // unidentifiable clocks before publishing.
+        // A genuinely broken console clock (+12 hours) matches neither the UTC
+        // frame nor any site-local frame, so ingest fails closed instead of
+        // letting an inflated observed_unix pin latest for a day.
         $item = $this->weatherLinkIPObservation('station-weatherlinkip-1', time() + 12 * 3600);
-        $n = bridgeNormalizeWeatherItem($item);
-        $this->assertTrue($n['ok'], $n['error'] ?? '');
+        $n = bridgeNormalizeWeatherItem($item, 'Asia/Kolkata');
+        $this->assertFalse($n['ok']);
+        $this->assertStringContainsString('observed_at clock matches no site frame', $n['error'] ?? '');
     }
 
     public function testNormalize_WeatherLinkIPStillRequiresRaw(): void
     {
-        // raw is still required on usable rows; only the observed_at future
-        // gate is exempt.
-        $item = $this->weatherLinkIPObservation('station-weatherlinkip-1', time() + 1800);
+        // raw is still required on usable rows. A fresh clock frames cleanly,
+        // so the rejection comes from the raw check, not the clock.
+        $item = $this->weatherLinkIPObservation('station-weatherlinkip-1', time() - 60);
         unset($item['provider_meta']['raw']);
         $n = bridgeNormalizeWeatherItem($item);
         $this->assertFalse($n['ok']);
@@ -388,7 +394,9 @@ class BridgeWeatherIngestTest extends TestCase
     {
         // Full ingest path for an east-of-UTC console: prepare-batch (the API
         // entry point) then store, with observed_at ahead of UTC by the site
-        // offset. The record is stored as posted; the read path owns framing.
+        // offset. Ingest frames the naive clock in the site timezone, so the
+        // stored observed_unix is the corrected UTC instant and the record is
+        // marked clock_normalized for the read path.
         $airport = [
             'weather_sources' => [
                 [
@@ -399,6 +407,7 @@ class BridgeWeatherIngestTest extends TestCase
                     'txid' => 1,
                 ],
             ],
+            'timezone' => 'Asia/Kolkata',
         ];
         $observedTs = time() + 5 * 3600 + 1800; // Kolkata console wall clock
         $item = $this->weatherLinkIPObservation('station-weatherlinkip-1', $observedTs);
@@ -411,7 +420,8 @@ class BridgeWeatherIngestTest extends TestCase
         $latest = bridgeLoadWeatherLatest('kspb', 'bridge-1', 'station-weatherlinkip-1');
         $this->assertNotNull($latest);
         $this->assertSame('davis_weatherlink_ip', $latest['provider']);
-        $this->assertSame($observedTs, (int) $latest['observed_unix']);
+        $this->assertSame($observedTs - 19800, (int) $latest['observed_unix']);
+        $this->assertTrue((bool) ($latest['clock_normalized'] ?? false));
         $this->assertSame('vantage_serial_v1', $latest['provider_meta']['api']);
         $this->assertArrayHasKey('loop_base64', $latest['provider_meta']['raw']);
     }
