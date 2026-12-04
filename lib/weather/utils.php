@@ -423,6 +423,11 @@ function getWeatherSourceInfo(string $sourceType): ?array {
                 'name' => 'WeatherFlow Tempest (Bridge)',
                 'url' => 'https://tempestwx.com'
             ];
+        case 'davis_weatherlink_ip':
+            return [
+                'name' => 'Davis WeatherLinkIP (Bridge)',
+                'url' => 'https://weatherlink.com'
+            ];
         case 'wifilogger':
             return [
                 'name' => 'Davis WeatherLink Live (WiFiLogger)',
