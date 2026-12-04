@@ -205,6 +205,33 @@ function bridgeNormalizeWeatherItem(array $item): array
 
     if (!$isDiagnostic) {
         $raw = $item['provider_meta']['raw'] ?? null;
+
+        // Tempest UDP: latest.json holds one whole record per source, so a
+        // newer partial datagram (rapid_wind, obs_air, obs_sky, evt_*) would
+        // displace the full report and drop temperature, humidity, and
+        // pressure from the published snapshot until the next obs_st. The
+        // bridge only forwards obs_st; a partial here means an older bridge
+        // or a direct push, so reject it at ingest rather than let it clobber
+        // a fresh full record. The adapter still rejects partials at read
+        // time as a safety net for legacy or hand-built records.
+        if ($item['provider'] === 'tempest_udp') {
+            $rawType = is_array($raw) ? ($raw['type'] ?? null) : null;
+            if (!is_string($rawType) || $rawType === '') {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'provider_meta.raw.type is required for tempest_udp',
+                ];
+            }
+            if ($rawType !== 'obs_st') {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'tempest_udp accepts only the full obs_st datagram; got ' . $rawType,
+                ];
+            }
+        }
+
         if (is_array($raw) && isset($raw['ts']) && is_numeric($raw['ts'])) {
             $rawTs = (int) $raw['ts'];
             if ($rawTs <= 0) {
