@@ -418,6 +418,11 @@ function getWeatherSourceInfo(string $sourceType): ?array {
                 'name' => 'Davis WeatherLink Live (Bridge)',
                 'url' => 'https://weatherlink.github.io/weatherlink-live-local-api/'
             ];
+        case 'mqtt':
+            return [
+                'name' => 'MQTT (Bridge)',
+                'url' => null
+            ];
         case 'wifilogger':
             return [
                 'name' => 'Davis WeatherLink Live (WiFiLogger)',
