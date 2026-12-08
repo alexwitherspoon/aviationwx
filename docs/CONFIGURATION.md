@@ -669,6 +669,8 @@ Cache-backed bridge types live in `lib/bridge/weather-store.php` and `lib/weathe
 
 **Station clock policy:** observed_at must be a UTC instant. A source that emits a naive wall clock (a console clock with no timezone) is framed by alignment against UTC and the airport's timezone: aligned to UTC it is used as-is; aligned to the site timezone it is identified as local and normalized to UTC via the timezone at that instant (DST-aware, so no fixed offset); a value matching neither frame is unidentifiable and the observation fails closed until the console clock is corrected. Sources that emit no time rely on the bridge arrival stamp as the proxy. The recency tolerance exceeds the bridge replay window (10 minutes) so catch-up reposts are never dropped.
 
+**MQTT enable:** `php scripts/bridge-enable-weather.php --airport kspb --bridge bridge-spb-1 --source <source-id> --type mqtt` and paste the printed object into `weather_sources[]`. The script defaults to `davis_weatherlink_live`, so omitting `--type mqtt` produces a row whose `type` is `davis_weatherlink_live` and that rejects MQTT POSTs with `PROVIDER_MISMATCH`.
+
 **MQTT canonical schema:** an `mqtt` source expects the publisher to emit this exact JSON shape (all fields optional; unknown keys are ignored). Units are aviation-native so no conversion happens core-side. `observed_at` is the bridge's message arrival time, per the MQTT push exception.
 
 ```json
