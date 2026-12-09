@@ -6,6 +6,7 @@
  */
 
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../public-api/config.php';
 require_once __DIR__ . '/../weather/utils.php';
 require_once __DIR__ . '/../units.php';
 require_once __DIR__ . '/../runways.php';
@@ -415,15 +416,66 @@ function buildEmbedLinkAttrs(?string $target): string
 }
 
 /**
- * Build webcam URL with cache busting
+ * Base URL for the Public API v1 endpoints embeds point at.
  *
- * @param string $dashboardUrl Base dashboard URL
+ * Embeds render inside third-party pages, and the dashboard subdomain
+ * webcam endpoints serve the dashboard only, so embeds always use the
+ * Public API.
+ *
+ * @return string Base URL without trailing slash (e.g. https://api.aviationwx.org/v1)
+ */
+function embedApiBaseUrl(): string {
+    if (isProduction()) {
+        return getCanonicalPublicApiV1BaseUrl();
+    }
+    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $host = $_SERVER['HTTP_HOST'] ?? 'localhost:8080';
+    return $scheme . '://' . $host . '/api/v1';
+}
+
+/**
+ * Prefix for the v1 history manifest's frame URLs, which are paths
+ * relative to the API host root (/v1/...). In production that is the
+ * API origin; non-prod serves the same routes under /api.
+ *
+ * @return string Origin plus any path prefix, no trailing slash
+ */
+function embedApiUrlPrefix(): string {
+    if (isProduction()) {
+        $base = getCanonicalPublicApiV1BaseUrl();
+        $pos = strrpos($base, '/v1');
+        return $pos !== false ? substr($base, 0, $pos) : $base;
+    }
+    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $host = $_SERVER['HTTP_HOST'] ?? 'localhost:8080';
+    return $scheme . '://' . $host . '/api';
+}
+
+/**
+ * Build the Public API URL for a webcam's latest image.
+ *
  * @param string $airportId Airport identifier
  * @param int $camIndex Camera index (0-based)
- * @return string Webcam URL with query parameters
+ * @param array $query Optional query parameters (size, fmt, width, height)
+ * @return string Absolute Public API URL
  */
-function buildEmbedWebcamUrl($dashboardUrl, $airportId, $camIndex) {
-    return $dashboardUrl . '/webcam.php?id=' . urlencode($airportId) . '&cam=' . $camIndex;
+function buildEmbedWebcamUrl($airportId, $camIndex, array $query = []) {
+    $url = embedApiBaseUrl() . '/airports/' . rawurlencode($airportId) . '/webcams/' . (int) $camIndex . '/image';
+    if ($query !== []) {
+        $url .= '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+    }
+    return $url;
+}
+
+/**
+ * Build the Public API URL for a webcam's history manifest.
+ *
+ * @param string $airportId Airport identifier
+ * @param int $camIndex Camera index (0-based)
+ * @return string Absolute Public API URL
+ */
+function buildEmbedWebcamHistoryUrl($airportId, $camIndex) {
+    return embedApiBaseUrl() . '/airports/' . rawurlencode($airportId) . '/webcams/' . (int) $camIndex . '/history';
 }
 
 /**
@@ -431,8 +483,8 @@ function buildEmbedWebcamUrl($dashboardUrl, $airportId, $camIndex) {
  * 
  * Uses variant manifest to generate srcset with all available sizes.
  * Provides WebP and JPEG sources for optimal format selection.
+ * All URLs point at the Public API (see buildEmbedWebcamUrl).
  * 
- * @param string $dashboardUrl Base dashboard URL
  * @param string $airportId Airport identifier
  * @param int $camIndex Camera index (0-based)
  * @param float $aspectRatio Aspect ratio for CSS (default: 1.777 for 16:9)
@@ -440,7 +492,7 @@ function buildEmbedWebcamUrl($dashboardUrl, $airportId, $camIndex) {
  * @param string $cssClass CSS class for image element
  * @return string HTML for picture element with sources and img fallback
  */
-function buildEmbedWebcamPicture($dashboardUrl, $airportId, $camIndex, $aspectRatio = 1.777, $altText = '', $cssClass = 'webcam-image') {
+function buildEmbedWebcamPicture($airportId, $camIndex, $aspectRatio = 1.777, $altText = '', $cssClass = 'webcam-image') {
     require_once __DIR__ . '/../webcam-variant-manifest.php';
     require_once __DIR__ . '/../webcam-metadata.php';
 
@@ -461,7 +513,7 @@ function buildEmbedWebcamPicture($dashboardUrl, $airportId, $camIndex, $aspectRa
     
     // If no manifest, fall back to simple URL
     if ($manifest === null || empty($variants)) {
-        $simpleUrl = buildEmbedWebcamUrl($dashboardUrl, $airportId, $camIndex);
+        $simpleUrl = buildEmbedWebcamUrl($airportId, $camIndex);
         $aspectRatioCss = round($aspectRatio, 6);
         return <<<HTML
         <img src="{$simpleUrl}" 
@@ -486,13 +538,14 @@ HTML;
         $originalWidth = $sourceDimensions['width'] ?? null;
         
         if ($originalWidth !== null) {
-            $originalUrl = $dashboardUrl . '/webcam.php?id=' . urlencode($airportId) . '&cam=' . $camIndex . '&size=original';
-            // Add both formats if available (browser will choose based on support)
-            if (in_array('webp', $enabledFormats)) {
-                $webpSrcset[] = $originalUrl . '&fmt=webp ' . $originalWidth . 'w';
-            }
-            if (in_array('jpg', $enabledFormats)) {
-                $jpgSrcset[] = $originalUrl . '&fmt=jpg ' . $originalWidth . 'w';
+            // The Public API serves the original in its native format only
+            // (fmt is rejected on the original), so it joins the one srcset
+            // list matching that format.
+            $originalUrl = buildEmbedWebcamUrl($airportId, $camIndex);
+            if ($originalFormat === 'webp' && in_array('webp', $enabledFormats)) {
+                $webpSrcset[] = $originalUrl . ' ' . $originalWidth . 'w';
+            } elseif ($originalFormat === 'jpg' && in_array('jpg', $enabledFormats)) {
+                $jpgSrcset[] = $originalUrl . ' ' . $originalWidth . 'w';
             }
         }
     }
@@ -515,15 +568,14 @@ HTML;
             $width = (int)round($height * $aspectRatio);
         }
         
-        $variantUrl = $dashboardUrl . '/webcam.php?id=' . urlencode($airportId) . '&cam=' . $camIndex . '&size=' . $height;
-        
         // Formats is an array of format strings (e.g., ['webp', 'jpg'])
         if (is_array($formats)) {
             foreach ($formats as $format) {
                 if ($format === 'webp' && in_array('webp', $enabledFormats)) {
-                    $webpSrcset[] = $variantUrl . '&fmt=webp ' . $width . 'w';
+                    $webpSrcset[] = buildEmbedWebcamUrl($airportId, $camIndex, ['size' => $height, 'fmt' => 'webp']) . ' ' . $width . 'w';
                 } elseif ($format === 'jpg' && in_array('jpg', $enabledFormats)) {
-                    $jpgSrcset[] = $variantUrl . '&fmt=jpg ' . $width . 'w';
+                    // jpg is the API default, so no fmt param is needed
+                    $jpgSrcset[] = buildEmbedWebcamUrl($airportId, $camIndex, ['size' => $height]) . ' ' . $width . 'w';
                 }
             }
         }
@@ -563,7 +615,7 @@ HTML;
     }
     
     // Fallback img element (data-cam-index for stale fallback script)
-    $fallbackUrl = buildEmbedWebcamUrl($dashboardUrl, $airportId, $camIndex);
+    $fallbackUrl = buildEmbedWebcamUrl($airportId, $camIndex);
     $html .= <<<HTML
 
             <img src="{$fallbackUrl}" 
