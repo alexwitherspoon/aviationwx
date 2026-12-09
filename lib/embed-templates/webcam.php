@@ -200,7 +200,7 @@ function renderWebcamOnlyWidget($data, $options) {
     $target = $options['target'] ?? '_blank';
     $linkAttrs = buildEmbedLinkAttrs($target);
     $airportId = $data['airportId'];
-    $webcamUrl = $webcamCount > 0 ? buildEmbedWebcamUrl($dashboardUrl, $airportId, $webcamIndex) : null;
+    $webcamUrl = $webcamCount > 0 ? buildEmbedWebcamUrl($airportId, $webcamIndex) : null;
     $sourceAttribution = ''; // Webcam-only: no weather source attribution
     $aspectRatioCss = ($aspectRatio > 0 && is_finite($aspectRatio) && $aspectRatio >= 0.1 && $aspectRatio <= 10)
         ? round($aspectRatio, 6) : 1.777;
@@ -210,7 +210,7 @@ function renderWebcamOnlyWidget($data, $options) {
     $html .= '<a href="' . htmlspecialchars($historyPlayerUrl) . '" class="embed-webcam-link"' . $linkAttrs . '>';
     $html .= '<div class="webcam-container">';
     if ($webcamUrl) {
-        $html .= buildEmbedWebcamPicture($dashboardUrl, $airportId, $webcamIndex, $aspectRatioCss, embedWebcamAltLabel($formalIdentifier, $airportName), 'webcam-image');
+        $html .= buildEmbedWebcamPicture($airportId, $webcamIndex, $aspectRatioCss, embedWebcamAltLabel($formalIdentifier, $airportName), 'webcam-image');
     } else {
         $html .= '<div class="no-webcam-placeholder">No webcam available</div>';
     }

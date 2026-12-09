@@ -78,13 +78,56 @@ class EmbedLinkHelpersTest extends TestCase
     }
 
     /**
-     * buildEmbedWebcamPicture escapes alt text before inserting into HTML attributes.
+     * buildEmbedWebcamUrl points at the Public API, never the dashboard
+     * subdomain webcam endpoint.
+     */
+    public function testBuildEmbedWebcamUrl_ReturnsPublicApiImageUrl(): void
+    {
+        $url = buildEmbedWebcamUrl('kspb', 0);
+
+        $this->assertSame(embedApiBaseUrl() . '/airports/kspb/webcams/0/image', $url);
+        $this->assertStringNotContainsString('webcam.php', $url);
+        $this->assertMatchesRegularExpression('#^https?://[^/]+(/api)?/v1$#', embedApiBaseUrl());
+    }
+
+    /**
+     * buildEmbedWebcamUrl encodes query params for sized variants.
+     */
+    public function testBuildEmbedWebcamUrl_WithQuery_EncodesParams(): void
+    {
+        $url = buildEmbedWebcamUrl('kspb', 1, ['size' => 720, 'fmt' => 'webp']);
+
+        $this->assertStringEndsWith('/airports/kspb/webcams/1/image?size=720&fmt=webp', $url);
+    }
+
+    /**
+     * buildEmbedWebcamHistoryUrl points at the v1 history manifest.
+     */
+    public function testBuildEmbedWebcamHistoryUrl_ReturnsHistoryEndpoint(): void
+    {
+        $url = buildEmbedWebcamHistoryUrl('kspb', 0);
+
+        $this->assertSame(embedApiBaseUrl() . '/airports/kspb/webcams/0/history', $url);
+    }
+
+    /**
+     * embedApiUrlPrefix resolves the manifest's root-relative frame URLs.
+     * In the CLI test context (non-prod, no HTTP_HOST) the dev router
+     * serves v1 under /api, so the prefix carries /api but not /v1.
+     */
+    public function testEmbedApiUrlPrefix_NonProdPointsAtApiPrefix(): void
+    {
+        $this->assertMatchesRegularExpression('#^https?://[^/]+/api$#', embedApiUrlPrefix());
+    }
+
+    /**
+     * buildEmbedWebcamPicture escapes alt text before inserting into HTML attributes
+     * and points the no-manifest fallback img at the Public API.
      */
     public function testBuildEmbedWebcamPicture_AltTextWithSpecialChars_EscapesForAttribute(): void
     {
         $alt = 'Smith & Jones "North" Field Webcam';
         $html = buildEmbedWebcamPicture(
-            'https://example.aviationwx.org',
             'no-manifest-test-airport',
             0,
             1.777,
@@ -97,6 +140,11 @@ class EmbedLinkHelpersTest extends TestCase
             $html
         );
         $this->assertStringNotContainsString('alt="Smith & Jones', $html);
+        $this->assertStringContainsString(
+            'src="' . embedApiBaseUrl() . '/airports/no-manifest-test-airport/webcams/0/image"',
+            $html
+        );
+        $this->assertStringNotContainsString('webcam.php', $html);
     }
 
     /**
@@ -106,7 +154,6 @@ class EmbedLinkHelpersTest extends TestCase
     {
         $alt = embedWebcamAltLabel(null, 'Ola & Sons Airstrip');
         $html = buildEmbedWebcamPicture(
-            'https://example.aviationwx.org',
             'no-manifest-test-airport',
             0,
             1.777,

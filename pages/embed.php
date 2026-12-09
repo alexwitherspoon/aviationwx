@@ -109,6 +109,13 @@ if (!isProduction()) {
     $dashboardUrl = 'http://localhost:8080';
 }
 
+// Public API base for webcam images and the history fallback. Dashboard
+// subdomain webcam endpoints serve the dashboard only; embeds are rendered
+// into third-party pages, so they point at the Public API. $apiUrlPrefix
+// resolves the manifest's root-relative frame URLs (/v1/...).
+$apiBase = embedApiBaseUrl();
+$apiUrlPrefix = embedApiUrlPrefix();
+
 // Prepare data for template (already fetched from API)
 $data = [
     'airport' => $airport,
@@ -351,7 +358,7 @@ switch ($style) {
     </script>
     <?php endif; ?>
 </head>
-<body class="<?= htmlspecialchars($themeClass) ?><?= $responsive ? ' embed-responsive' : '' ?>" data-dashboard-url="<?= htmlspecialchars($dashboardUrl) ?>" data-airport-id="<?= htmlspecialchars($airportId) ?>">
+<body class="<?= htmlspecialchars($themeClass) ?><?= $responsive ? ' embed-responsive' : '' ?>" data-dashboard-url="<?= htmlspecialchars($dashboardUrl) ?>" data-api-base="<?= htmlspecialchars($apiBase) ?>" data-api-url-prefix="<?= htmlspecialchars($apiUrlPrefix) ?>" data-airport-id="<?= htmlspecialchars($airportId) ?>">
     <div class="embed-container <?= htmlspecialchars($themeClass) ?>">
         <?= $widgetHtml ?>
     </div>
@@ -360,17 +367,18 @@ switch ($style) {
         'use strict';
         function tryHistoryOnWebcamError(img) {
             var airportId = document.body.dataset.airportId;
-            var dashboardUrl = document.body.dataset.dashboardUrl;
+            var apiBase = document.body.dataset.apiBase;
+            var apiUrlPrefix = document.body.dataset.apiUrlPrefix;
             var camIndex = img.dataset.camIndex;
-            if (!airportId || !dashboardUrl || camIndex === undefined) return false;
-            var historyUrl = dashboardUrl + '/api/webcam-history.php?id=' + encodeURIComponent(airportId) + '&cam=' + camIndex;
+            if (!airportId || !apiBase || !apiUrlPrefix || camIndex === undefined) return false;
+            var historyUrl = apiBase + '/airports/' + encodeURIComponent(airportId) + '/webcams/' + camIndex + '/history';
             fetch(historyUrl, { cache: 'no-store', credentials: 'omit' })
                 .then(function(r) { return r.ok ? r.json() : null; })
                 .then(function(json) {
                     if (!json || !json.enabled || !json.available || !Array.isArray(json.frames) || json.frames.length === 0) return;
                     var latest = json.frames[json.frames.length - 1];
-                    var relUrl = latest.url || ('/api/webcam-history.php?id=' + encodeURIComponent(airportId) + '&cam=' + camIndex + '&ts=' + latest.timestamp);
-                    var frameUrl = relUrl.startsWith('http') ? relUrl : (dashboardUrl.replace(/\/$/, '') + (relUrl.startsWith('/') ? '' : '/') + relUrl);
+                    var relUrl = latest.url || ('/v1/airports/' + encodeURIComponent(airportId) + '/webcams/' + camIndex + '/history?ts=' + latest.timestamp);
+                    var frameUrl = relUrl.startsWith('http') ? relUrl : (apiUrlPrefix + (relUrl.startsWith('/') ? '' : '/') + relUrl);
                     var container = img.closest('.webcam-cell, .dual-webcam-cell, .webcam-container');
                     if (!container) return;
                     img.onerror = null;

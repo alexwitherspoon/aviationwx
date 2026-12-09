@@ -377,7 +377,7 @@ function renderFullSingleWidget($data, $options) {
     $isDark = ($theme === 'auto') ? null : ($theme === 'dark');
     
     $webcamUrl = ($webcamCount > 0 && $webcamIndex < $webcamCount)
-        ? buildEmbedWebcamUrl($dashboardUrl, $airportId, $webcamIndex)
+        ? buildEmbedWebcamUrl($airportId, $webcamIndex)
         : null;
 
     $target = $options['target'] ?? '_blank';
@@ -432,7 +432,7 @@ function renderFullSingleWidget($data, $options) {
     $html .= '<a href="' . htmlspecialchars($historyPlayerUrl) . '" class="embed-webcam-link"' . $linkAttrs . '>';
     $html .= '<div class="webcam-section">';
     if ($webcamUrl) {
-        $html .= buildEmbedWebcamPicture($dashboardUrl, $airportId, $webcamIndex, $aspectRatio, embedWebcamAltLabel($formalIdentifier, $airportNameRaw), 'webcam-image');
+        $html .= buildEmbedWebcamPicture($airportId, $webcamIndex, $aspectRatio, embedWebcamAltLabel($formalIdentifier, $airportNameRaw), 'webcam-image');
     } else {
         $html .= "\n            <div class=\"no-webcam-placeholder\" style=\"height: 100%;\">No webcam available</div>";
     }
@@ -568,7 +568,7 @@ function renderFullDualWidget($data, $options) {
     for ($i = 0; $i < 2; $i++) {
         $camIdx = $cams[$i] ?? $i;
         $webcamUrl = ($webcamCount > 0 && $camIdx < $webcamCount)
-            ? buildEmbedWebcamUrl($dashboardUrl, $airportId, $camIdx)
+            ? buildEmbedWebcamUrl($airportId, $camIdx)
             : null;
         require_once __DIR__ . '/../webcam-metadata.php';
         $webcamMetadata = $webcamUrl ? getWebcamMetadata($airportId, $camIdx) : null;
@@ -582,7 +582,7 @@ function renderFullDualWidget($data, $options) {
     for ($i = 0; $i < 2; $i++) {
         $camIdx = $cams[$i] ?? $i;
         $webcamUrl = ($webcamCount > 0 && $camIdx < $webcamCount)
-            ? buildEmbedWebcamUrl($dashboardUrl, $airportId, $camIdx)
+            ? buildEmbedWebcamUrl($airportId, $camIdx)
             : null;
 
         $camNameRaw = 'Camera ' . ($camIdx + 1);
@@ -595,7 +595,7 @@ function renderFullDualWidget($data, $options) {
         $historyPlayerUrl = buildHistoryPlayerUrl($dashboardUrl, $camIdx);
         $html .= '<a href="' . htmlspecialchars($historyPlayerUrl) . '" class="embed-webcam-link webcam-cell"' . $linkAttrs . '>';
         if ($webcamUrl) {
-            $html .= buildEmbedWebcamPicture($dashboardUrl, $airportId, $camIdx, $aspectRatio, $camNameRaw, 'webcam-image');
+            $html .= buildEmbedWebcamPicture($airportId, $camIdx, $aspectRatio, $camNameRaw, 'webcam-image');
             $html .= "\n                    <span class=\"cam-label\">{$camNameEscaped}</span>";
         }
         $html .= '</a>';
@@ -733,7 +733,7 @@ function renderFullMultiWidget($data, $options) {
     for ($i = 0; $i < 4; $i++) {
         $camIdx = $cams[$i] ?? $i;
         $webcamUrl = ($webcamCount > 0 && $camIdx < $webcamCount)
-            ? buildEmbedWebcamUrl($dashboardUrl, $airportId, $camIdx)
+            ? buildEmbedWebcamUrl($airportId, $camIdx)
             : null;
         require_once __DIR__ . '/../webcam-metadata.php';
         $webcamMetadata = $webcamUrl ? getWebcamMetadata($airportId, $camIdx) : null;
@@ -749,7 +749,7 @@ function renderFullMultiWidget($data, $options) {
     for ($i = 0; $i < $displayCamCount; $i++) {
         $camIdx = $cams[$i] ?? $i;
         $webcamUrl = ($webcamCount > 0 && $camIdx < $webcamCount)
-            ? buildEmbedWebcamUrl($dashboardUrl, $airportId, $camIdx)
+            ? buildEmbedWebcamUrl($airportId, $camIdx)
             : null;
 
         $camNameRaw = 'Camera ' . ($camIdx + 1);
@@ -762,7 +762,7 @@ function renderFullMultiWidget($data, $options) {
         $historyPlayerUrl = buildHistoryPlayerUrl($dashboardUrl, $camIdx);
         $html .= '<a href="' . htmlspecialchars($historyPlayerUrl) . '" class="embed-webcam-link webcam-cell"' . $linkAttrs . '>';
         if ($webcamUrl) {
-            $html .= buildEmbedWebcamPicture($dashboardUrl, $airportId, $camIdx, $aspectRatio, $camNameRaw, 'webcam-image');
+            $html .= buildEmbedWebcamPicture($airportId, $camIdx, $aspectRatio, $camNameRaw, 'webcam-image');
             $html .= "\n                    <span class=\"cam-label\">{$camNameEscaped}</span>";
         }
         $html .= '</a>';

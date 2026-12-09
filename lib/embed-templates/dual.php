@@ -136,7 +136,7 @@ function processDualWidgetData($data, $options) {
         $webcamHeight = $webcamMetadata ? ($webcamMetadata['height'] ?? null) : null;
         
         $webcamUrl = ($webcamCount > 0 && $camIdx < $webcamCount) 
-            ? buildEmbedWebcamUrl($options['dashboardUrl'], $airportId, $camIdx) 
+            ? buildEmbedWebcamUrl($airportId, $camIdx) 
             : null;
         
         $camName = 'Camera ' . ($camIdx + 1);
@@ -212,7 +212,7 @@ function renderDualOnlyWidget($data, $options) {
         $historyPlayerUrl = buildHistoryPlayerUrl($dashboardUrl, $camIdx);
         $html .= '<a href="' . htmlspecialchars($historyPlayerUrl) . '" class="embed-webcam-link dual-webcam-cell"' . $linkAttrs . '>';
         if ($webcamUrl) {
-            $html .= buildEmbedWebcamPicture($dashboardUrl, $airportId, $camIdx, $aspectRatioCss, embedWebcamAltLabel($formalIdentifier, $airportName, (string) $webcam['name']), 'webcam-image');
+            $html .= buildEmbedWebcamPicture($airportId, $camIdx, $aspectRatioCss, embedWebcamAltLabel($formalIdentifier, $airportName, (string) $webcam['name']), 'webcam-image');
         } else {
             $html .= '<div class="no-webcam-placeholder">No webcam available</div>';
         }
