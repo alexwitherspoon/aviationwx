@@ -42,14 +42,16 @@ if (is_readable($configFile)) {
         $config = json_decode($configJson, true);
     }
     if (is_array($config) && isset($config['airports'])) {
-        // Only count enabled airports
-        $enabledAirports = getEnabledAirports($config);
-        $totalAirports = count($enabledAirports);
+        // Public stat counts the listed set (what the directory renders),
+        // not every enabled entry, so the number matches the browse surface
+        // (issue #473)
+        $listedAirports = getListedAirports($config);
+        $totalAirports = count($listedAirports);
         
         // Track unique weather stations
         $uniqueWeatherStations = [];
         
-        foreach ($enabledAirports as $airportId => $airport) {
+        foreach ($listedAirports as $airportId => $airport) {
             if (isset($airport['webcams'])) {
                 $totalWebcams += count($airport['webcams']);
             }
