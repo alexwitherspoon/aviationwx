@@ -539,11 +539,18 @@ class SeoUtilsTest extends TestCase
         $this->assertIsArray($schema['image']);
         $this->assertCount(2, $schema['image']);
         
-        // Check URLs are correct format
+        // JSON-LD image URLs point at the Public API, never the
+        // dashboard subdomain webcam endpoint
+        $this->assertSame(
+            publicApiV1Url('/airports/test/webcams/0/image', true, ['width' => 1200]),
+            $schema['image'][0]
+        );
+        $this->assertSame(
+            publicApiV1Url('/airports/test/webcams/1/image', true, ['width' => 1200]),
+            $schema['image'][1]
+        );
         foreach ($schema['image'] as $imageUrl) {
-            $this->assertStringContainsString('test.aviationwx.org', $imageUrl);
-            $this->assertStringContainsString('webcam.php', $imageUrl);
-            $this->assertStringContainsString('fmt=jpg', $imageUrl);
+            $this->assertStringNotContainsString('webcam.php', $imageUrl);
         }
     }
 
