@@ -48,6 +48,7 @@ require_once __DIR__ . '/../lib/webcam-history.php';
 require_once __DIR__ . '/../lib/cache-paths.php';
 require_once __DIR__ . '/../lib/webcam-metadata.php';
 require_once __DIR__ . '/../lib/metrics.php';
+require_once __DIR__ . '/../lib/webcam-access-gate.php';
 
 // Supported image formats with MIME types
 $supportedFormats = [
@@ -106,6 +107,15 @@ if (!isset($airport['webcams']) || !isset($airport['webcams'][$camIndex])) {
     header('Content-Type: application/json');
     http_response_code(404);
     echo json_encode(['error' => 'Camera not found']);
+    exit;
+}
+
+// Internal webcam gate: this endpoint serves the dashboard only. Cross-site
+// browser requests are rejected in enforce mode; the Public API is the
+// sanctioned external door. Runs after airport/cam resolution so the 403
+// body can name the exact replacement URL.
+$gateUseInstead = publicApiV1Url('/airports/' . rawurlencode($airportId) . '/webcams/' . $camIndex . '/history', true);
+if (!webcamGateEnforce('webcam-history', $gateUseInstead)) {
     exit;
 }
 

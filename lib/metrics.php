@@ -458,6 +458,19 @@ function metrics_track_webcam_request(string $airportId, int $camIndex): void {
 }
 
 /**
+ * Track an internal webcam endpoint gate decision
+ *
+ * Feeds the C4 data window: per-bucket allow/deny counts from the origin,
+ * the source for sizing the missing-bucket ceiling before the enforce flip.
+ *
+ * @param string $bucket Gate bucket (same-origin, same-site, none, cross-site, missing)
+ * @param string $decision 'allow' or 'deny'
+ */
+function metrics_track_webcam_gate(string $bucket, string $decision): void {
+    metrics_increment("global_webcam_gate_{$bucket}_{$decision}");
+}
+
+/**
  * Track a webcam serve
  * 
  * @param string $airportId Airport identifier
