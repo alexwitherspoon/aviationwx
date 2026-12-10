@@ -662,7 +662,7 @@ Cache-backed bridge types live in `lib/bridge/weather-store.php` and `lib/weathe
 | Type | Source | Snapshot fields | Notes |
 |------|--------|-----------------|-------|
 | `davis_weatherlink_live` | WLL Local API datagram | temperature, dewpoint, humidity, pressure (sea-level), wind, gust, precip | Txid-selected ISS; bar_absolute never used as pressure |
-| `tempest_udp` | Tempest hub UDP broadcast (`obs_st`/`obs_air`/`obs_sky`/`rapid_wind`) | temperature, humidity, pressure (altimeter when the airport has `elevation_ft`), wind, gust | UDP ships no dewpoint and no daily rain; both stay unset rather than invented. Pressure is station pressure reduced with `elevation_ft` (US standard barometric reduction) |
+| `tempest_udp` | Tempest hub UDP broadcast, full `obs_st` datagram only (partial `obs_air`/`obs_sky`/`rapid_wind` frames are rejected at ingest) | temperature, humidity, pressure (altimeter when the airport has `elevation_ft`), wind, gust | UDP ships no dewpoint and no daily rain; both stay unset rather than invented. Pressure is station pressure reduced with `elevation_ft` (US standard barometric reduction) |
 
 ```json
 "bridges": [
