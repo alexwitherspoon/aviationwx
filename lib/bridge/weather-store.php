@@ -9,6 +9,7 @@
 
 require_once __DIR__ . '/store.php';
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/../weather/station-clock.php';
 
 if (!defined('BRIDGE_WEATHER_SAMPLES_MAX_LINES')) {
     define('BRIDGE_WEATHER_SAMPLES_MAX_LINES', 7200);
@@ -136,10 +137,16 @@ function isValidBridgeProviderToken(string $provider): bool
  * Usable rows require non-empty provider_meta.raw. Diagnostic decode_failed may omit raw.
  * A legacy "sample" key is ignored and never stored. raw is not rewritten.
  *
+ * davis_weatherlink_ip's observed_at is the console clock from GETTIME, a naive
+ * wall clock with no timezone. It is framed to UTC here, before the observed_at
+ * future gate, using the site timezone when available; a clock that matches no
+ * frame is rejected at ingest so it cannot win observed_unix ordering.
+ *
  * @param array $item Decoded item
+ * @param string|null $siteTz Site timezone for naive-clock framing (davis_weatherlink_ip)
  * @return array{ok: bool, record?: array, error?: string, code?: string}
  */
-function bridgeNormalizeWeatherItem(array $item): array
+function bridgeNormalizeWeatherItem(array $item, ?string $siteTz = null): array
 {
     if (!isset($item['observed_at']) || !is_string($item['observed_at']) || $item['observed_at'] === '') {
         return ['ok' => false, 'code' => 'INVALID_REQUEST', 'error' => 'observed_at is required'];
@@ -148,7 +155,27 @@ function bridgeNormalizeWeatherItem(array $item): array
     if ($observedTs === false) {
         return ['ok' => false, 'code' => 'INVALID_REQUEST', 'error' => 'observed_at must be a valid timestamp'];
     }
-    // Future timestamps would bypass WeatherReading staleness (negative age looks fresh)
+    // davis_weatherlink_ip's observed_at is the console clock from GETTIME, a
+    // naive wall clock with no timezone. Frame it to UTC before the future
+    // gate so a valid console east of UTC is not rejected, and so a broken
+    // clock cannot win observed_unix ordering. A clock that matches no frame
+    // is rejected here, fail-closed, so it never reaches the cache.
+    $clockNormalized = false;
+    $rawConsoleEpoch = null;
+    if (($item['provider'] ?? null) === 'davis_weatherlink_ip') {
+        $rawConsoleEpoch = $observedTs;
+        $framed = stationClockFrameNaive($observedTs, time(), ['site_timezone' => $siteTz]);
+        if (!$framed['ok']) {
+            return [
+                'ok' => false,
+                'code' => 'INVALID_REQUEST',
+                'error' => 'observed_at clock matches no site frame: ' . $framed['reason'],
+            ];
+        }
+        $observedTs = $framed['epoch_utc'];
+        $clockNormalized = true;
+    }
+    // Future timestamps would bypass WeatherReading staleness (negative age looks fresh).
     if ($observedTs > time() + BRIDGE_WEATHER_FUTURE_SKEW_SECONDS) {
         return [
             'ok' => false,
@@ -304,6 +331,17 @@ function bridgeNormalizeWeatherItem(array $item): array
         'provider' => $item['provider'],
         'provider_meta' => bridgeScrubValue($item['provider_meta']),
     ];
+    if ($clockNormalized) {
+        // Ingest framed this naive console clock to UTC. The read path must
+        // not re-frame it (re-framing a UTC instant at another site's
+        // timezone advances it by the offset and can resurrect stale
+        // weather); it checks age separately via stationClockPlausibleUtc.
+        $record['clock_normalized'] = true;
+        // Preserve the raw console clock separately so the correction is
+        // auditable: observed_unix is the framed UTC instant, console_time
+        // is what GETTIME actually reported (naive site-local wall clock).
+        $record['console_time'] = $rawConsoleEpoch;
+    }
     if (isset($item['bridge_id']) && is_string($item['bridge_id'])) {
         $record['body_bridge_id'] = $item['bridge_id'];
     }
@@ -448,9 +486,12 @@ function bridgeWeatherProviderMatchesEnable(?string $enabledType, string $provid
  */
 function bridgePrepareWeatherIngestBatch(array $items, string $bridgeId, ?array $airport): array
 {
+    $siteTz = is_array($airport) && isset($airport['timezone']) && is_string($airport['timezone']) && $airport['timezone'] !== ''
+        ? $airport['timezone']
+        : null;
     $pending = [];
     foreach ($items as $item) {
-        $normalized = bridgeNormalizeWeatherItem($item);
+        $normalized = bridgeNormalizeWeatherItem($item, $siteTz);
         if (!$normalized['ok']) {
             return [
                 'ok' => false,

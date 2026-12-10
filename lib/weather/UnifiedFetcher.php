@@ -38,6 +38,7 @@ require_once __DIR__ . '/adapter/swob-man-v1.php';
 require_once __DIR__ . '/adapter/dyaconlive-v1.php';
 require_once __DIR__ . '/adapter/davis-weatherlink-live-bridge.php';
 require_once __DIR__ . '/adapter/tempest-udp-bridge.php';
+require_once __DIR__ . '/adapter/davis-weatherlink-ip-bridge.php';
 require_once __DIR__ . '/adapter/wifilogger.php';
 require_once __DIR__ . '/adapter/madis-hfmetar-v1.php';
 require_once __DIR__ . '/dyaconlive-state.php';
@@ -273,6 +274,18 @@ function fetchAllSources(array $sources, string $airportId, array $airport = [])
 
         if ($sourceType === 'tempest_udp') {
             $snap = tempestUDPResolveSnapshot($airportId, $source, $airport);
+            if ($snap !== null && $snap->isValid) {
+                $skippedSnapshots[$sourceKey] = $snap;
+                recordWeatherSuccess($airportId, $sourceType, $source);
+                weatherHealthTrackFetch($airportId, $sourceType, true, HTTP_STATUS_OK);
+            } else {
+                weatherHealthTrackFetch($airportId, $sourceType, false, null);
+            }
+            continue;
+        }
+
+        if ($sourceType === 'davis_weatherlink_ip') {
+            $snap = davisWeatherlinkIPResolveSnapshot($airportId, $source, $airport);
             if ($snap !== null && $snap->isValid) {
                 $skippedSnapshots[$sourceKey] = $snap;
                 recordWeatherSuccess($airportId, $sourceType, $source);

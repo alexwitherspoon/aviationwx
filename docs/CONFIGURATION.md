@@ -614,6 +614,7 @@ All weather sources are configured in a unified `weather_sources` array. Sources
 | `dyaconlive` | Dyacon MS-100 advisory aviation station (DyaconLive+ API) | ~10 minutes |
 | `davis_weatherlink_live` | Davis WeatherLink Live via bridge push cache (`awxb_` key + enable row) | Adapter rate (typically ≤10s; ≤1 Hz ceiling) |
 | `tempest_udp` | WeatherFlow Tempest via bridge UDP push cache (`awxb_` key + enable row) | Up to 1 report per minute (obs_st) |
+| `davis_weatherlink_ip` | Legacy Davis WeatherLinkIP via bridge LOOP1 pull cache (`awxb_` key + enable row) | One poll per 60s (bridge floor); console clock framed to UTC |
 | `wifilogger` | Davis station via WiFiLogger direct upload (`awxu_` token + wid/MAC) | Configurable push interval (see below) |
 | `madis_hfmetar` | NOAA MADIS HFMETAR (Federal ASOS, 5-minute marks; co-located only) | ~5 minutes (marks) |
 
@@ -663,6 +664,9 @@ Cache-backed bridge types live in `lib/bridge/weather-store.php` and `lib/weathe
 |------|--------|-----------------|-------|
 | `davis_weatherlink_live` | WLL Local API datagram | temperature, dewpoint, humidity, pressure (sea-level), wind, gust, precip | Txid-selected ISS; bar_absolute never used as pressure |
 | `tempest_udp` | Tempest hub UDP broadcast, full `obs_st` datagram only (partial `obs_air`/`obs_sky`/`rapid_wind` frames are rejected at ingest) | temperature, humidity, pressure (altimeter when the airport has `elevation_ft`), wind, gust | UDP ships no dewpoint and no daily rain; both stay unset rather than invented. Pressure is station pressure reduced with `elevation_ft` (US standard barometric reduction) |
+| `davis_weatherlink_ip` | Vantage serial over TCP, GETTIME + LOOP1 pull | temperature, humidity, pressure (station, inHg), wind, daily rain | LOOP1 ships no dewpoint and no gust (that is LOOP2); both stay unset rather than invented. Console clock framed to UTC (naive wall clock) |
+
+**Station clock policy:** observed_at must be a UTC instant. A source that emits a naive wall clock (a console clock with no timezone) is framed by alignment against UTC and the airport's timezone: aligned to UTC it is used as-is; aligned to the site timezone it is identified as local and normalized to UTC via the timezone at that instant (DST-aware, so no fixed offset); a value matching neither frame is unidentifiable and the observation fails closed until the console clock is corrected. Sources that emit no time rely on the bridge arrival stamp as the proxy. The recency tolerance exceeds the bridge replay window (10 minutes) so catch-up reposts are never dropped.
 
 ```json
 "bridges": [

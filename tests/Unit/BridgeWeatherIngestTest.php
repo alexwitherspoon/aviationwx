@@ -110,6 +110,39 @@ class BridgeWeatherIngestTest extends TestCase
     }
 
     /**
+     * Minimal Davis WeatherLinkIP-shaped observation matching the bridge wire contract.
+     *
+     * observed_at is the console clock from GETTIME: a naive wall clock with no
+     * timezone, labeled UTC on the wire. East of UTC it reads ahead of true
+     * UTC. Ingest frames the naive value in the site timezone before the
+     * future gate, rewrites observed_at to the normalized UTC instant, and
+     * stamps the record clock_normalized so the read path checks age instead
+     * of re-framing. Unmarked legacy records still frame at read time. raw
+     * carries the LOOP1 packet; there is no ts, so the raw.ts gate does not
+     * apply.
+     *
+     * @return array<string, mixed>
+     */
+    private function weatherLinkIPObservation(
+        string $sourceId = 'station-weatherlinkip-1',
+        int $ts = 1753800000
+    ): array {
+        return [
+            'observed_at' => gmdate('c', $ts),
+            'source_id' => $sourceId,
+            'provider' => 'davis_weatherlink_ip',
+            'provider_meta' => [
+                'api' => 'vantage_serial_v1',
+                'port' => 22222,
+                'raw' => [
+                    'loop_base64' => base64_encode(str_repeat("\x00", 99)),
+                    'loop_hex' => str_repeat('00', 99),
+                ],
+            ],
+        ];
+    }
+
+    /**
      * @return list<array<string, mixed>>
      */
     private function sampleRing(string $airportId, string $bridgeId, string $sourceId): array
@@ -318,6 +351,86 @@ class BridgeWeatherIngestTest extends TestCase
         $this->assertSame($refreshEpoch, (int) $latest['observed_unix']);
     }
 
+    public function testNormalize_WeatherLinkIPEastOfUtcConsoleClockAccepted(): void
+    {
+        // A console east of UTC (say Kolkata, +5:30) reports its local wall
+        // clock through GETTIME. Labeled UTC on the wire, that is ~5.5 hours
+        // ahead of true UTC and the observed_at future gate would 400 every
+        // post. Ingest frames the naive clock in the site timezone before the
+        // gate and stores the corrected UTC instant, marked clock_normalized
+        // so the read path checks age instead of re-framing.
+        $naive = time() + 5 * 3600 + 1800;
+        $item = $this->weatherLinkIPObservation('station-weatherlinkip-1', $naive);
+        $n = bridgeNormalizeWeatherItem($item, 'Asia/Kolkata');
+        $this->assertTrue($n['ok'], $n['error'] ?? '');
+        $this->assertSame('davis_weatherlink_ip', $n['record']['provider']);
+        $this->assertSame($naive - 19800, (int) $n['record']['observed_unix']);
+        $this->assertTrue((bool) ($n['record']['clock_normalized'] ?? false));
+        // The raw console clock is preserved separately so the correction
+        // is auditable: observed_unix is UTC, console_time is what the
+        // console reported.
+        $this->assertSame($naive, (int) $n['record']['console_time']);
+    }
+
+    public function testNormalize_WeatherLinkIPFarFutureRejectedAtIngest(): void
+    {
+        // A genuinely broken console clock (+12 hours) matches neither the UTC
+        // frame nor any site-local frame, so ingest fails closed instead of
+        // letting an inflated observed_unix pin latest for a day.
+        $item = $this->weatherLinkIPObservation('station-weatherlinkip-1', time() + 12 * 3600);
+        $n = bridgeNormalizeWeatherItem($item, 'Asia/Kolkata');
+        $this->assertFalse($n['ok']);
+        $this->assertStringContainsString('observed_at clock matches no site frame', $n['error'] ?? '');
+    }
+
+    public function testNormalize_WeatherLinkIPStillRequiresRaw(): void
+    {
+        // raw is still required on usable rows. A fresh clock frames cleanly,
+        // so the rejection comes from the raw check, not the clock.
+        $item = $this->weatherLinkIPObservation('station-weatherlinkip-1', time() - 60);
+        unset($item['provider_meta']['raw']);
+        $n = bridgeNormalizeWeatherItem($item);
+        $this->assertFalse($n['ok']);
+        $this->assertStringContainsString('provider_meta.raw', $n['error'] ?? '');
+    }
+
+    public function testStore_WeatherLinkIPIngestRoundTrip(): void
+    {
+        // Full ingest path for an east-of-UTC console: prepare-batch (the API
+        // entry point) then store, with observed_at ahead of UTC by the site
+        // offset. Ingest frames the naive clock in the site timezone, so the
+        // stored observed_unix is the corrected UTC instant and the record is
+        // marked clock_normalized for the read path.
+        $airport = [
+            'weather_sources' => [
+                [
+                    'type' => 'davis_weatherlink_ip',
+                    'bridge_id' => 'bridge-1',
+                    'bridge_source_id' => 'station-weatherlinkip-1',
+                    'station_id' => 'wx-spb-bridge-weatherlinkip',
+                    'txid' => 1,
+                ],
+            ],
+            'timezone' => 'Asia/Kolkata',
+        ];
+        $observedTs = time() + 5 * 3600 + 1800; // Kolkata console wall clock
+        $item = $this->weatherLinkIPObservation('station-weatherlinkip-1', $observedTs);
+        $prepared = bridgePrepareWeatherIngestBatch([$item], 'bridge-1', $airport);
+        $this->assertTrue($prepared['ok'], $prepared['error'] ?? '');
+        $this->assertCount(1, $prepared['pending']);
+        $this->assertTrue($prepared['pending'][0]['enabled']);
+        $this->assertTrue(bridgeStoreWeatherObservation('kspb', 'bridge-1', $prepared['pending'][0]['record']));
+
+        $latest = bridgeLoadWeatherLatest('kspb', 'bridge-1', 'station-weatherlinkip-1');
+        $this->assertNotNull($latest);
+        $this->assertSame('davis_weatherlink_ip', $latest['provider']);
+        $this->assertSame($observedTs - 19800, (int) $latest['observed_unix']);
+        $this->assertTrue((bool) ($latest['clock_normalized'] ?? false));
+        $this->assertSame($observedTs, (int) $latest['console_time']);
+        $this->assertSame('vantage_serial_v1', $latest['provider_meta']['api']);
+        $this->assertArrayHasKey('loop_base64', $latest['provider_meta']['raw']);
+    }
+
     public function testStore_KeepsNewerLatestOnOutOfOrderPost(): void
     {
         $newer = $this->rawObservation('station-a', strtotime('2026-07-29T23:01:00Z'));
@@ -402,7 +515,7 @@ class BridgeWeatherIngestTest extends TestCase
 
     public function testEnableGate_DavisResolveWhenEnabled(): void
     {
-        $n = bridgeNormalizeWeatherItem($this->rawObservation());
+        $n = bridgeNormalizeWeatherItem($this->rawObservation('station-scappoose-davis', time() - 30));
         bridgeStoreWeatherObservation('kspb', 'bridge-spb-1', $n['record']);
 
         $source = [
