@@ -94,19 +94,34 @@ class StationClockTest extends TestCase
         $this->assertSame($now, $r['epoch_utc']);
     }
 
-    public function testFrameNaive_GapWallTimeStampsCurrentInstant(): void
+    public function testFrameNaive_GapWallTimeRejected(): void
     {
         // 02:30 does not exist on 2025-03-09 in Chicago (the spring-forward
         // gap); only a console running up to an hour fast could display it.
-        // The candidate that is plausible is the true instant, so the
-        // reading stamps correctly and stays fresh: no stale or mis-timed
-        // weather can result.
+        // No candidate runs the offset that would derive a plausible
+        // instant, so the reading is rejected rather than stamped at the
+        // current time.
         $now = (new DateTime('2025-03-09 07:30:00', new DateTimeZone('UTC')))->getTimestamp();
         $naive = (new DateTime('2025-03-09 02:30:00', new DateTimeZone('UTC')))->getTimestamp();
         $r = stationClockFrameNaive($naive, $now, ['site_timezone' => 'America/Chicago']);
-        $this->assertTrue($r['ok']);
-        $this->assertSame('local', $r['framing']);
-        $this->assertSame($now, $r['epoch_utc']);
+        $this->assertFalse($r['ok']);
+        $this->assertNull($r['framing']);
+        $this->assertStringContainsString('5 h off UTC', $r['reason']);
+    }
+
+    public function testFrameNaive_WrongSeasonalOffsetRejected(): void
+    {
+        // July Chicago runs CDT (UTC-5). A console stuck on the winter
+        // offset displays 12:00 when the true instant is 18:00 UTC; the
+        // CST candidate lands exactly on now, but the zone runs CDT at that
+        // instant, so the candidate is not credible. Reject rather than
+        // stamp a misconfigured console as current.
+        $now = (new DateTime('2025-07-15 18:00:00', new DateTimeZone('UTC')))->getTimestamp();
+        $naive = (new DateTime('2025-07-15 12:00:00', new DateTimeZone('UTC')))->getTimestamp();
+        $r = stationClockFrameNaive($naive, $now, ['site_timezone' => 'America/Chicago']);
+        $this->assertFalse($r['ok']);
+        $this->assertNull($r['framing']);
+        $this->assertStringContainsString('6 h off UTC', $r['reason']);
     }
 
     public function testFrameNaive_UnidentifiableRejected(): void
