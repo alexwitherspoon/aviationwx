@@ -87,6 +87,29 @@ class BridgeWeatherIngestTest extends TestCase
     }
 
     /**
+     * Tempest UDP wire item: a full obs_st datagram whose device epoch
+     * (obs[0][0]) may differ from observed_at. The bridge stamps observed_at
+     * from that epoch, so a mismatch means a direct push or an old bridge.
+     *
+     * @return array<string, mixed>
+     */
+    private function tempestItem(int $epoch, int $observedTs, float $temp = 18.5, float $humidity = 61.0): array
+    {
+        return [
+            'source_id' => 'station-tempest',
+            'provider' => 'tempest_udp',
+            'provider_meta' => [
+                'api' => 'weatherflow_tempest_udp_v1',
+                'raw' => [
+                    'type' => 'obs_st',
+                    'obs' => [[$epoch, 1.0, 5.0, 9.0, 220, 6, 1017.57, $temp, $humidity, 250, 0.1, 7, 0.4, 0, 0, 0, 2.4, 1]],
+                ],
+            ],
+            'observed_at' => gmdate('c', $observedTs),
+        ];
+    }
+
+    /**
      * @return list<array<string, mixed>>
      */
     private function sampleRing(string $airportId, string $bridgeId, string $sourceId): array
@@ -196,6 +219,103 @@ class BridgeWeatherIngestTest extends TestCase
         $n = bridgeNormalizeWeatherItem($item);
         $this->assertFalse($n['ok']);
         $this->assertStringContainsString('disagree', $n['error'] ?? '');
+    }
+
+    public function testNormalize_TempestAcceptsDeviceEpochMatchingObservedAt(): void
+    {
+        // The bridge stamps observed_at from obs[0][0], so an agreeing epoch is
+        // the normal wire shape and must pass.
+        $ts = time() - 30;
+        $n = bridgeNormalizeWeatherItem($this->tempestItem($ts, $ts));
+        $this->assertTrue($n['ok'], $n['error'] ?? '');
+        $this->assertSame($ts, (int) $n['record']['observed_unix']);
+    }
+
+    public function testNormalize_TempestRejectsMissingDeviceEpoch(): void
+    {
+        $ts = time() - 30;
+        $item = $this->tempestItem(0, $ts);
+        $n = bridgeNormalizeWeatherItem($item);
+        $this->assertFalse($n['ok']);
+        $this->assertSame('INVALID_REQUEST', $n['code']);
+        $this->assertStringContainsString('obs[0][0]', $n['error'] ?? '');
+    }
+
+    public function testNormalize_TempestRejectsNonNumericDeviceEpoch(): void
+    {
+        $ts = time() - 30;
+        $item = $this->tempestItem(0, $ts);
+        $item['provider_meta']['raw']['obs'][0][0] = null;
+        $n = bridgeNormalizeWeatherItem($item);
+        $this->assertFalse($n['ok']);
+        $this->assertSame('INVALID_REQUEST', $n['code']);
+        $this->assertStringContainsString('obs[0][0]', $n['error'] ?? '');
+    }
+
+    public function testNormalize_TempestRejectsFutureDeviceEpoch(): void
+    {
+        $item = $this->tempestItem(time() + 3600, time());
+        $n = bridgeNormalizeWeatherItem($item);
+        $this->assertFalse($n['ok']);
+        $this->assertSame('INVALID_REQUEST', $n['code']);
+        $this->assertStringContainsString('future', $n['error'] ?? '');
+    }
+
+    public function testNormalize_TempestRejectsObservedAtEpochSkew(): void
+    {
+        // observed_at is fresh but the device epoch is an hour behind: a bad
+        // console clock or a replayed datagram.
+        $item = $this->tempestItem(time() - 3600, time());
+        $n = bridgeNormalizeWeatherItem($item);
+        $this->assertFalse($n['ok']);
+        $this->assertSame('INVALID_REQUEST', $n['code']);
+        $this->assertStringContainsString('disagree', $n['error'] ?? '');
+    }
+
+    public function testStore_TempestBadEpochCannotDisplaceValidLatest(): void
+    {
+        // The store ranks latest.json on observed_unix alone, so a record with
+        // a fresh observed_at but a stale device epoch would replace latest and
+        // leave the adapter a row it rejects at read time, darkening the site
+        // until the next valid report. The epoch check must reject it before
+        // any cache write.
+        $validEpoch = time() - 60;
+        $valid = $this->tempestItem($validEpoch, $validEpoch, 18.5, 61.0);
+        $nValid = bridgeNormalizeWeatherItem($valid);
+        $this->assertTrue($nValid['ok'], $nValid['error'] ?? '');
+        $this->assertTrue(bridgeStoreWeatherObservation('kspb', 'bridge-spb', $nValid['record']));
+
+        // Stale device epoch, fresh observed_at: newer by the store's ranking.
+        $bad = $this->tempestItem(time() - 3600, time(), 19.0, 55.0);
+        $nBad = bridgeNormalizeWeatherItem($bad);
+        $this->assertFalse($nBad['ok']);
+        $this->assertSame('INVALID_REQUEST', $nBad['code']);
+
+        // A real ingest request carrying it is rejected before any write.
+        $prepared = bridgePrepareWeatherIngestBatch([$bad], 'bridge-spb', null);
+        $this->assertFalse($prepared['ok']);
+        $this->assertSame('INVALID_REQUEST', $prepared['code']);
+
+        // Future device epoch, fresh observed_at: same displacement threat.
+        $future = $this->tempestItem(time() + 3600, time(), 19.0, 55.0);
+        $nFuture = bridgeNormalizeWeatherItem($future);
+        $this->assertFalse($nFuture['ok']);
+
+        // latest.json still holds the valid report, unchanged.
+        $latest = bridgeLoadWeatherLatest('kspb', 'bridge-spb', 'station-tempest');
+        $this->assertNotNull($latest);
+        $this->assertSame($validEpoch, (int) $latest['observed_unix']);
+        $this->assertSame(18.5, (float) $latest['provider_meta']['raw']['obs'][0][7]);
+        $this->assertSame(61.0, (float) $latest['provider_meta']['raw']['obs'][0][8]);
+
+        // And a newer valid report still wins, so the guard does not freeze the feed.
+        $refreshEpoch = time() - 10;
+        $refresh = $this->tempestItem($refreshEpoch, $refreshEpoch, 19.1, 58.0);
+        $nRefresh = bridgeNormalizeWeatherItem($refresh);
+        $this->assertTrue($nRefresh['ok'], $nRefresh['error'] ?? '');
+        $this->assertTrue(bridgeStoreWeatherObservation('kspb', 'bridge-spb', $nRefresh['record']));
+        $latest = bridgeLoadWeatherLatest('kspb', 'bridge-spb', 'station-tempest');
+        $this->assertSame($refreshEpoch, (int) $latest['observed_unix']);
     }
 
     public function testStore_KeepsNewerLatestOnOutOfOrderPost(): void

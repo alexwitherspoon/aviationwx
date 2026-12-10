@@ -205,6 +205,72 @@ function bridgeNormalizeWeatherItem(array $item): array
 
     if (!$isDiagnostic) {
         $raw = $item['provider_meta']['raw'] ?? null;
+
+        // Tempest UDP: latest.json holds one whole record per source, so a
+        // newer partial datagram (rapid_wind, obs_air, obs_sky, evt_*) would
+        // displace the full report and drop temperature, humidity, and
+        // pressure from the published snapshot until the next obs_st. The
+        // bridge only forwards obs_st; a partial here means an older bridge
+        // or a direct push, so reject it at ingest rather than let it clobber
+        // a fresh full record. The adapter still rejects partials at read
+        // time as a safety net for legacy or hand-built records.
+        if ($item['provider'] === 'tempest_udp') {
+            $rawType = is_array($raw) ? ($raw['type'] ?? null) : null;
+            if (!is_string($rawType) || $rawType === '') {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'provider_meta.raw.type is required for tempest_udp',
+                ];
+            }
+            if ($rawType !== 'obs_st') {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'tempest_udp accepts only the full obs_st datagram; got ' . $rawType,
+                ];
+            }
+            // The bridge stamps observed_at from the device epoch (obs[0][0]),
+            // so the two must agree. The store ranks latest.json on observed_unix
+            // alone, so a record whose device epoch is missing, non-positive, far
+            // in the future, or far from observed_at would still replace latest
+            // and leave the adapter a row it rejects at read time, darkening the
+            // site until the next valid report. Validate the epoch here so the
+            // bad record is rejected before any cache write.
+            $rows = is_array($raw) ? ($raw['obs'] ?? null) : null;
+            $first = (is_array($rows) && $rows !== []) ? ($rows[0] ?? null) : null;
+            $epochRaw = is_array($first) ? ($first[0] ?? null) : null;
+            if (!is_numeric($epochRaw)) {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'provider_meta.raw.obs[0][0] must be a numeric unix epoch for tempest_udp',
+                ];
+            }
+            $epoch = (int) round((float) $epochRaw);
+            if ($epoch <= 0) {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'provider_meta.raw.obs[0][0] must be a positive unix epoch when set',
+                ];
+            }
+            if ($epoch > time() + BRIDGE_WEATHER_FUTURE_SKEW_SECONDS) {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'provider_meta.raw.obs[0][0] is too far in the future',
+                ];
+            }
+            if (abs($epoch - $observedTs) > BRIDGE_WEATHER_FUTURE_SKEW_SECONDS) {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'observed_at and provider_meta.raw.obs[0][0] disagree beyond allowed skew',
+                ];
+            }
+        }
+
         if (is_array($raw) && isset($raw['ts']) && is_numeric($raw['ts'])) {
             $rawTs = (int) $raw['ts'];
             if ($rawTs <= 0) {
