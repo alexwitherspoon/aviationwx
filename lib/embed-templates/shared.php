@@ -511,6 +511,25 @@ function buildEmbedWebcamPicture($airportId, $camIndex, $aspectRatio = 1.777, $a
         $originalFormat = $manifest['original']['format'] ?? 'jpg';
     }
     
+    // The Public API serves frames past the fail-closed threshold with 200
+    // (the internal endpoint 503s there), so a stale capture is marked at
+    // render time and the embed script shows the stale presentation
+    // immediately instead of displaying an hours-old frame as live.
+    $staleAttr = '';
+    if ($manifest !== null && $timestamp !== null) {
+        $gateConfig = loadConfig();
+        $webcamCfg = $gateConfig['airports'][$airportId]['webcams'][$camIndex] ?? null;
+        $airportCfg = $gateConfig['airports'][$airportId] ?? null;
+        $failClosed = getWebcamStaleFailclosedSeconds(
+            is_array($webcamCfg) ? $webcamCfg : null,
+            is_array($airportCfg) ? $airportCfg : null,
+            $gateConfig
+        );
+        if ((time() - (int)$timestamp) > $failClosed) {
+            $staleAttr = "\n             data-webcam-stale=\"true\"";
+        }
+    }
+    
     // If no manifest, fall back to simple URL
     if ($manifest === null || empty($variants)) {
         $simpleUrl = buildEmbedWebcamUrl($airportId, $camIndex);
@@ -519,7 +538,7 @@ function buildEmbedWebcamPicture($airportId, $camIndex, $aspectRatio = 1.777, $a
         <img src="{$simpleUrl}" 
              alt="{$altText}" 
              class="{$cssClass}"
-             data-cam-index="{$camIndex}"
+             data-cam-index="{$camIndex}"{$staleAttr}
              style="aspect-ratio: {$aspectRatioCss}; width: 100%; height: auto; display: block;">
 HTML;
     }
@@ -621,7 +640,7 @@ HTML;
             <img src="{$fallbackUrl}" 
                  alt="{$altText}" 
                  class="{$cssClass}"
-                 data-cam-index="{$camIndex}"
+                 data-cam-index="{$camIndex}"{$staleAttr}
                  style="aspect-ratio: {$aspectRatioCss}; width: 100%; height: auto; display: block;"
                  loading="lazy">
         </picture>

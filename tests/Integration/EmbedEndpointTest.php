@@ -560,6 +560,113 @@ class EmbedEndpointTest extends TestCase
     /**
      * Helper method to make HTTP request
      */
+    /**
+     * The inline stale-fallback script must match the v1 history manifest
+     * contract: {success, frames} sorted newest-first. The old internal
+     * contract (enabled/available, last-element selection) is what made the
+     * fallback silently dead.
+     */
+    public function testEmbedRenderer_HistoryFallbackMatchesV1ManifestContract(): void
+    {
+        $response = $this->makeRequest('?embed&airport=kspb&style=webcam-only&theme=light&render=1');
+        if ($response['http_code'] === 0) {
+            $this->markTestSkipped("Endpoint not available at {$this->baseUrl}");
+        }
+        $this->assertSame(200, $response['http_code']);
+        $this->assertStringContainsString(
+            'json.success === true',
+            $response['body'],
+            "Fallback script should validate the v1 manifest's success field"
+        );
+        $this->assertStringContainsString(
+            'var latest = frames[0];',
+            $response['body'],
+            "Fallback script should take the newest frame (v1 sorts newest-first)"
+        );
+        $this->assertStringNotContainsString(
+            '!json.enabled',
+            $response['body'],
+            "Fallback script must not gate on the internal endpoint's enabled field"
+        );
+    }
+
+    /**
+     * A capture older than the fail-closed threshold is marked stale in the
+     * rendered embed so the page script shows the stale presentation
+     * immediately; the Public API serves over-age frames with 200, so
+     * without the marker an hours-old frame would display as live.
+     *
+     * Uses the wcfx camera so the test cannot be masked by APCu manifest
+     * pointers for kspb, which other suites write.
+     */
+    public function testEmbedRenderer_StaleCapture_MarkedForStalePresentation(): void
+    {
+        require_once __DIR__ . '/../../lib/webcam-format-generation.php';
+        $airport = 'wcfx';
+        $cam = 0;
+        $placeholder = __DIR__ . '/../../public/images/placeholder.jpg';
+
+        // Fixture fail-closed threshold is 10800s; 20000s ago is stale,
+        // 60s ago is fresh.
+        $staleTs = time() - 20000;
+        $freshTs = time() - 60;
+        $embedQuery = '?embed&airport=' . $airport . '&style=webcam-only&theme=light&render=1';
+        $staleDir = getWebcamFramesDir($airport, $cam, $staleTs);
+        $freshDir = getWebcamFramesDir($airport, $cam, $freshTs);
+        $staleFile = $staleDir . "/{$staleTs}_original.jpg";
+        $freshFile = $freshDir . "/{$freshTs}_original.jpg";
+
+        $seed = function (int $ts, string $dir, string $file) use ($placeholder) {
+            @mkdir($dir, 0755, true);
+            @copy($placeholder, $file);
+            @touch($file, $ts);
+            $manifest = [
+                'timestamp' => $ts,
+                'generated_at' => time(),
+                'source_dimensions' => ['width' => 640, 'height' => 480],
+                'original' => ['format' => 'jpg', 'exists' => true],
+                'variants' => [],
+                'total_files' => 1,
+            ];
+            @file_put_contents($dir . "/{$ts}_manifest.json", json_encode($manifest));
+        };
+        $cleanup = function () use ($staleFile, $freshFile, $staleDir, $freshDir) {
+            @unlink($staleFile);
+            @unlink($freshFile);
+            @rmdir($staleDir);
+            @rmdir($freshDir);
+        };
+
+        try {
+            $seed($staleTs, $staleDir, $staleFile);
+
+            $response = $this->makeRequest($embedQuery);
+            if ($response['http_code'] === 0) {
+                $this->markTestSkipped("Endpoint not available at {$this->baseUrl}");
+            }
+            $this->assertSame(200, $response['http_code']);
+            $this->assertStringContainsString(
+                'data-webcam-stale="true"',
+                $response['body'],
+                "Stale capture should be marked for the stale presentation"
+            );
+
+            @unlink($staleFile);
+            @unlink($staleDir . "/{$staleTs}_manifest.json");
+            $seed($freshTs, $freshDir, $freshFile);
+
+            $response = $this->makeRequest($embedQuery);
+            $this->assertSame(200, $response['http_code']);
+            $this->assertStringNotContainsString(
+                'data-webcam-stale',
+                $response['body'],
+                "Fresh capture should not be marked stale"
+            );
+        } finally {
+            $cleanup();
+        }
+    }
+
     private function makeRequest(string $path): array
     {
         $url = rtrim($this->baseUrl, '/') . '/' . ltrim($path, '/');

@@ -372,30 +372,39 @@ switch ($style) {
             var camIndex = img.dataset.camIndex;
             if (!airportId || !apiBase || !apiUrlPrefix || camIndex === undefined) return false;
             var historyUrl = apiBase + '/airports/' + encodeURIComponent(airportId) + '/webcams/' + camIndex + '/history';
+            var container = img.closest('.webcam-cell, .dual-webcam-cell, .webcam-container');
+            function showStaleOverlay() {
+                if (!container || container.querySelector('.webcam-stale-overlay')) return;
+                var overlay = document.createElement('div');
+                overlay.className = 'webcam-stale-overlay';
+                overlay.setAttribute('role', 'status');
+                overlay.innerHTML = '<span class="stale-message">Live image unavailable. Tap for time-lapse history.</span>';
+                container.appendChild(overlay);
+                container.classList.add('webcam-stale-dimmed');
+            }
             fetch(historyUrl, { cache: 'no-store', credentials: 'omit' })
                 .then(function(r) { return r.ok ? r.json() : null; })
                 .then(function(json) {
-                    if (!json || !json.enabled || !json.available || !Array.isArray(json.frames) || json.frames.length === 0) return;
-                    var latest = json.frames[json.frames.length - 1];
+                    // The v1 manifest is {success, meta, frames} sorted
+                    // newest-first; there are no enabled/available fields.
+                    var frames = (json && json.success === true && Array.isArray(json.frames)) ? json.frames : [];
+                    if (frames.length === 0) {
+                        // Server-marked stale with no history: dim the
+                        // existing (stale) frame instead of leaving it to
+                        // pass as live.
+                        if (img.dataset.webcamStale === 'true') showStaleOverlay();
+                        return;
+                    }
+                    var latest = frames[0];
                     var relUrl = latest.url || ('/v1/airports/' + encodeURIComponent(airportId) + '/webcams/' + camIndex + '/history?ts=' + latest.timestamp);
                     var frameUrl = relUrl.startsWith('http') ? relUrl : (apiUrlPrefix + (relUrl.startsWith('/') ? '' : '/') + relUrl);
-                    var container = img.closest('.webcam-cell, .dual-webcam-cell, .webcam-container');
                     if (!container) return;
                     img.onerror = null;
                     img.src = frameUrl;
                     img.srcset = '';
                     var picture = img.closest('picture');
                     if (picture) picture.querySelectorAll('source').forEach(function(s) { s.srcset = ''; });
-                    img.onload = function() {
-                        if (!container.querySelector('.webcam-stale-overlay')) {
-                            var overlay = document.createElement('div');
-                            overlay.className = 'webcam-stale-overlay';
-                            overlay.setAttribute('role', 'status');
-                            overlay.innerHTML = '<span class="stale-message">Live image unavailable. Tap for time-lapse history.</span>';
-                            container.appendChild(overlay);
-                        }
-                        container.classList.add('webcam-stale-dimmed');
-                    };
+                    img.onload = showStaleOverlay;
                 })
                 .catch(function() {});
         }
@@ -403,6 +412,13 @@ switch ($style) {
             document.querySelectorAll('.webcam-image[data-cam-index]').forEach(function(img) {
                 if (img.dataset.staleFallbackInit) return;
                 img.dataset.staleFallbackInit = '1';
+                // The Public API serves past-fail-closed frames with 200, so
+                // images the server marked stale run the history/overlay flow
+                // immediately instead of waiting for a load error.
+                if (img.dataset.webcamStale === 'true') {
+                    tryHistoryOnWebcamError(img);
+                    return;
+                }
                 img.addEventListener('error', function onErr() {
                     img.removeEventListener('error', onErr);
                     tryHistoryOnWebcamError(img);
