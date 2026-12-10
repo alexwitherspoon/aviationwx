@@ -230,6 +230,45 @@ function bridgeNormalizeWeatherItem(array $item): array
                     'error' => 'tempest_udp accepts only the full obs_st datagram; got ' . $rawType,
                 ];
             }
+            // The bridge stamps observed_at from the device epoch (obs[0][0]),
+            // so the two must agree. The store ranks latest.json on observed_unix
+            // alone, so a record whose device epoch is missing, non-positive, far
+            // in the future, or far from observed_at would still replace latest
+            // and leave the adapter a row it rejects at read time, darkening the
+            // site until the next valid report. Validate the epoch here so the
+            // bad record is rejected before any cache write.
+            $rows = is_array($raw) ? ($raw['obs'] ?? null) : null;
+            $first = (is_array($rows) && $rows !== []) ? ($rows[0] ?? null) : null;
+            $epochRaw = is_array($first) ? ($first[0] ?? null) : null;
+            if (!is_numeric($epochRaw)) {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'provider_meta.raw.obs[0][0] must be a numeric unix epoch for tempest_udp',
+                ];
+            }
+            $epoch = (int) round((float) $epochRaw);
+            if ($epoch <= 0) {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'provider_meta.raw.obs[0][0] must be a positive unix epoch when set',
+                ];
+            }
+            if ($epoch > time() + BRIDGE_WEATHER_FUTURE_SKEW_SECONDS) {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'provider_meta.raw.obs[0][0] is too far in the future',
+                ];
+            }
+            if (abs($epoch - $observedTs) > BRIDGE_WEATHER_FUTURE_SKEW_SECONDS) {
+                return [
+                    'ok' => false,
+                    'code' => 'INVALID_REQUEST',
+                    'error' => 'observed_at and provider_meta.raw.obs[0][0] disagree beyond allowed skew',
+                ];
+            }
         }
 
         if (is_array($raw) && isset($raw['ts']) && is_numeric($raw['ts'])) {
