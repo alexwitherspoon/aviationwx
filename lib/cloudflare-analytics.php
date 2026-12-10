@@ -39,6 +39,7 @@
 
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/logger.php';
+require_once __DIR__ . '/cache-paths.php';
 
 // Cache TTL for analytics data (30 minutes = 1800 seconds)
 // Longer TTL to avoid API slowdowns and show stale data vs no data
@@ -48,7 +49,9 @@ const CLOUDFLARE_ANALYTICS_CACHE_TTL = 1800;
 const CLOUDFLARE_ANALYTICS_CACHE_KEY = 'cloudflare_analytics';
 
 // Fallback cache file for persistence across APCu restarts
-const CLOUDFLARE_ANALYTICS_FALLBACK_FILE = __DIR__ . '/../cache/cloudflare_analytics.json';
+if (!defined('CLOUDFLARE_ANALYTICS_FALLBACK_FILE')) {
+    define('CLOUDFLARE_ANALYTICS_FALLBACK_FILE', CACHE_BASE_DIR . '/cloudflare_analytics.json');
+}
 
 // File cache TTL (how long to use stale file data if API fails)
 const CLOUDFLARE_ANALYTICS_FILE_CACHE_TTL = 7200; // 2 hours
