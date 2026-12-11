@@ -230,7 +230,11 @@ function bridgeNormalizeWeatherItem(array $item, ?string $siteTz = null): array
         }
     }
 
-    if (!$isDiagnostic) {
+    // mqtt timestamps at message arrival and the adapter reads observed_at, never
+    // raw.ts, so the raw.ts gate below only rejects valid mqtt posts (ms epochs,
+    // or a ts that lags arrival). observed_at is still gated above for every
+    // provider; WLL keeps its raw.ts gate and fail-closed read path unchanged.
+    if (!$isDiagnostic && $item['provider'] !== 'mqtt') {
         $raw = $item['provider_meta']['raw'] ?? null;
 
         // Tempest UDP: latest.json holds one whole record per source, so a

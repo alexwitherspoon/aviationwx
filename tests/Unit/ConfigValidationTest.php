@@ -2088,6 +2088,33 @@ class ConfigValidationTest extends TestCase
         $this->assertTrue($result['valid'], 'Valid davis_weatherlink_ip weather source should pass validation');
     }
 
+    public function testWeatherSource_ValidMqtt()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'bridges' => [[
+                        'id' => 'bridge-spb-1',
+                        'api_key' => 'awxb_' . str_repeat('a', 48)
+                    ]],
+                    'weather_sources' => [[
+                        'type' => 'mqtt',
+                        'bridge_id' => 'bridge-spb-1',
+                        'bridge_source_id' => 'station-scappoose-mqtt'
+                    ]]
+                ]
+            ]
+        ];
+        
+        $result = validateAirportsJsonStructure($config);
+        $this->assertTrue($result['valid'], 'Valid mqtt weather source should pass validation');
+    }
+
     public function testWeatherSource_ValidAmbient()
     {
         $config = [
