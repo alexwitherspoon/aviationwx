@@ -8,12 +8,14 @@
 // Tests use gmdate() and mktime() which rely on this timezone
 date_default_timezone_set('UTC');
 
-// Define the test log directory before Composer autoload runs. Composer's
-// autoload.files includes lib/logger.php, which defaults AVIATIONWX_LOG_DIR
-// to the production /var/log/aviationwx when nothing is defined yet. Setting
-// it here first makes the test path win regardless of load order, so log
-// assertions read a writable file on every runner. CI runners are not root
-// and cannot create the production log directory.
+// Define the test log directory before lib/logger.php is loaded. logger.php
+// defaults AVIATIONWX_LOG_DIR to the production /var/log/aviationwx when
+// nothing is defined yet, and CI runners are not root and cannot create that
+// directory, so a locked production default silently drops every log write
+// and log assertions read an empty file. The PHPUnit binary loads
+// vendor/autoload.php before this bootstrap runs, so anything listed in
+// composer autoload.files wins this race. That is why lib/logger.php (and
+// lib/rate-limit.php, which requires it) stay out of autoload.files.
 if (!defined('AVIATIONWX_LOG_DIR')) {
     define('AVIATIONWX_LOG_DIR', sys_get_temp_dir() . '/aviationwx_test_logs');
 }

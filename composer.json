@@ -8,12 +8,6 @@
     "require-dev": {
         "phpunit/phpunit": "^13.0"
     },
-    "autoload": {
-        "files": [
-            "lib/rate-limit.php",
-            "lib/logger.php"
-        ]
-    },
     "autoload-dev": {
         "psr-4": {
             "AviationWX\\Tests\\": "tests/"
