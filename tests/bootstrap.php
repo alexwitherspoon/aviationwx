@@ -8,21 +8,25 @@
 // Tests use gmdate() and mktime() which rely on this timezone
 date_default_timezone_set('UTC');
 
+// Define the test log directory before Composer autoload runs. Composer's
+// autoload.files includes lib/logger.php, which defaults AVIATIONWX_LOG_DIR
+// to the production /var/log/aviationwx when nothing is defined yet. Setting
+// it here first makes the test path win regardless of load order, so log
+// assertions read a writable file on every runner. CI runners are not root
+// and cannot create the production log directory.
+if (!defined('AVIATIONWX_LOG_DIR')) {
+    define('AVIATIONWX_LOG_DIR', sys_get_temp_dir() . '/aviationwx_test_logs');
+}
+if (!defined('AVIATIONWX_LOG_FILE')) {
+    define('AVIATIONWX_LOG_FILE', AVIATIONWX_LOG_DIR . '/app.log');
+}
+
 // Ensure Composer autoloader is available (required for PHPUnit)
 if (file_exists(__DIR__ . '/../vendor/autoload.php')) {
     require_once __DIR__ . '/../vendor/autoload.php';
 } else {
     echo 'Please run "composer install" to install dependencies.' . PHP_EOL;
     exit(1);
-}
-
-// Set test environment (use defined() check to avoid redefinition warnings)
-// Use temporary directory for test logs to avoid polluting production log directory
-if (!defined('AVIATIONWX_LOG_DIR')) {
-    define('AVIATIONWX_LOG_DIR', sys_get_temp_dir() . '/aviationwx_test_logs');
-}
-if (!defined('AVIATIONWX_LOG_FILE')) {
-    define('AVIATIONWX_LOG_FILE', AVIATIONWX_LOG_DIR . '/app.log');
 }
 
 // Stateful HTTP fixtures require an explicitly shared, disposable cache path.
