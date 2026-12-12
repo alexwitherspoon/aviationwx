@@ -3223,8 +3223,10 @@ function getEnabledAirports(array $config): array {
  * - NOT unlisted (unlisted: false or missing)
  * 
  * Use this for public discovery channels: airport directory, map, search,
- * sitemaps, and public API listings.
- * 
+ * sitemaps, public API listings, and the public counts (homepage stat block,
+ * API docs stat). Counts follow the browse set so they cannot drift from it
+ * (issue #473).
+ *
  * For data processing or direct URL access, use getEnabledAirports() instead.
  * 
  * @param array $config Configuration array with 'airports' key
