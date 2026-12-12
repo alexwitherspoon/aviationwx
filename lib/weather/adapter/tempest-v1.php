@@ -168,8 +168,12 @@ class TempestAdapter {
             'logger_alive' => $loggerAlive,
             'reason' => $sensorAlive ? '' : ($loggerAlive ? 'sensor_silent' : 'station_silent'),
         ];
-        if (($parsed['_battery_volts'] ?? null) !== null) {
-            $sourceHealth['battery_volts'] = (float) $parsed['_battery_volts'];
+        // Only a positive reading is a measurement. 0 V or negative means a
+        // dead or degenerate sensor, and is omitted so downstream treats it
+        // as unknown rather than as a dead battery.
+        $batteryVolts = $parsed['_battery_volts'] ?? null;
+        if ($batteryVolts !== null && $batteryVolts > 0) {
+            $sourceHealth['battery_volts'] = (float) $batteryVolts;
         }
 
         return new WeatherSnapshot(

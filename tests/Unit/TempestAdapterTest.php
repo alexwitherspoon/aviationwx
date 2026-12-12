@@ -213,6 +213,26 @@ class TempestAdapterTest extends TestCase
         $this->assertSame(2.63, $snap->sourceHealth['battery_volts']);
     }
 
+    public function testTempestAdapter_ParseToSnapshot_ZeroBatteryVolts_OmittedAsUnknown(): void
+    {
+        $epoch = 1700000000;
+        $row = array_fill(0, 22, 0);
+        $row[0] = $epoch;
+        $row[7] = 5.6;   // air temp C
+        $row[8] = 93;    // humidity
+        $row[16] = 0.0;  // dead sensor reading, not a measurement
+        $response = json_encode([
+            'status' => ['status_code' => 0],
+            'device_id' => 900002,
+            'type' => 'obs_st',
+            'obs' => [$row],
+        ], JSON_THROW_ON_ERROR);
+        $snap = TempestAdapter::parseToSnapshot($response, []);
+        $this->assertNotNull($snap);
+        $this->assertTrue($snap->sourceHealth['sensor_alive']);
+        $this->assertArrayNotHasKey('battery_volts', $snap->sourceHealth);
+    }
+
     public function testTempestAdapter_ParseToSnapshot_TimestampOnlySkeleton_SensorSilentButValid(): void
     {
         $response = json_encode([
