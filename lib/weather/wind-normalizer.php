@@ -83,6 +83,7 @@ function normalizeWindToTrueNorth(?WeatherSnapshot $snapshot, array $airport, st
         isValid: $snapshot->isValid,
         metarStationId: $snapshot->metarStationId,
         stationId: $snapshot->stationId,
-        metarFieldCompleteness: $snapshot->metarFieldCompleteness
+        metarFieldCompleteness: $snapshot->metarFieldCompleteness,
+        sourceHealth: $snapshot->sourceHealth
     );
 }
