@@ -27,6 +27,8 @@ class WebcamGateTest extends TestCase
     private array $serverPipes = [];
     private array $tempFiles = [];
     private ?string $cacheJpg = null;
+    private ?string $cacheJpgBackup = null;
+    private bool $cacheJpgWritten = false;
 
     protected function setUp(): void
     {
@@ -35,9 +37,16 @@ class WebcamGateTest extends TestCase
         $this->cacheJpg = getCacheSymlinkPath(self::AIRPORT, self::CAM, 'jpg');
         $placeholder = __DIR__ . '/../../public/images/placeholder.jpg';
         if ($this->cacheJpg !== null && file_exists($placeholder)) {
+            // Back up any real cache entry so a populated dev-machine cache
+            // survives the run; tearDown restores it.
+            if (file_exists($this->cacheJpg)) {
+                $this->cacheJpgBackup = tempnam(sys_get_temp_dir(), 'webcamgate');
+                @copy($this->cacheJpg, $this->cacheJpgBackup);
+            }
             @mkdir(dirname($this->cacheJpg), 0755, true);
             @copy($placeholder, $this->cacheJpg);
             @touch($this->cacheJpg);
+            $this->cacheJpgWritten = true;
         }
     }
 
@@ -60,8 +69,14 @@ class WebcamGateTest extends TestCase
             @unlink($file);
         }
         $this->tempFiles = [];
-        if ($this->cacheJpg !== null) {
-            @unlink($this->cacheJpg);
+        if ($this->cacheJpgWritten && $this->cacheJpg !== null) {
+            if ($this->cacheJpgBackup !== null) {
+                @copy($this->cacheJpgBackup, $this->cacheJpg);
+                @unlink($this->cacheJpgBackup);
+                $this->cacheJpgBackup = null;
+            } else {
+                @unlink($this->cacheJpg);
+            }
         }
         parent::tearDown();
     }

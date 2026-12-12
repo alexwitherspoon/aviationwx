@@ -630,9 +630,11 @@ class EmbedEndpointTest extends TestCase
             ];
             @file_put_contents($dir . "/{$ts}_manifest.json", json_encode($manifest));
         };
-        $cleanup = function () use ($staleFile, $freshFile, $staleDir, $freshDir) {
+        $cleanup = function () use ($staleFile, $freshFile, $staleDir, $freshDir, $staleTs, $freshTs) {
             @unlink($staleFile);
             @unlink($freshFile);
+            @unlink($staleDir . "/{$staleTs}_manifest.json");
+            @unlink($freshDir . "/{$freshTs}_manifest.json");
             @rmdir($staleDir);
             @rmdir($freshDir);
         };
