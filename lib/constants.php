@@ -234,6 +234,19 @@ if (!defined('RATE_LIMIT_WEBCAM_WINDOW')) {
     define('RATE_LIMIT_WEBCAM_WINDOW', 60);
 }
 
+// Internal webcam endpoint gate defaults (config.webcam_internal_gate).
+// The public repo ships no config key, so the compiled-in default (monitor)
+// is what runs until the private airports.json opts into enforce.
+if (!defined('WEBCAM_GATE_DEFAULT_MODE')) {
+    define('WEBCAM_GATE_DEFAULT_MODE', 'monitor');
+}
+if (!defined('WEBCAM_GATE_DEFAULT_BLOCK_MISSING')) {
+    define('WEBCAM_GATE_DEFAULT_BLOCK_MISSING', false);
+}
+if (!defined('WEBCAM_GATE_DEFAULT_MISSING_RPM')) {
+    define('WEBCAM_GATE_DEFAULT_MISSING_RPM', 20);
+}
+
 // NOTAM constants
 if (!defined('NOTAM_REFRESH_DEFAULT')) {
     define('NOTAM_REFRESH_DEFAULT', 600); // 10 minutes

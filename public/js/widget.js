@@ -557,14 +557,6 @@
         }
 
         /**
-         * Build webcam URL
-         */
-        buildWebcamUrl(airport, camIndex) {
-            const dashboardUrl = window.location.origin;
-            return `${dashboardUrl}/webcam.php?id=${encodeURIComponent(airport)}&cam=${camIndex}`;
-        }
-
-        /**
          * Initialize canvas rendering (wind compass)
          * Uses shared AviationWX.drawWindCompass() for consistency
          */

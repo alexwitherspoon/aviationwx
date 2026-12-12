@@ -25,6 +25,7 @@ require_once __DIR__ . '/../lib/webcam-metadata.php';
 require_once __DIR__ . '/../lib/webcam-history.php';
 require_once __DIR__ . '/../lib/metrics.php';
 require_once __DIR__ . '/../lib/cache-headers.php';
+require_once __DIR__ . '/../lib/webcam-access-gate.php';
 // Note: Background refresh for webcams is now handled by the scheduler daemon using
 // the unified WebcamWorker (scripts/unified-webcam-worker.php). The API no longer
 // performs background refresh - it only serves cached images.
@@ -330,6 +331,15 @@ if ($camIndex > $maxCamIndex || !isset($config['airports'][$airportId]['webcams'
         'max' => $maxCamIndex
     ], 'user');
     serveJsonErrorOrPlaceholder('camera_not_found', 'Camera index ' . $camIndex . ' not found for airport ' . $airportId);
+}
+
+// Internal webcam gate: this endpoint serves the dashboard only. Cross-site
+// browser requests are rejected in enforce mode; the Public API is the
+// sanctioned external door. Runs after airport/cam resolution so the 403
+// body can name the exact replacement URL.
+$gateUseInstead = publicApiV1Url('/airports/' . rawurlencode($airportId) . '/webcams/' . $camIndex . '/image', true);
+if (!webcamGateEnforce('webcam', $gateUseInstead)) {
+    exit;
 }
 
 $cam = $config['airports'][$airportId]['webcams'][$camIndex];

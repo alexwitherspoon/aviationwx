@@ -5,6 +5,7 @@
  */
 
 require_once __DIR__ . '/address-formatter.php';
+require_once __DIR__ . '/public-api/config.php';
 
 /**
  * Get the current page URL (canonical)
@@ -333,8 +334,9 @@ function generateAirportSchema($airport, $airportId) {
     if (isset($airport['webcams']) && is_array($airport['webcams']) && count($airport['webcams']) > 0) {
         $images = [];
         foreach ($airport['webcams'] as $index => $cam) {
-            // Generate webcam image URL
-            $webcamUrl = $airportUrl . '/webcam.php?id=' . urlencode($airportId) . '&cam=' . $index . '&fmt=jpg';
+            // Public API image URL: the subdomain endpoint serves the
+            // dashboard only, and crawlers read the schema without it
+            $webcamUrl = publicApiV1Url('/airports/' . rawurlencode($airportId) . '/webcams/' . $index . '/image', true, ['width' => 1200]);
             $images[] = $webcamUrl;
         }
         if (!empty($images)) {
