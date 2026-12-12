@@ -181,6 +181,84 @@ class TempestAdapterTest extends TestCase
         $this->assertFalse($snap->dewpoint->hasValue());
     }
 
+    public function testTempestAdapter_ParseToSnapshot_FederatedPayload_SensorAndLoggerAlive(): void
+    {
+        $snap = TempestAdapter::parseToSnapshot(getMockTempestResponse(), []);
+        $this->assertNotNull($snap);
+        $this->assertTrue($snap->isValid);
+        $this->assertTrue($snap->sourceHealth['sensor_alive']);
+        $this->assertTrue($snap->sourceHealth['logger_alive']);
+        $this->assertSame('', $snap->sourceHealth['reason']);
+        // Battery only exists on the device obs_st path, never the federated one.
+        $this->assertArrayNotHasKey('battery_volts', $snap->sourceHealth);
+    }
+
+    public function testTempestAdapter_ParseToSnapshot_DeviceObsStCarriesBatteryVolts(): void
+    {
+        $epoch = 1700000000;
+        $row = array_fill(0, 22, 0);
+        $row[0] = $epoch;
+        $row[7] = 5.6;   // air temp C
+        $row[8] = 93;    // humidity
+        $row[16] = 2.63; // battery volts, live value on a healthy ST
+        $response = json_encode([
+            'status' => ['status_code' => 0],
+            'device_id' => 900002,
+            'type' => 'obs_st',
+            'obs' => [$row],
+        ], JSON_THROW_ON_ERROR);
+        $snap = TempestAdapter::parseToSnapshot($response, []);
+        $this->assertNotNull($snap);
+        $this->assertTrue($snap->sourceHealth['sensor_alive']);
+        $this->assertSame(2.63, $snap->sourceHealth['battery_volts']);
+    }
+
+    public function testTempestAdapter_ParseToSnapshot_TimestampOnlySkeleton_SensorSilentButValid(): void
+    {
+        $response = json_encode([
+            'status' => ['status_code' => 0],
+            'obs' => [[
+                'timestamp' => 1700000000,
+            ]],
+        ], JSON_THROW_ON_ERROR);
+        $snap = TempestAdapter::parseToSnapshot($response, []);
+        $this->assertNotNull($snap);
+        $this->assertTrue($snap->isValid);
+        $this->assertFalse($snap->sourceHealth['sensor_alive']);
+        $this->assertTrue($snap->sourceHealth['logger_alive']);
+        $this->assertSame('sensor_silent', $snap->sourceHealth['reason']);
+    }
+
+    public function testParseTempestResponse_DeviceObsSt_ReturnsHealthFlags(): void
+    {
+        $epoch = 1700000000;
+        $row = array_fill(0, 22, 0);
+        $row[0] = $epoch;
+        $row[7] = 5.6;
+        $row[8] = 93;
+        $response = json_encode([
+            'status' => ['status_code' => 0],
+            'device_id' => 900002,
+            'type' => 'obs_st',
+            'obs' => [$row],
+        ], JSON_THROW_ON_ERROR);
+        $parsed = parseTempestResponse($response);
+        $this->assertTrue($parsed['_sensor_alive']);
+        $this->assertTrue($parsed['_logger_alive']);
+    }
+
+    public function testParseTempestResponse_TimestampOnlySkeleton_FlagsSensorSilent(): void
+    {
+        $response = json_encode([
+            'obs' => [[
+                'timestamp' => 1700000000,
+            ]],
+        ], JSON_THROW_ON_ERROR);
+        $parsed = parseTempestResponse($response);
+        $this->assertFalse($parsed['_sensor_alive']);
+        $this->assertTrue($parsed['_logger_alive']);
+    }
+
     public function testTempestParsedObservationHasUsableSensorFields_WindOrPrecipOrTemp_ReturnsTrue(): void
     {
         $this->assertTrue(tempestParsedObservationHasUsableSensorFields([
