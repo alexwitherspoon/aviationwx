@@ -72,6 +72,18 @@ class AmbientAdapterTest extends TestCase
         $this->assertSame('', $snapshot->sourceHealth['reason']);
     }
 
+    public function testParseToSnapshot_DewpointOnlyPayload_SensorAlive(): void
+    {
+        $snapshot = AmbientAdapter::parseToSnapshot($this->payload([
+            'dateutc' => 1793967300000,
+            'dewPoint' => 41.0,
+            'tempinf' => 62.0,
+        ]));
+        $this->assertTrue($snapshot->sourceHealth['sensor_alive']);
+        $this->assertTrue($snapshot->sourceHealth['logger_alive']);
+        $this->assertSame('', $snapshot->sourceHealth['reason']);
+    }
+
     public function testParseToSnapshot_CalmStationTempPresent_SensorAlive(): void
     {
         $snapshot = AmbientAdapter::parseToSnapshot($this->payload([
@@ -81,6 +93,17 @@ class AmbientAdapterTest extends TestCase
             'windspeedmph' => 0,
             'windgustmph' => 0,
             'tempinf' => 55.0,
+        ]));
+        $this->assertTrue($snapshot->sourceHealth['sensor_alive']);
+        $this->assertSame('', $snapshot->sourceHealth['reason']);
+    }
+
+    public function testParseToSnapshot_RainPositivePayload_SensorAlive(): void
+    {
+        $snapshot = AmbientAdapter::parseToSnapshot($this->payload([
+            'dateutc' => 1793967300000,
+            'dailyrainin' => 0.12,
+            'tempinf' => 62.0,
         ]));
         $this->assertTrue($snapshot->sourceHealth['sensor_alive']);
         $this->assertSame('', $snapshot->sourceHealth['reason']);

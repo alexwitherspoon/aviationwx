@@ -7,6 +7,8 @@
  * survives the conversion, and true-north sources pass through untouched.
  */
 
+declare(strict_types=1);
+
 use PHPUnit\Framework\TestCase;
 
 // Include the classes
@@ -38,7 +40,12 @@ class WindNormalizerTest extends TestCase
      * @param float $windDirection Wind direction (degrees)
      * @param array|null $sourceHealth Per-source sensor/logger health atom
      */
-    private function createSnapshot(string $source, float $windSpeed, float $windDirection, ?array $sourceHealth): WeatherSnapshot
+    private function createSnapshot(
+        string $source,
+        float $windSpeed,
+        float $windDirection,
+        ?array $sourceHealth
+    ): WeatherSnapshot
     {
         return new WeatherSnapshot(
             source: $source,

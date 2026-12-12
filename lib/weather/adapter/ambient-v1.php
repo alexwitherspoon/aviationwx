@@ -225,16 +225,24 @@ function parseAmbientResponse($response): ?array {
     $peakGustHistoricalObsTime = null;
 
     // Split the station into its two physical halves (issue #455):
-    // - sensor: the outdoor array that measures temp, humidity, wind, dewpoint
+    // - sensor: the outdoor array that measures the environment (temp,
+    //   humidity, wind, dewpoint, UV, solar, rain)
     // - logger: the console that uploads the reading
     // An upload with only logger fields is valid but the source is degraded.
-    // Barometric pressure is not used as a logger signal: on some models the
-    // barometer lives in the outdoor unit, so a present baromrelin cannot prove
-    // the console half is alive.
+    // Exclusions and why:
+    // - baromrelin: on some models the barometer lives in the outdoor unit,
+    //   so a present baromrelin cannot prove the console half is alive.
+    // - dateutc: every upload carries it, so it proves neither half.
+    // - battout: battery telemetry, not an environmental measurement.
     $sensorAlive = isset($obs['tempf']) && is_numeric($obs['tempf'])
-        || isset($obs['windspeedmph']) && is_numeric($obs['windspeedmph'])
         || isset($obs['humidity']) && is_numeric($obs['humidity'])
-        || isset($obs['windgustmph']) && is_numeric($obs['windgustmph']);
+        || isset($obs['windspeedmph']) && is_numeric($obs['windspeedmph'])
+        || isset($obs['winddir']) && is_numeric($obs['winddir'])
+        || isset($obs['windgustmph']) && is_numeric($obs['windgustmph'])
+        || isset($obs['dewPoint']) && is_numeric($obs['dewPoint'])
+        || isset($obs['uv']) && is_numeric($obs['uv'])
+        || isset($obs['solarradiation']) && is_numeric($obs['solarradiation'])
+        || (isset($obs['dailyrainin']) && is_numeric($obs['dailyrainin']) && $obs['dailyrainin'] > 0);
     $loggerAlive = isset($obs['tempinf']) && is_numeric($obs['tempinf'])
         || isset($obs['humidityin']) && is_numeric($obs['humidityin']);
 
