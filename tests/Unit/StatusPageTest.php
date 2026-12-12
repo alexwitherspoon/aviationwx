@@ -627,4 +627,110 @@ class StatusPageTest extends TestCase
         }
         @rmdir($dir);
     }
+
+    public function testCheckAirportHealth_PrimarySensorSilent_RendersDegraded(): void {
+        $airportId = 'sensorhealth';
+        $airport = [
+            'weather_sources' => [
+                ['type' => 'ambient', 'mac_address' => 'AA:BB:CC:DD:EE:FF'],
+            ],
+        ];
+        $cacheFile = getWeatherCachePath($airportId);
+        $cacheDir = dirname($cacheFile);
+        if (!is_dir($cacheDir)) {
+            mkdir($cacheDir, 0755, true);
+        }
+        // Fresh primary obs time but the logger-only upload has a silent sensor.
+        $weatherData = [
+            'obs_time_primary' => time() - 60,
+            'temperature' => null,
+            'pressure' => 29.24,
+            '_source_health' => [
+                'ambient' => [
+                    'sensor_alive' => false,
+                    'logger_alive' => true,
+                    'reason' => 'sensor_silent',
+                ],
+            ],
+        ];
+        file_put_contents($cacheFile, json_encode($weatherData));
+
+        $health = checkAirportHealth($airportId, $airport);
+        $sources = $health['components']['weather']['sources'] ?? [];
+        $this->assertNotEmpty($sources, 'weather sources should be present');
+        $this->assertSame('degraded', $sources[0]['status']);
+        $this->assertStringContainsString('Outdoor sensor not reporting', $sources[0]['message']);
+
+        if (file_exists($cacheFile)) {
+            unlink($cacheFile);
+        }
+    }
+
+    public function testCheckAirportHealth_PrimaryHealthy_StaysOperational(): void {
+        $airportId = 'sensorhealthy';
+        $airport = [
+            'weather_sources' => [
+                ['type' => 'ambient', 'mac_address' => 'AA:BB:CC:DD:EE:FF'],
+            ],
+        ];
+        $cacheFile = getWeatherCachePath($airportId);
+        $cacheDir = dirname($cacheFile);
+        if (!is_dir($cacheDir)) {
+            mkdir($cacheDir, 0755, true);
+        }
+        $weatherData = [
+            'obs_time_primary' => time() - 60,
+            'temperature' => 20.0,
+            'pressure' => 29.9,
+            '_source_health' => [
+                'ambient' => [
+                    'sensor_alive' => true,
+                    'logger_alive' => true,
+                    'reason' => '',
+                ],
+            ],
+        ];
+        file_put_contents($cacheFile, json_encode($weatherData));
+
+        $health = checkAirportHealth($airportId, $airport);
+        $sources = $health['components']['weather']['sources'] ?? [];
+        $this->assertNotEmpty($sources, 'weather sources should be present');
+        $this->assertSame('operational', $sources[0]['status']);
+        $this->assertStringNotContainsString('Outdoor sensor not reporting', $sources[0]['message']);
+
+        if (file_exists($cacheFile)) {
+            unlink($cacheFile);
+        }
+    }
+
+    public function testCheckAirportHealth_PrimaryNoHealthAtom_StaysOperational(): void {
+        $airportId = 'sensorhealthnoatom';
+        $airport = [
+            'weather_sources' => [
+                ['type' => 'ambient', 'mac_address' => 'AA:BB:CC:DD:EE:FF'],
+            ],
+        ];
+        $cacheFile = getWeatherCachePath($airportId);
+        $cacheDir = dirname($cacheFile);
+        if (!is_dir($cacheDir)) {
+            mkdir($cacheDir, 0755, true);
+        }
+        // No _source_health key at all: an adapter that does not yet populate
+        // the atom must not be mistaken for a dead sensor.
+        $weatherData = [
+            'obs_time_primary' => time() - 60,
+            'temperature' => 20.0,
+            'pressure' => 29.9,
+        ];
+        file_put_contents($cacheFile, json_encode($weatherData));
+
+        $health = checkAirportHealth($airportId, $airport);
+        $sources = $health['components']['weather']['sources'] ?? [];
+        $this->assertNotEmpty($sources, 'weather sources should be present');
+        $this->assertSame('operational', $sources[0]['status']);
+
+        if (file_exists($cacheFile)) {
+            unlink($cacheFile);
+        }
+    }
 }

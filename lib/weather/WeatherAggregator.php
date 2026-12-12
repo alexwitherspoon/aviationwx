@@ -145,6 +145,19 @@ class WeatherAggregator {
         $result['_field_source_map'] = $fieldSourceMap;
         $result['_field_station_map'] = $fieldStationMap;
         
+        // Per-source sensor/logger health (issue #455). Snapshots carry their
+        // own health atom; collect them keyed by source type so the status page
+        // can render a degraded station without reading each observation field.
+        $sourceHealth = [];
+        foreach ($snapshots as $snapshot) {
+            if ($snapshot->sourceHealth !== null) {
+                $sourceHealth[$snapshot->source] = $snapshot->sourceHealth;
+            }
+        }
+        if ($sourceHealth !== []) {
+            $result['_source_health'] = $sourceHealth;
+        }
+
         // Determine overall observation times
         $result['obs_time_primary'] = $this->findPrimaryObsTime($snapshots);
         $result['obs_time_metar'] = $this->findMetarObsTime($snapshots);

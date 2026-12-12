@@ -747,6 +747,37 @@ function generateMockWeatherData($airportId, $airport) {
     }
     unset($weatherData['_quality_metadata']);
 
+    // Sensor/logger health transitions (issue #455): log when a source degrades
+    // from healthy to sensor-silent. The prior cache holds the last health map,
+    // so compare before overwriting.
+    $priorHealth = [];
+    if (file_exists($weatherCacheFile)) {
+        $priorCache = @json_decode(@file_get_contents($weatherCacheFile), true);
+        if (is_array($priorCache)) {
+            $priorHealth = $priorCache['_source_health'] ?? [];
+        }
+    }
+    $newHealth = $weatherData['_source_health'] ?? [];
+    foreach ($newHealth as $sourceType => $health) {
+        if (!is_array($health) || (($health['sensor_alive'] ?? true) === true)) {
+            continue;
+        }
+        // A transition needs a prior state to compare against. Without one
+        // (first ever fetch, cache cleared), do not log a false healthy-to-silent
+        // warning: the source was never observed healthy here. Log only when the
+        // prior source was explicitly healthy, so a source that has been silent
+        // across consecutive refreshes does not warn every cycle.
+        $priorSource = $priorHealth[$sourceType] ?? null;
+        if (!is_array($priorSource) || (($priorSource['sensor_alive'] ?? null) !== true)) {
+            continue;
+        }
+        aviationwx_log('warning', 'weather source sensor half stopped reporting', [
+            'airport' => $airportId,
+            'source' => $sourceType,
+            'reason' => $health['reason'] ?? 'sensor_silent',
+        ], 'app');
+    }
+
     $cacheWriteResult = @file_put_contents($weatherCacheFile, json_encode($weatherData), LOCK_EX);
 
     if ($cacheWriteResult !== false) {
