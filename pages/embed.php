@@ -406,7 +406,11 @@ switch ($style) {
                     if (picture) picture.querySelectorAll('source').forEach(function(s) { s.srcset = ''; });
                     img.onload = showStaleOverlay;
                 })
-                .catch(function() {});
+                .catch(function() {
+                    // A failed fetch or parse must not leave a stale frame
+                    // passing as live either.
+                    if (img.dataset.webcamStale === 'true') showStaleOverlay();
+                });
         }
         function initEmbedWebcamStaleFallback() {
             document.querySelectorAll('.webcam-image[data-cam-index]').forEach(function(img) {
