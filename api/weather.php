@@ -152,6 +152,47 @@ function generateMockWeatherData($airportId, $airport) {
     ];
 }
 
+/**
+ * Log sensor/logger health transitions (issue #455).
+ *
+ * Compares the prior health map, read from the last cache, against the
+ * current aggregate and logs a warning when a source degrades from healthy
+ * to silent. A transition needs a prior state to compare against: the
+ * first fetch, a cleared cache, and consecutive silent refreshes all stay
+ * quiet, so a source that has been silent for hours does not warn every
+ * cycle.
+ *
+ * @param array $priorHealth Prior _source_health map; empty when unknown
+ * @param array $newHealth Current _source_health map from the aggregate
+ * @param string $airportId Airport id for the log context
+ * @return void
+ */
+function logSensorHealthTransitions(array $priorHealth, array $newHealth, string $airportId): void {
+    foreach ($newHealth as $sourceType => $health) {
+        if (!is_array($health) || (($health['sensor_alive'] ?? true) === true)) {
+            continue;
+        }
+        // Only log when the prior source was explicitly healthy. A missing or
+        // non-array prior means the source was never observed healthy here,
+        // so stay quiet rather than warn on a first sighting.
+        $priorSource = $priorHealth[$sourceType] ?? null;
+        if (!is_array($priorSource) || (($priorSource['sensor_alive'] ?? null) !== true)) {
+            continue;
+        }
+        // station_silent means both halves are down, so the sensor-half
+        // wording would misdescribe it. The reason also rides in the context.
+        $reason = is_string($health['reason'] ?? null) ? $health['reason'] : 'sensor_silent';
+        $message = $reason === 'station_silent'
+            ? 'weather source stopped reporting: no sensor or logger data'
+            : 'weather source sensor half stopped reporting';
+        aviationwx_log('warning', $message, [
+            'airport' => $airportId,
+            'source' => $sourceType,
+            'reason' => $reason,
+        ], 'app');
+    }
+}
+
 // parseMETARResponse() is in lib/weather/adapter/metar-v1.php
 // nullStaleFieldsBySource() is in lib/weather/cache-utils.php
 
@@ -753,30 +794,12 @@ function generateMockWeatherData($airportId, $airport) {
     $priorHealth = [];
     if (file_exists($weatherCacheFile)) {
         $priorCache = @json_decode(@file_get_contents($weatherCacheFile), true);
-        if (is_array($priorCache)) {
-            $priorHealth = $priorCache['_source_health'] ?? [];
+        if (is_array($priorCache) && is_array($priorCache['_source_health'] ?? null)) {
+            $priorHealth = $priorCache['_source_health'];
         }
     }
     $newHealth = $weatherData['_source_health'] ?? [];
-    foreach ($newHealth as $sourceType => $health) {
-        if (!is_array($health) || (($health['sensor_alive'] ?? true) === true)) {
-            continue;
-        }
-        // A transition needs a prior state to compare against. Without one
-        // (first ever fetch, cache cleared), do not log a false healthy-to-silent
-        // warning: the source was never observed healthy here. Log only when the
-        // prior source was explicitly healthy, so a source that has been silent
-        // across consecutive refreshes does not warn every cycle.
-        $priorSource = $priorHealth[$sourceType] ?? null;
-        if (!is_array($priorSource) || (($priorSource['sensor_alive'] ?? null) !== true)) {
-            continue;
-        }
-        aviationwx_log('warning', 'weather source sensor half stopped reporting', [
-            'airport' => $airportId,
-            'source' => $sourceType,
-            'reason' => $health['reason'] ?? 'sensor_silent',
-        ], 'app');
-    }
+    logSensorHealthTransitions($priorHealth, is_array($newHealth) ? $newHealth : [], $airportId);
 
     $cacheWriteResult = @file_put_contents($weatherCacheFile, json_encode($weatherData), LOCK_EX);
 

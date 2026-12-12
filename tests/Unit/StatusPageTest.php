@@ -666,6 +666,45 @@ class StatusPageTest extends TestCase
         }
     }
 
+    public function testCheckAirportHealth_PrimaryStationSilent_RendersDegraded(): void {
+        $airportId = 'sensorhealthstation';
+        $airport = [
+            'weather_sources' => [
+                ['type' => 'ambient', 'mac_address' => 'AA:BB:CC:DD:EE:FF'],
+            ],
+        ];
+        $cacheFile = getWeatherCachePath($airportId);
+        $cacheDir = dirname($cacheFile);
+        if (!is_dir($cacheDir)) {
+            mkdir($cacheDir, 0755, true);
+        }
+        // Both halves silent: the payload arrived (console barometer) but
+        // neither the outdoor array nor the indoor logger reported.
+        $weatherData = [
+            'obs_time_primary' => time() - 60,
+            'temperature' => null,
+            'pressure' => 29.24,
+            '_source_health' => [
+                'ambient' => [
+                    'sensor_alive' => false,
+                    'logger_alive' => false,
+                    'reason' => 'station_silent',
+                ],
+            ],
+        ];
+        file_put_contents($cacheFile, json_encode($weatherData));
+
+        $health = checkAirportHealth($airportId, $airport);
+        $sources = $health['components']['weather']['sources'] ?? [];
+        $this->assertNotEmpty($sources, 'weather sources should be present');
+        $this->assertSame('degraded', $sources[0]['status']);
+        $this->assertStringContainsString('No sensor or logger data', $sources[0]['message']);
+
+        if (file_exists($cacheFile)) {
+            unlink($cacheFile);
+        }
+    }
+
     public function testCheckAirportHealth_PrimaryHealthy_StaysOperational(): void {
         $airportId = 'sensorhealthy';
         $airport = [

@@ -199,6 +199,20 @@ class WeatherAggregatorTest extends TestCase {
         $this->assertSame('sensor_silent', $result['_source_health']['ambient']['reason']);
     }
 
+    public function testSourceHealth_AbsentWhenNoSnapshotCarriesAtom(): void {
+        // The key appears only when at least one source populates an atom.
+        // Consumers read absence as "no health information", not dead sources.
+        $snapshot = $this->createSnapshot('tempest', [
+            'temperature' => 20.5,
+            'humidity' => 75,
+        ]);
+
+        $aggregator = new WeatherAggregator($this->now);
+        $result = $aggregator->aggregate([$snapshot]);
+
+        $this->assertArrayNotHasKey('_source_health', $result);
+    }
+
     public function testWindGroupMustBeComplete(): void {
         // Primary has only wind speed (no direction)
         $primary = $this->createSnapshot('tempest', [
