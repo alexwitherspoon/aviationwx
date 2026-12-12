@@ -19,8 +19,9 @@ $apiConfig = getPublicApiConfig();
 $config = loadConfig();
 $airportCount = 0;
 if ($config !== null) {
-    $enabledAirports = getEnabledAirports($config);
-    $airportCount = count($enabledAirports);
+    // Listed set: matches the API default listing (issue #473)
+    $listedAirports = getListedAirports($config);
+    $airportCount = count($listedAirports);
 }
 
 // SEO variables

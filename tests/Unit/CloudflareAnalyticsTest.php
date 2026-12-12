@@ -30,9 +30,8 @@ class CloudflareAnalyticsTest extends TestCase
         }
         
         // Remove file cache
-        $fallbackFile = __DIR__ . '/../../cache/cloudflare_analytics.json';
-        if (file_exists($fallbackFile)) {
-            @unlink($fallbackFile);
+        if (file_exists(CLOUDFLARE_ANALYTICS_FALLBACK_FILE)) {
+            @unlink(CLOUDFLARE_ANALYTICS_FALLBACK_FILE);
         }
     }
     
@@ -43,9 +42,8 @@ class CloudflareAnalyticsTest extends TestCase
             @apcu_clear_cache();
         }
         
-        $fallbackFile = __DIR__ . '/../../cache/cloudflare_analytics.json';
-        if (file_exists($fallbackFile)) {
-            @unlink($fallbackFile);
+        if (file_exists(CLOUDFLARE_ANALYTICS_FALLBACK_FILE)) {
+            @unlink(CLOUDFLARE_ANALYTICS_FALLBACK_FILE);
         }
     }
     
