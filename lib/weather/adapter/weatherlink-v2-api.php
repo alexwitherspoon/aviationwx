@@ -292,12 +292,20 @@ class WeatherLinkV2Adapter {
             }
             
             // Dewpoint (Fahrenheit → Celsius)
+            // Outdoor dewpoint on an ISS row proves the sensor half,
+            // like temp and humidity.
             $dewpointF = self::getFirstNumeric($dataFields, ['dew_point', 'dewpoint']);
             if ($dewpointF !== null) {
                 $result['dewpoint'] = ($dewpointF - 32) / 1.8;
+                if ($issCandidate) {
+                    $sensorAlive = true;
+                }
             }
             
             // Pressure (inHg)
+            // Not a sensor signal: on some stations the barometer lives in
+            // the console, so a pressure reading cannot prove the outdoor
+            // sensor is reporting. Same exclusion as Ambient baromrelin.
             $pressure = self::getFirstNumeric($dataFields, ['bar_sea_level', 'bar']);
             if ($pressure !== null) {
                 $result['pressure'] = $pressure;
@@ -348,6 +356,11 @@ class WeatherLinkV2Adapter {
                 $gustKts = (int)round($gustMph * 0.868976);
                 $result['gust_speed'] = $gustKts;
                 $result['peak_gust'] = $gustKts;
+                if ($issCandidate) {
+                    // Gust comes from the anemometer, the same array as
+                    // wind speed, so an ISS gust proves the sensor half.
+                    $sensorAlive = true;
+                }
             }
             
             // Precipitation (inches)

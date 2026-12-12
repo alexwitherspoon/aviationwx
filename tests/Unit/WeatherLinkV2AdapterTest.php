@@ -3,7 +3,8 @@
  * WeatherLink v2 adapter tests (safety-critical path, issue #455).
  *
  * Covers the sensor/logger split: an ISS current-condition row with outdoor
- * measurements marks the sensor alive, while health, barometer, and AirLink
+ * measurements marks the sensor alive, partial ISS rows (gust-only,
+ * dewpoint-only) still prove the sensor, while health, barometer, and AirLink
  * rows prove only the logger half. Also covers the legacy wire shape that omits
  * data_structure_type.
  */
@@ -24,7 +25,6 @@ class WeatherLinkV2AdapterTest extends TestCase
         ]]];
         if ($withStructureType) {
             $sensor['data_structure_type'] = $structureType;
-            $sensor['sensor_type'] = 43;
         }
         return json_encode(['station_id' => 374964, 'sensors' => [$sensor]], JSON_THROW_ON_ERROR);
     }
@@ -158,7 +158,6 @@ class WeatherLinkV2AdapterTest extends TestCase
             'sensors' => [[
                 'lsid' => 12345,
                 'data_structure_type' => 2,
-                'sensor_type' => 45,
                 'data' => [[
                     'ts' => 1796073300,
                     'temp_out' => 40.0,
@@ -181,6 +180,24 @@ class WeatherLinkV2AdapterTest extends TestCase
         $snap = WeatherLinkV2Adapter::parseToSnapshot($this->issPayload([
             'wind_speed_last' => 5.0,
             'wind_dir_last' => 89,
+        ]));
+        $this->assertTrue($snap->sourceHealth['sensor_alive']);
+        $this->assertSame('', $snap->sourceHealth['reason']);
+    }
+
+    public function testParseToSnapshot_GustOnlyIssRow_SensorAlive(): void
+    {
+        $snap = WeatherLinkV2Adapter::parseToSnapshot($this->issPayload([
+            'wind_speed_hi_last_2_min' => 7.0,
+        ]));
+        $this->assertTrue($snap->sourceHealth['sensor_alive']);
+        $this->assertSame('', $snap->sourceHealth['reason']);
+    }
+
+    public function testParseToSnapshot_DewpointOnlyIssRow_SensorAlive(): void
+    {
+        $snap = WeatherLinkV2Adapter::parseToSnapshot($this->issPayload([
+            'dew_point' => 40.3,
         ]));
         $this->assertTrue($snap->sourceHealth['sensor_alive']);
         $this->assertSame('', $snap->sourceHealth['reason']);
