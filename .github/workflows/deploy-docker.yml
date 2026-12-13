@@ -2327,7 +2327,7 @@ jobs:
           # silently skip the rest of this script while still exiting 0 (issue
           # #476). The STEP_COMPLETE sentinel proves the script ran to completion.
           set -o pipefail
-          ssh ${{ secrets.USER }}@${{ secrets.HOST }} bash -s << 'EOF' "$ROLLBACK_TAG" "$PREVIOUS_SHA" "$PREVIOUS_COMMIT_SHA" | tee "$RUNNER_TEMP/rollback.log"
+          ssh ${{ secrets.USER }}@${{ secrets.HOST }} bash -s << 'EOF' "$(printf '%q' "$ROLLBACK_TAG")" "$(printf '%q' "$PREVIOUS_SHA")" "$(printf '%q' "$PREVIOUS_COMMIT_SHA")" | tee "$RUNNER_TEMP/rollback.log"
           {
           set -euo pipefail
           ROLLBACK_TAG="$1"
