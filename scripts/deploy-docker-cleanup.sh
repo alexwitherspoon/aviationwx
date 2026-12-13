@@ -94,14 +94,30 @@ protect_rollback_image() {
 
     # Automatic rollback uses only the newest rollback tag, so that is the image
     # worth anchoring. Tags are rollback-YYYYMMDD-HHMMSS, so sort -r is newest first.
-    local latest_tag latest_id
-    latest_tag=$(docker images --filter "reference=aviationwx:rollback-*" --format '{{.Tag}}' 2>/dev/null | sort -r | head -1 || true)
+    # A failed query is reported as such, never as "no images": a silent skip here
+    # would leave step 3 free to delete the rollback image.
+    local images_out latest_tag latest_id
+    if ! images_out=$(docker images --filter "reference=aviationwx:rollback-*" --format '{{.Tag}}' 2>/dev/null); then
+        echo "⚠️  Warning: Could not query rollback images; skipping protection"
+        echo ""
+        return 0
+    fi
+    latest_tag=$(printf '%s\n' "$images_out" | sort -r | head -1 || true)
     if [ -z "$latest_tag" ]; then
         echo "No rollback images present; nothing to protect."
         echo ""
         return 0
     fi
-    latest_id=$(docker images --filter "reference=aviationwx:${latest_tag}" --format '{{.ID}}' 2>/dev/null | head -1 || true)
+    local id_out
+    if ! id_out=$(docker images --filter "reference=aviationwx:${latest_tag}" --format '{{.ID}}' 2>/dev/null); then
+        echo "⚠️  Warning: Could not query image ID for aviationwx:${latest_tag}; skipping protection"
+        echo ""
+        return 0
+    fi
+    latest_id=$(printf '%s\n' "$id_out" | head -1 || true)
+    # Strip a digest prefix if the engine prints the full sha256: form, so the
+    # anchor name stays a valid container name either way.
+    latest_id=${latest_id#sha256:}
     if [ -z "$latest_id" ]; then
         echo "Could not resolve image ID for aviationwx:${latest_tag}; skipping protection."
         echo ""
