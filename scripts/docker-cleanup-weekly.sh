@@ -1,11 +1,13 @@
 #!/bin/bash
 # Weekly Docker cleanup script for production server (host-level)
-# Aggressively removes ALL unused Docker resources
+# Aggressively removes unused Docker resources, but protects the two images
+# automatic rollback needs: the current image and the newest rollback image
 # Deployed via CD to /etc/cron.d/ for weekly execution
 #
 # This is the "suspenders" to the CD workflow's "belt" cleanup:
 # - CD cleanup: Runs conditionally (disk > 40%) during deployments
-# - This script: Runs weekly regardless, removes everything unused
+# - This script: Runs weekly regardless, removes everything unused except the
+#   current image and the newest rollback image (issue #485)
 #
 # Safe to run manually: sudo /home/aviationwx/aviationwx/scripts/docker-cleanup-weekly.sh
 
@@ -19,7 +21,8 @@ log() {
 }
 
 log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-log "Weekly Docker Cleanup - Removing ALL unused resources"
+log "Weekly Docker Cleanup - Removing unused resources"
+log "Keeping current image + newest rollback image"
 log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 # Show disk usage before cleanup
@@ -32,17 +35,84 @@ docker system df 2>/dev/null || log "Could not retrieve Docker disk usage"
 
 log ""
 log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-log "Running aggressive cleanup (docker system prune -af)..."
+log "Step 1: Removing stopped containers, unused networks, build cache and dangling images"
 log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-# Aggressive cleanup: Remove ALL unused containers, networks, images, and build cache
-# -a: Remove all unused images, not just dangling ones
-# -f: Don't prompt for confirmation
-# --volumes: Also remove unused volumes (data safety: only removes truly unused volumes)
-if docker system prune -af --volumes 2>&1; then
+# Without -a this prunes stopped containers, unused networks, build cache,
+# and dangling images, but leaves every tagged image alone. Tagged images
+# are handled in step 2, which protects the rollback image. --volumes is
+# kept for parity with the previous command.
+if docker system prune -f --volumes 2>&1; then
     log "✓ Docker system prune completed successfully"
 else
     log "⚠️  Docker system prune encountered issues (may be expected if nothing to clean)"
+fi
+
+log ""
+log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+log "Step 2: Removing unused images (keeping current + newest rollback)"
+log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+# Issue #485: the rollback image must survive this cleanup or automatic
+# rollback silently falls through to the broken image. Keep:
+# - images used by running containers (the current deploy)
+# - aviationwx:latest (the current deploy image, even if the stack is stopped)
+# - the newest aviationwx:rollback-* image (the one automatic rollback uses)
+# Everything else is unused and goes.
+# A failed rollback query is reported as such, never as "no images": removing
+# images without knowing the rollback tag could delete it, so the run skips
+# image removal and retries next week.
+skip_image_cleanup=false
+if rollback_tags=$(docker images --filter "reference=aviationwx:rollback-*" --format '{{.Tag}}' 2>/dev/null); then
+    newest_rollback=$(printf '%s\n' "$rollback_tags" | sort -r | head -1 || true)
+else
+    newest_rollback=""
+    skip_image_cleanup=true
+fi
+
+if [ "$skip_image_cleanup" = "true" ]; then
+    log "⚠️  Could not query rollback images; skipping unused-image removal"
+    log "⚠️  Removing images without the rollback tag risks breaking automatic rollback (issue #485)"
+else
+    keep_refs=$(
+        {
+            docker ps --format '{{.Image}}' 2>/dev/null || true
+            echo "aviationwx:latest"
+            if [ -n "$newest_rollback" ]; then
+                echo "aviationwx:${newest_rollback}"
+            fi
+        } | sort -u
+    )
+
+    keep_ids=""
+    while read -r ref; do
+        [ -n "$ref" ] || continue
+        img_id=$(docker images -q "$ref" 2>/dev/null | head -1 || true)
+        if [ -n "$img_id" ]; then
+            keep_ids="$keep_ids $img_id"
+            log "Keeping image: $ref ($img_id)"
+        fi
+    done <<< "$keep_refs"
+
+    removed=0
+    while read -r img_id; do
+        [ -n "$img_id" ] || continue
+        case " $keep_ids " in
+            *" $img_id "*) continue ;;
+        esac
+        # -f is required for images carrying multiple tags (e.g. an old rollback
+        # tag plus another tag on the same image); the daemon refuses a bare rmi
+        # with "referenced in multiple repositories". -f still refuses images in
+        # use by running containers, so the live deploy cannot be forced away.
+        if rmi_out=$(docker rmi -f "$img_id" 2>&1); then
+            log "Removed unused image: $img_id"
+            removed=$((removed + 1))
+        else
+            log "⚠️  Could not remove image: $img_id ($rmi_out)"
+        fi
+    done < <(docker images -q 2>/dev/null | sort -u)
+
+    log "✓ Image cleanup complete: $removed unused image(s) removed"
 fi
 
 log ""
@@ -61,4 +131,3 @@ docker system df 2>/dev/null || log "Could not retrieve Docker disk usage"
 
 log ""
 log "✓ Weekly Docker cleanup finished at $(date '+%Y-%m-%d %H:%M:%S')"
-

@@ -2,11 +2,13 @@
 # Deployed via CD to /etc/cron.d/aviationwx-docker-cleanup
 #
 # Runs every Sunday at 2:00 AM UTC
-# Aggressively removes ALL unused Docker resources (images, containers, volumes, networks)
+# Aggressively removes unused Docker resources (images, containers, volumes, networks),
+# keeping the current image and the newest rollback image
 #
 # This is the "suspenders" to the CD workflow's "belt" cleanup:
 # - CD cleanup: Runs conditionally (disk > 40%) during deployments
-# - This cron: Runs weekly regardless, removes everything unused
+# - This cron: Runs weekly regardless, removes everything unused except the
+#   current image and the newest rollback image
 #
 # Log output: /var/log/docker-cleanup-weekly.log (rotated by logrotate)
 #
