@@ -2283,6 +2283,15 @@ jobs:
             exit 1
           fi
           
+          # A corrupt state file (empty, whitespace-only, or truncated) would
+          # yield empty extractions below and let the rollback run as a silent
+          # no-op against the broken image. Fail loudly instead.
+          if ! echo "$ROLLBACK_STATE" | jq -e . >/dev/null 2>&1; then
+            echo "❌ ERROR: Rollback state file is corrupt or not valid JSON"
+            echo "Manual intervention required"
+            exit 1
+          fi
+          
           ROLLBACK_TAG=$(echo "$ROLLBACK_STATE" | jq -r '.rollback_tag // "null"')
           PREVIOUS_SHA=$(echo "$ROLLBACK_STATE" | jq -r '.commit_sha // "unknown"')
           PREVIOUS_COMMIT_SHA=$(echo "$ROLLBACK_STATE" | jq -r '.previous_commit_sha // ""')
