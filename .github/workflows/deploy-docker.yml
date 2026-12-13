@@ -819,7 +819,8 @@ jobs:
           echo "STEP_COMPLETE:tag-state"
           } < /dev/null
           EOF
-          # Note: PREVIOUS_COMMIT_SHA_FROM_RUNNER is passed via SSH heredoc substitution
+          # PREVIOUS_COMMIT_SHA is passed as an ssh positional arg; the remote script
+          # reads it as $1. The heredoc is quoted so the runner expands nothing in the body.
           if ! grep -q "STEP_COMPLETE:tag-state" "$RUNNER_TEMP/tag-state.log"; then
             echo "::error::tag-state: remote script did not run to completion (heredoc drained? see issue #476)"
             exit 1
