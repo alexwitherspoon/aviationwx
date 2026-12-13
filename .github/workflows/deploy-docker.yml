@@ -2064,11 +2064,11 @@ jobs:
             fi
           fi
           
-          # Check 7: API responding
+          # Check 7: API responding (weather.php keys off ?airport=, not ?id=)
           echo ""
           echo "7. Checking API response..."
           APP_PORT=${APP_PORT:-8080}
-          if ! curl -f -s --max-time 10 "https://aviationwx.org/api/weather.php?id=kspb" > /dev/null 2>&1; then
+          if ! curl -f -s --max-time 10 "https://aviationwx.org/api/weather.php?airport=kspb" > /dev/null 2>&1; then
             HEALTH_CHECK_FAILED=true
             FAILURE_REASONS+=("Weather API not responding")
           else
