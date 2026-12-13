@@ -1653,26 +1653,34 @@ jobs:
           # Check disk usage before cleanup to avoid unnecessary operations
           # Keep the dollar escapes: this heredoc is unquoted, so the runner
           # expands bare dollar signs before sending (issue #478).
-          DISK_USAGE=\$(df -h / | awk 'NR==2 {print \$5}' | sed 's/%//')
+          # Cleanup is best-effort: a failing df or cleanup script must not
+          # abort the deploy and trigger a rollback of a healthy server.
+          DISK_USAGE=\$(df -h / | awk 'NR==2 {print \$5}' | sed 's/%//') || DISK_USAGE=""
           DISK_THRESHOLD=40  # Cleanup if disk usage > 40%
           
           echo "Checking disk usage before cleanup..."
-          echo "Current disk usage: \${DISK_USAGE}% (threshold: \${DISK_THRESHOLD}%)"
+          if [ -n "\$DISK_USAGE" ]; then
+            echo "Current disk usage: \${DISK_USAGE}% (threshold: \${DISK_THRESHOLD}%)"
+          fi
           
-          if [ "\$DISK_USAGE" -gt "\$DISK_THRESHOLD" ]; then
+          # An unreadable reading is not a low reading: warn and skip rather
+          # than claim below threshold.
+          if [ -z "\$DISK_USAGE" ]; then
+            echo "Warning: could not read disk usage (df failed); skipping cleanup"
+          elif [ "\$DISK_USAGE" -gt "\$DISK_THRESHOLD" ]; then
             echo "Disk usage is above threshold - running Docker cleanup..."
             # Clean up Docker resources using the dedicated cleanup script
             # This modularizes cleanup logic and keeps the workflow concise
             if [ -f scripts/deploy-docker-cleanup.sh ]; then
               echo "Running Docker cleanup script..."
               chmod +x scripts/deploy-docker-cleanup.sh
-              ./scripts/deploy-docker-cleanup.sh
+              ./scripts/deploy-docker-cleanup.sh || echo "Warning: Docker cleanup script failed; continuing deploy (best-effort)"
             else
               echo "⚠️  Cleanup script not found, running basic cleanup..."
               docker builder prune -f --filter "until=24h" || true
               docker image prune -f || true
               docker system prune -f --filter "until=168h" || true
-              docker system df
+              docker system df || true
             fi
           else
             echo "Disk usage is below threshold - skipping cleanup to save time"
