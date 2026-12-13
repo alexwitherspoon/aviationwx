@@ -47,6 +47,32 @@ class WeatherLinkV2AdapterTest extends TestCase
         $this->assertSame('', $snap->sourceHealth['reason']);
     }
 
+    public function testParseToSnapshot_ConvertsUnitsThroughUnitsPhp(): void
+    {
+        // Issue #468: the adapter converts through lib/units.php (fahrenheitToCelsius,
+        // mphToKnots), not local factors. These pins lock the converted output values and
+        // their units. The old local factors and the units.php conversions round to the
+        // same values at these readings, so this proves the conversion runs and lands in
+        // C and kt, not which formula produced it.
+        $snap = WeatherLinkV2Adapter::parseToSnapshot($this->issPayload([
+            'temp' => 95.0,
+            'dew_point' => 50.0,
+            'wind_speed_last' => 10.0,
+            'wind_dir_last' => 89,
+            'wind_speed_hi_last_2_min' => 7.0,
+        ]));
+        $this->assertNotNull($snap);
+        $this->assertEqualsWithDelta(35.0, $snap->temperature->value, 1e-9);
+        $this->assertSame('C', $snap->temperature->unit);
+        $this->assertEqualsWithDelta(10.0, $snap->dewpoint->value, 1e-9);
+        $this->assertSame('C', $snap->dewpoint->unit);
+        // 10 mph / 1.15078 = 8.69 kt rounds to 9; 7 mph / 1.15078 = 6.08 kt rounds to 6.
+        $this->assertSame(9.0, $snap->wind->speed->value);
+        $this->assertSame('kt', $snap->wind->speed->unit);
+        $this->assertSame(6.0, $snap->wind->gust->value);
+        $this->assertSame('kt', $snap->wind->gust->unit);
+    }
+
     public function testParseToSnapshot_HealthAndBarometerOnly_SensorSilent(): void
     {
         $response = json_encode([
