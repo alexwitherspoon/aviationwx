@@ -2068,15 +2068,28 @@ jobs:
           fi
           
           # Check 7: API responding (weather.php keys off ?airport=, not ?id=)
+          # 200/304/429/503 count as reachable: a 503 (all weather sources down, no stale
+          # cache) or 429 (rate limiting) still proves nginx, php, and the code path work,
+          # and rollback cannot fix an upstream outage. Only connection errors, timeouts,
+          # and other 400/500-class codes mean the deploy is broken.
           echo ""
           echo "7. Checking API response..."
           APP_PORT=${APP_PORT:-8080}
-          if ! curl -f -s --max-time 10 "https://aviationwx.org/api/weather.php?airport=kspb" > /dev/null 2>&1; then
-            HEALTH_CHECK_FAILED=true
-            FAILURE_REASONS+=("Weather API not responding")
-          else
-            echo "✓ Weather API responding"
-          fi
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "https://aviationwx.org/api/weather.php?airport=kspb" 2>/dev/null || true)
+          [ -n "$HTTP_CODE" ] || HTTP_CODE="000"
+          case "$HTTP_CODE" in
+            200|304|429|503)
+              echo "✓ Weather API reachable (HTTP $HTTP_CODE)"
+              ;;
+            000)
+              HEALTH_CHECK_FAILED=true
+              FAILURE_REASONS+=("Weather API not reachable (connection error or timeout)")
+              ;;
+            *)
+              HEALTH_CHECK_FAILED=true
+              FAILURE_REASONS+=("Weather API returned unexpected HTTP $HTTP_CODE")
+              ;;
+          esac
           
           # Final check
           if [ "$HEALTH_CHECK_FAILED" = "true" ]; then
