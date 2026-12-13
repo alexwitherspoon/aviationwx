@@ -1651,13 +1651,15 @@ jobs:
           
           # Clean up Docker resources conditionally (only if disk usage is high)
           # Check disk usage before cleanup to avoid unnecessary operations
-          DISK_USAGE=$(df -h / | awk 'NR==2 {print $5}' | sed 's/%//')
+          # Keep the dollar escapes: this heredoc is unquoted, so the runner
+          # expands bare dollar signs before sending (issue #478).
+          DISK_USAGE=\$(df -h / | awk 'NR==2 {print \$5}' | sed 's/%//')
           DISK_THRESHOLD=40  # Cleanup if disk usage > 40%
           
           echo "Checking disk usage before cleanup..."
-          echo "Current disk usage: ${DISK_USAGE}% (threshold: ${DISK_THRESHOLD}%)"
+          echo "Current disk usage: \${DISK_USAGE}% (threshold: \${DISK_THRESHOLD}%)"
           
-          if [ "$DISK_USAGE" -gt "$DISK_THRESHOLD" ]; then
+          if [ "\$DISK_USAGE" -gt "\$DISK_THRESHOLD" ]; then
             echo "Disk usage is above threshold - running Docker cleanup..."
             # Clean up Docker resources using the dedicated cleanup script
             # This modularizes cleanup logic and keeps the workflow concise
