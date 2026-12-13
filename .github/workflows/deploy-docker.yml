@@ -2075,7 +2075,7 @@ jobs:
           echo ""
           echo "7. Checking API response..."
           APP_PORT=${APP_PORT:-8080}
-          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "https://aviationwx.org/api/weather.php?airport=kspb" 2>/dev/null || true)
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "https://aviationwx.org/api/weather.php?airport=kspb" 2>/dev/null) || HTTP_CODE=000
           [ -n "$HTTP_CODE" ] || HTTP_CODE="000"
           case "$HTTP_CODE" in
             200|304|429|503)
