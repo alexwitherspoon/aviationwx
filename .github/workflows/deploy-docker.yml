@@ -2327,9 +2327,12 @@ jobs:
           # silently skip the rest of this script while still exiting 0 (issue
           # #476). The STEP_COMPLETE sentinel proves the script ran to completion.
           set -o pipefail
-          ssh ${{ secrets.USER }}@${{ secrets.HOST }} << EOF | tee "$RUNNER_TEMP/rollback.log"
+          ssh ${{ secrets.USER }}@${{ secrets.HOST }} bash -s << 'EOF' "$ROLLBACK_TAG" "$PREVIOUS_SHA" "$PREVIOUS_COMMIT_SHA" | tee "$RUNNER_TEMP/rollback.log"
           {
           set -euo pipefail
+          ROLLBACK_TAG="$1"
+          PREVIOUS_SHA="$2"
+          PREVIOUS_COMMIT_SHA="$3"
           cd ~/aviationwx
           
           # Source deployment helper functions for consistent error handling
@@ -2421,9 +2424,13 @@ jobs:
               echo "  - Docker image: ${ROLLBACK_TAG}"
               echo "  - Commit SHA: ${PREVIOUS_SHA:0:7}"
             else
-              echo "⚠️  Warning: Service not responding after rollback"
-              echo "Container is running but service may not be fully functional"
-              echo "Check logs: docker compose -f docker/docker-compose.prod.yml logs web"
+              echo "❌ ERROR: Service not responding after rollback"
+              echo "Manual intervention required"
+              echo ""
+              echo "Debugging info:"
+              docker compose -f docker/docker-compose.prod.yml ps
+              docker compose -f docker/docker-compose.prod.yml logs web | tail -50
+              exit 1
             fi
           else
             echo "❌ ERROR: Containers not running after rollback"
