@@ -747,7 +747,7 @@ jobs:
           # silently skip the rest of this script while still exiting 0 (issue
           # #476). The STEP_COMPLETE sentinel proves the script ran to completion.
           set -o pipefail
-          ssh ${{ secrets.USER }}@${{ secrets.HOST }} bash -s << 'EOF' "$PREVIOUS_COMMIT_SHA" | tee "$RUNNER_TEMP/tag-state.log"
+          ssh ${{ secrets.USER }}@${{ secrets.HOST }} bash -s << 'EOF' "$(printf '%q' "$PREVIOUS_COMMIT_SHA")" | tee "$RUNNER_TEMP/tag-state.log"
           {
           set -euo pipefail
           PREVIOUS_COMMIT_SHA="$1"
