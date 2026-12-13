@@ -765,13 +765,13 @@ jobs:
           # Get current image tag (if exists). Compose ps --format json can return a
           # bare object, an array, or NDJSON (one object per line at --scale web>1);
           # jq -s + .[0] takes the first container in every shape (issue #476).
-          CURRENT_IMAGE=$(docker compose -f docker/docker-compose.prod.yml ps web --format json 2>/dev/null | jq -s -r '.[0] | (if type=="array" then .[0] else . end).Image // "null"' || echo "null")
+          CURRENT_IMAGE=$(docker compose -f docker/docker-compose.prod.yml ps web --format json 2>/dev/null | jq -s -r '.[0] | (if type=="array" then .[0] else . end).Image // "null"') || CURRENT_IMAGE="null"
           
           # Get current commit SHA from container (if available)
           CURRENT_SHA=$(docker compose -f docker/docker-compose.prod.yml exec -T web printenv GIT_SHA 2>/dev/null || echo "")
           
           # Get current container status (same first-container handling as above)
-          CONTAINER_STATUS=$(docker compose -f docker/docker-compose.prod.yml ps web --format json 2>/dev/null | jq -s -r '.[0] | (if type=="array" then .[0] else . end).State // "unknown"' || echo "unknown")
+          CONTAINER_STATUS=$(docker compose -f docker/docker-compose.prod.yml ps web --format json 2>/dev/null | jq -s -r '.[0] | (if type=="array" then .[0] else . end).State // "unknown"') || CONTAINER_STATUS="unknown"
           
           # Generate rollback tag
           ROLLBACK_TAG="rollback-$(date +%Y%m%d-%H%M%S)"
