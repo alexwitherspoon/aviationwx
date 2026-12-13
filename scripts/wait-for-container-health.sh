@@ -14,6 +14,11 @@
 #   0: Service is ready
 #   1: Timeout exceeded
 #   2: Invalid arguments
+#
+# Every `docker compose exec -T` below redirects stdin from /dev/null. This
+# helper runs inside heredoc-fed deploy scripts over SSH, so the heredoc is the
+# remote shell's stdin. If an exec drains it, the rest of the deploy script is
+# silently skipped and the step still exits 0. See issue #476.
 
 set -euo pipefail
 
@@ -89,7 +94,7 @@ check_container_status() {
     
     # Check if we got valid JSON and extract state
     if [ -n "$json_output" ] && [ "$json_output" != "[]" ]; then
-      status=$(echo "$json_output" | jq -r '.[0].State // "unknown"' 2>/dev/null || echo "unknown")
+      status=$(echo "$json_output" | jq -s -r '.[0] | (if type=="array" then .[0] else . end).State // "unknown"' 2>/dev/null || echo "unknown")
     fi
   fi
   
@@ -115,7 +120,7 @@ check_container_health() {
     
     # Check if we got valid JSON and extract health
     if [ -n "$json_output" ] && [ "$json_output" != "[]" ]; then
-      health=$(echo "$json_output" | jq -r '.[0].Health // "unknown"' 2>/dev/null || echo "unknown")
+      health=$(echo "$json_output" | jq -s -r '.[0] | (if type=="array" then .[0] else . end).Health // "unknown"' 2>/dev/null || echo "unknown")
     fi
   fi
   
@@ -133,11 +138,6 @@ check_container_health() {
   echo "$health"
 }
 
-# Every `docker compose exec -T` below redirects stdin from /dev/null. This
-# helper runs inside heredoc-fed deploy scripts over SSH, so the heredoc is the
-# remote shell's stdin. If an exec drains it, the rest of the deploy script is
-# silently skipped and the step still exits 0. See issue #476.
-#
 # Function to check HTTP response
 check_http_response() {
   docker compose -f "$COMPOSE_FILE" exec -T "$CONTAINER_NAME" \
