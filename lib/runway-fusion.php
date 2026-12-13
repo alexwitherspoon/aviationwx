@@ -82,6 +82,7 @@ function runwayFusionInputStamps(?string $configPath = null): array
  *
  * @param string|null $parsedSha Digest recorded by loadConfig(), null when unavailable
  * @param array<string, int|string|null> $stamps Input stamps read after the parse
+ * @return bool True when the recorded config stamp matches the parsed digest
  */
 function runwayFusionConfigStampMatchesParsed(?string $parsedSha, array $stamps): bool
 {
@@ -96,6 +97,7 @@ function runwayFusionConfigStampMatchesParsed(?string $parsedSha, array $stamps)
  * @param array<string, int|string|null> $stamps Post-load input stamps
  * @param array<string, int|string|null> $finalStamps Stamps re-read immediately before publishing
  * @param string|null $parsedSha Digest of the config bytes loadConfig() parsed, null when unavailable
+ * @return bool True when no input drifted and the config still matches the parsed bytes
  */
 function runwayFusionPublishGatePasses(array $stamps, array $finalStamps, ?string $parsedSha): bool
 {
@@ -184,8 +186,8 @@ function runwayFusionInputDriftKey(array $before, array $after): ?string
  * Used to decide which L/C/R suffixes are real (parallel strips) and which
  * are source-to-source lettering drift on a single strip.
  *
- * @param list<array<string, mixed>> $nasrRows
- * @param list<array<string, mixed>> $oaRows
+ * @param list<array<string, mixed>> $nasrRows NASR runway rows with rwy_id and ends
+ * @param list<array<string, mixed>> $oaRows OurAirports display rows with rwy_id and ends
  * @param list<array<string, mixed>> $geometrySegments Segments with le_ident/he_ident
  * @param list<string> $manualNames Manual compass runway names (e.g. 09/27)
  * @return list<string> Canonical end idents (e.g. 18, 18L, 16W)
@@ -298,6 +300,8 @@ function runwayFusionParallelStripMap(array $endIdents): array
  * 09L/27R and 09R/27L stay distinct.
  *
  * @param array<string, string> $stripMap From runwayFusionParallelStripMap()
+ * @param string $designator Pair designator (e.g. 18/36)
+ * @return string Contextual pair key (e.g. 18/36, 09L/27R)
  */
 function runwayFusionContextualPairKey(array $stripMap, string $designator): string
 {
@@ -1098,6 +1102,7 @@ function runwayFusionMergeDerivedSegments(array $geometrySegments, array $fusedS
 
 /**
  * @param array<string, mixed> $seg Segment with le_ident/he_ident
+ * @return string Sorted pair key (e.g. 14/32), empty when an end ident is missing
  */
 function runwayFusionSegmentPairKey(array $seg): string
 {

@@ -98,6 +98,7 @@ function reportDiffLiveSelection(array $airport, string $airportId, ?array $nasr
  * compare as the same line across the live and fused results.
  *
  * @param array<string, mixed> $segment
+ * @return string Sorted le|he pair key, empty when an end ident is missing
  */
 function reportDiffSegmentPairKey(array $segment): string
 {
