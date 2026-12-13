@@ -96,7 +96,7 @@ check_container_status() {
   # Fallback to grep if jq failed or returned unknown
   if [ "$status" = "unknown" ]; then
     # Match "Up" in STATUS column (docker compose uses "Up X seconds" format)
-    if docker compose -f "$COMPOSE_FILE" ps "$CONTAINER_NAME" 2>/dev/null | grep -qE '\bUp\b'; then
+    if grep -qE '\bUp\b' < <(docker compose -f "$COMPOSE_FILE" ps "$CONTAINER_NAME" 2>/dev/null); then
       status="running"
     fi
   fi
@@ -162,7 +162,7 @@ check_fail2ban() {
   STATUS_OUTPUT=$(docker compose -f "$COMPOSE_FILE" exec -T "$CONTAINER_NAME" \
     fail2ban-client status < /dev/null 2>&1 || echo "")
   
-  if echo "$STATUS_OUTPUT" | grep -q "Jail list"; then
+  if grep -q "Jail list" <<< "$STATUS_OUTPUT"; then
     JAIL_LIST=$(echo "$STATUS_OUTPUT" | grep -A 10 "Jail list" | tail -n +2 | tr -d ' \t' || echo "")
     if [ -n "$JAIL_LIST" ]; then
       return 0
@@ -186,7 +186,7 @@ echo "Timeout: ${TIMEOUT}s"
 echo "Interval: ${INTERVAL}s"
 echo ""
 
-while [ $elapsed -lt $TIMEOUT ]; do
+while [ "$elapsed" -lt "$TIMEOUT" ]; do
   case "$CHECK_TYPE" in
     status)
       STATUS=$(check_container_status)
@@ -239,7 +239,7 @@ while [ $elapsed -lt $TIMEOUT ]; do
     esac
   fi
   
-  sleep $INTERVAL
+  sleep "$INTERVAL"
   elapsed=$((elapsed + INTERVAL))
   attempt=$((attempt + 1))
 done
