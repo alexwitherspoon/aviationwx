@@ -14,6 +14,7 @@ require_once __DIR__ . '/../lib/logger.php';
 require_once __DIR__ . '/../lib/runways.php';
 require_once __DIR__ . '/../lib/version.php';
 require_once __DIR__ . '/../lib/partner-logo-luminance.php';
+require_once __DIR__ . '/../lib/public-api/config.php';
 
 // Check if airport has any weather sources configured
 $hasWeatherSources = hasWeatherSources($airport);
@@ -160,9 +161,11 @@ $airportUrl = 'https://' . strtolower($primaryIdentifier) . '.' . $baseDomain;
 $canonicalUrl = $airportUrl; // Always use subdomain URL for canonical
 $ogImage = null; // Will be set to first webcam if available
 
-// Get first webcam image for Open Graph
+// Get first webcam image for Open Graph. Social crawlers fetch og:image
+// without any dashboard context, and the subdomain endpoint serves the
+// dashboard only, so point them at the Public API at a social-friendly size.
 if (isset($airport['webcams']) && count($airport['webcams']) > 0) {
-    $ogImage = $airportUrl . '/webcam.php?id=' . urlencode($airportId) . '&cam=0&fmt=jpg';
+    $ogImage = publicApiV1Url('/airports/' . rawurlencode($airportId) . '/webcams/0/image', true, ['width' => 1200]);
 } else {
     $ogImage = getDefaultSocialCardImageUrl();
 }
