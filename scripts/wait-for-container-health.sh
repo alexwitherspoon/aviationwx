@@ -14,6 +14,11 @@
 #   0: Service is ready
 #   1: Timeout exceeded
 #   2: Invalid arguments
+#
+# Every `docker compose exec -T` below redirects stdin from /dev/null. This
+# helper runs inside heredoc-fed deploy scripts over SSH, so the heredoc is the
+# remote shell's stdin. If an exec drains it, the rest of the deploy script is
+# silently skipped and the step still exits 0. See issue #476.
 
 set -euo pipefail
 
@@ -89,14 +94,14 @@ check_container_status() {
     
     # Check if we got valid JSON and extract state
     if [ -n "$json_output" ] && [ "$json_output" != "[]" ]; then
-      status=$(echo "$json_output" | jq -r '.[0].State // "unknown"' 2>/dev/null || echo "unknown")
+      status=$(echo "$json_output" | jq -s -r '.[0] | (if type=="array" then .[0] else . end).State // "unknown"' 2>/dev/null || echo "unknown")
     fi
   fi
   
   # Fallback to grep if jq failed or returned unknown
   if [ "$status" = "unknown" ]; then
     # Match "Up" in STATUS column (docker compose uses "Up X seconds" format)
-    if docker compose -f "$COMPOSE_FILE" ps "$CONTAINER_NAME" 2>/dev/null | grep -qE '\bUp\b'; then
+    if grep -qE '\bUp\b' < <(docker compose -f "$COMPOSE_FILE" ps "$CONTAINER_NAME" 2>/dev/null); then
       status="running"
     fi
   fi
@@ -115,7 +120,7 @@ check_container_health() {
     
     # Check if we got valid JSON and extract health
     if [ -n "$json_output" ] && [ "$json_output" != "[]" ]; then
-      health=$(echo "$json_output" | jq -r '.[0].Health // "unknown"' 2>/dev/null || echo "unknown")
+      health=$(echo "$json_output" | jq -s -r '.[0] | (if type=="array" then .[0] else . end).Health // "unknown"' 2>/dev/null || echo "unknown")
     fi
   fi
   
@@ -136,28 +141,28 @@ check_container_health() {
 # Function to check HTTP response
 check_http_response() {
   docker compose -f "$COMPOSE_FILE" exec -T "$CONTAINER_NAME" \
-    curl -f -s --max-time 3 "$CHECK_URL" > /dev/null 2>&1
+    curl -f -s --max-time 3 "$CHECK_URL" < /dev/null > /dev/null 2>&1
 }
 
 # Function to check fail2ban
 check_fail2ban() {
   # Check if process is running
   if ! docker compose -f "$COMPOSE_FILE" exec -T "$CONTAINER_NAME" \
-    pgrep -x fail2ban-server > /dev/null 2>&1; then
+    pgrep -x fail2ban-server < /dev/null > /dev/null 2>&1; then
     return 1
   fi
   
   # Check if client is responsive
   if ! docker compose -f "$COMPOSE_FILE" exec -T "$CONTAINER_NAME" \
-    fail2ban-client ping > /dev/null 2>&1; then
+    fail2ban-client ping < /dev/null > /dev/null 2>&1; then
     return 1
   fi
   
   # Check if jails are active
   STATUS_OUTPUT=$(docker compose -f "$COMPOSE_FILE" exec -T "$CONTAINER_NAME" \
-    fail2ban-client status 2>&1 || echo "")
+    fail2ban-client status < /dev/null 2>&1 || echo "")
   
-  if echo "$STATUS_OUTPUT" | grep -q "Jail list"; then
+  if grep -q "Jail list" <<< "$STATUS_OUTPUT"; then
     JAIL_LIST=$(echo "$STATUS_OUTPUT" | grep -A 10 "Jail list" | tail -n +2 | tr -d ' \t' || echo "")
     if [ -n "$JAIL_LIST" ]; then
       return 0
@@ -181,7 +186,7 @@ echo "Timeout: ${TIMEOUT}s"
 echo "Interval: ${INTERVAL}s"
 echo ""
 
-while [ $elapsed -lt $TIMEOUT ]; do
+while [ "$elapsed" -lt "$TIMEOUT" ]; do
   case "$CHECK_TYPE" in
     status)
       STATUS=$(check_container_status)
@@ -234,7 +239,7 @@ while [ $elapsed -lt $TIMEOUT ]; do
     esac
   fi
   
-  sleep $INTERVAL
+  sleep "$INTERVAL"
   elapsed=$((elapsed + INTERVAL))
   attempt=$((attempt + 1))
 done

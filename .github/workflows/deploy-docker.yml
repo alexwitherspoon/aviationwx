@@ -742,7 +742,13 @@ jobs:
           # Pass previous commit SHA to server
           PREVIOUS_COMMIT_SHA="${{ steps.previous-commit.outputs.previous_commit_sha }}"
           
-          ssh ${{ secrets.USER }}@${{ secrets.HOST }} bash -s << 'EOF' "$PREVIOUS_COMMIT_SHA"
+          # The { ... } < /dev/null wrap below is load-bearing: docker compose
+          # exec -T would otherwise drain the heredoc feeding the remote shell and
+          # silently skip the rest of this script while still exiting 0 (issue
+          # #476). The STEP_COMPLETE sentinel proves the script ran to completion.
+          set -o pipefail
+          ssh ${{ secrets.USER }}@${{ secrets.HOST }} bash -s << 'EOF' "$(printf '%q' "$PREVIOUS_COMMIT_SHA")" | tee "$RUNNER_TEMP/tag-state.log"
+          {
           set -euo pipefail
           PREVIOUS_COMMIT_SHA="$1"
           cd ~/aviationwx
@@ -756,14 +762,16 @@ jobs:
           echo "Capturing current working state before deployment..."
           echo ""
           
-          # Get current image tag (if exists)
-          CURRENT_IMAGE=$(docker compose -f docker/docker-compose.prod.yml ps web --format json 2>/dev/null | jq -r '.[0].Image // "null"' || echo "null")
+          # Get current image tag (if exists). Compose ps --format json can return a
+          # bare object, an array, or NDJSON (one object per line at --scale web>1);
+          # jq -s + .[0] takes the first container in every shape (issue #476).
+          CURRENT_IMAGE=$(docker compose -f docker/docker-compose.prod.yml ps web --format json 2>/dev/null | jq -s -r '.[0] | (if type=="array" then .[0] else . end).Image // "null"') || CURRENT_IMAGE="null"
           
           # Get current commit SHA from container (if available)
           CURRENT_SHA=$(docker compose -f docker/docker-compose.prod.yml exec -T web printenv GIT_SHA 2>/dev/null || echo "")
           
-          # Get current container status
-          CONTAINER_STATUS=$(docker compose -f docker/docker-compose.prod.yml ps web --format json 2>/dev/null | jq -r '.[0].State // "unknown"' || echo "unknown")
+          # Get current container status (same first-container handling as above)
+          CONTAINER_STATUS=$(docker compose -f docker/docker-compose.prod.yml ps web --format json 2>/dev/null | jq -s -r '.[0] | (if type=="array" then .[0] else . end).State // "unknown"') || CONTAINER_STATUS="unknown"
           
           # Generate rollback tag
           ROLLBACK_TAG="rollback-$(date +%Y%m%d-%H%M%S)"
@@ -808,8 +816,15 @@ jobs:
           echo ""
           echo "✓ Rollback state saved to: $ROLLBACK_STATE_FILE"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "STEP_COMPLETE:tag-state"
+          } < /dev/null
           EOF
-          # Note: PREVIOUS_COMMIT_SHA_FROM_RUNNER is passed via SSH heredoc substitution
+          # PREVIOUS_COMMIT_SHA is passed as an ssh positional arg; the remote script
+          # reads it as $1. The heredoc is quoted so the runner expands nothing in the body.
+          if ! grep -q "STEP_COMPLETE:tag-state" "$RUNNER_TEMP/tag-state.log"; then
+            echo "::error::tag-state: remote script did not run to completion (heredoc drained? see issue #476)"
+            exit 1
+          fi
 
       - name: Ensure SSL certificates are in place (with auto-generation)
         run: |
@@ -1666,7 +1681,13 @@ jobs:
 
       - name: Restart Nginx container to pick up config changes
         run: |
-          ssh ${{ secrets.USER }}@${{ secrets.HOST }} << 'EOF'
+          # The { ... } < /dev/null wrap below is load-bearing: docker compose
+          # exec -T would otherwise drain the heredoc feeding the remote shell and
+          # silently skip the rest of this script while still exiting 0 (issue
+          # #476). The STEP_COMPLETE sentinel proves the script ran to completion.
+          set -o pipefail
+          ssh ${{ secrets.USER }}@${{ secrets.HOST }} << 'EOF' | tee "$RUNNER_TEMP/restart-nginx.log"
+          {
           set -euo pipefail
           cd ~/aviationwx
           # Source deployment helper functions for consistent error handling
@@ -1782,11 +1803,23 @@ jobs:
               exit 1
             fi
           fi
+          echo "STEP_COMPLETE:restart-nginx"
+          } < /dev/null
           EOF
+          if ! grep -q "STEP_COMPLETE:restart-nginx" "$RUNNER_TEMP/restart-nginx.log"; then
+            echo "::error::restart-nginx: remote script did not run to completion (heredoc drained? see issue #476)"
+            exit 1
+          fi
 
       - name: Post-deployment verification (quick check)
         run: |
-          ssh ${{ secrets.USER }}@${{ secrets.HOST }} << 'EOF'
+          # The { ... } < /dev/null wrap below is load-bearing: docker compose
+          # exec -T would otherwise drain the heredoc feeding the remote shell and
+          # silently skip the rest of this script while still exiting 0 (issue
+          # #476). The STEP_COMPLETE sentinel proves the script ran to completion.
+          set -o pipefail
+          ssh ${{ secrets.USER }}@${{ secrets.HOST }} << 'EOF' | tee "$RUNNER_TEMP/quick-check.log"
+          {
           set -euo pipefail
           cd ~/aviationwx
           # Source deployment helper functions for consistent error handling
@@ -1852,11 +1885,23 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "✓ Post-deployment verification complete"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "STEP_COMPLETE:quick-check"
+          } < /dev/null
           EOF
+          if ! grep -q "STEP_COMPLETE:quick-check" "$RUNNER_TEMP/quick-check.log"; then
+            echo "::error::quick-check: remote script did not run to completion (heredoc drained? see issue #476)"
+            exit 1
+          fi
 
       - name: Post-deployment health check
         run: |
-          ssh ${{ secrets.USER }}@${{ secrets.HOST }} << 'EOF'
+          # The { ... } < /dev/null wrap below is load-bearing: docker compose
+          # exec -T would otherwise drain the heredoc feeding the remote shell and
+          # silently skip the rest of this script while still exiting 0 (issue
+          # #476). The STEP_COMPLETE sentinel proves the script ran to completion.
+          set -o pipefail
+          ssh ${{ secrets.USER }}@${{ secrets.HOST }} << 'EOF' | tee "$RUNNER_TEMP/health-check.log"
+          {
           set -euo pipefail
           cd ~/aviationwx
           # Source deployment helper functions for consistent error handling
@@ -2022,16 +2067,29 @@ jobs:
             fi
           fi
           
-          # Check 7: API responding
+          # Check 7: API responding (weather.php keys off ?airport=, not ?id=)
+          # 200/304/429/503 count as reachable: a 503 (all weather sources down, no stale
+          # cache) or 429 (rate limiting) still proves nginx, php, and the code path work,
+          # and rollback cannot fix an upstream outage. Only connection errors, timeouts,
+          # and other 400/500-class codes mean the deploy is broken.
           echo ""
           echo "7. Checking API response..."
           APP_PORT=${APP_PORT:-8080}
-          if ! curl -f -s --max-time 10 "https://aviationwx.org/api/weather.php?id=kspb" > /dev/null 2>&1; then
-            HEALTH_CHECK_FAILED=true
-            FAILURE_REASONS+=("Weather API not responding")
-          else
-            echo "✓ Weather API responding"
-          fi
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "https://aviationwx.org/api/weather.php?airport=kspb" 2>/dev/null) || HTTP_CODE=000
+          [ -n "$HTTP_CODE" ] || HTTP_CODE="000"
+          case "$HTTP_CODE" in
+            200|304|429|503)
+              echo "✓ Weather API reachable (HTTP $HTTP_CODE)"
+              ;;
+            000)
+              HEALTH_CHECK_FAILED=true
+              FAILURE_REASONS+=("Weather API not reachable (connection error or timeout)")
+              ;;
+            *)
+              HEALTH_CHECK_FAILED=true
+              FAILURE_REASONS+=("Weather API returned unexpected HTTP $HTTP_CODE")
+              ;;
+          esac
           
           # Final check
           if [ "$HEALTH_CHECK_FAILED" = "true" ]; then
@@ -2204,7 +2262,13 @@ jobs:
             echo "ℹ️  Webcam WEBP endpoint not accessible (may be expected if WEBP not generated yet)"
           fi
           
+          echo "STEP_COMPLETE:health-check"
+          } < /dev/null
           EOF
+          if ! grep -q "STEP_COMPLETE:health-check" "$RUNNER_TEMP/health-check.log"; then
+            echo "::error::health-check: remote script did not run to completion (heredoc drained? see issue #476)"
+            exit 1
+          fi
 
       - name: Rollback to previous version (if needed)
         if: failure()
@@ -2215,6 +2279,15 @@ jobs:
           if [ -z "$ROLLBACK_STATE" ]; then
             echo "⚠️  No rollback state file found on server"
             echo "This may be the first deployment or rollback state was not saved"
+            echo "Manual intervention required"
+            exit 1
+          fi
+          
+          # A corrupt state file (empty, whitespace-only, or truncated) would
+          # yield empty extractions below and let the rollback run as a silent
+          # no-op against the broken image. Fail loudly instead.
+          if ! echo "$ROLLBACK_STATE" | jq -e . >/dev/null 2>&1; then
+            echo "❌ ERROR: Rollback state file is corrupt or not valid JSON"
             echo "Manual intervention required"
             exit 1
           fi
@@ -2258,8 +2331,17 @@ jobs:
           fi
           
           # Step 2: Restore Docker image and start containers on server
-          ssh ${{ secrets.USER }}@${{ secrets.HOST }} << EOF
+          # The { ... } < /dev/null wrap below is load-bearing: docker compose
+          # exec -T would otherwise drain the heredoc feeding the remote shell and
+          # silently skip the rest of this script while still exiting 0 (issue
+          # #476). The STEP_COMPLETE sentinel proves the script ran to completion.
+          set -o pipefail
+          ssh ${{ secrets.USER }}@${{ secrets.HOST }} bash -s << 'EOF' "$(printf '%q' "$ROLLBACK_TAG")" "$(printf '%q' "$PREVIOUS_SHA")" "$(printf '%q' "$PREVIOUS_COMMIT_SHA")" | tee "$RUNNER_TEMP/rollback.log"
+          {
           set -euo pipefail
+          ROLLBACK_TAG="$1"
+          PREVIOUS_SHA="$2"
+          PREVIOUS_COMMIT_SHA="$3"
           cd ~/aviationwx
           
           # Source deployment helper functions for consistent error handling
@@ -2351,9 +2433,13 @@ jobs:
               echo "  - Docker image: ${ROLLBACK_TAG}"
               echo "  - Commit SHA: ${PREVIOUS_SHA:0:7}"
             else
-              echo "⚠️  Warning: Service not responding after rollback"
-              echo "Container is running but service may not be fully functional"
-              echo "Check logs: docker compose -f docker/docker-compose.prod.yml logs web"
+              echo "❌ ERROR: Service not responding after rollback"
+              echo "Manual intervention required"
+              echo ""
+              echo "Debugging info:"
+              docker compose -f docker/docker-compose.prod.yml ps
+              docker compose -f docker/docker-compose.prod.yml logs web | tail -50
+              exit 1
             fi
           else
             echo "❌ ERROR: Containers not running after rollback"
@@ -2364,5 +2450,11 @@ jobs:
             docker compose -f docker/docker-compose.prod.yml logs web | tail -50
             exit 1
           fi
+          echo "STEP_COMPLETE:rollback"
+          } < /dev/null
           EOF
+          if ! grep -q "STEP_COMPLETE:rollback" "$RUNNER_TEMP/rollback.log"; then
+            echo "::error::rollback: remote script did not run to completion (heredoc drained? see issue #476)"
+            exit 1
+          fi
 
