@@ -61,18 +61,31 @@ log "━━━━━━━━━━━━━━━━━━━━━━━━━
 # Everything else is unused and goes.
 # A failed rollback query is reported as such, never as "no images": removing
 # images without knowing the rollback tag could delete it, so the run skips
-# image removal and retries next week.
+# image removal and retries next week. The rollback tag itself must also resolve
+# to an image ID; an unresolvable tag is treated the same way, because the tag
+# came from the daemon's own image list and an empty lookup means a transient
+# error or a tag removed in between. Deleting blind could take the rollback
+# image with it.
 skip_image_cleanup=false
+skip_reason=""
 if rollback_tags=$(docker images --filter "reference=aviationwx:rollback-*" --format '{{.Tag}}' 2>/dev/null); then
     newest_rollback=$(printf '%s\n' "$rollback_tags" | sort -r | head -1 || true)
 else
     newest_rollback=""
     skip_image_cleanup=true
+    skip_reason="Could not query rollback images"
+fi
+
+if [ "$skip_image_cleanup" = "false" ] && [ -n "$newest_rollback" ]; then
+    if [ -z "$(docker images -q "aviationwx:${newest_rollback}" 2>/dev/null | head -1 || true)" ]; then
+        skip_image_cleanup=true
+        skip_reason="Could not resolve rollback image ID for aviationwx:${newest_rollback}"
+    fi
 fi
 
 if [ "$skip_image_cleanup" = "true" ]; then
-    log "⚠️  Could not query rollback images; skipping unused-image removal"
-    log "⚠️  Removing images without the rollback tag risks breaking automatic rollback (issue #485)"
+    log "⚠️  ${skip_reason}; skipping unused-image removal"
+    log "⚠️  Removing images while the rollback image is unresolved risks breaking automatic rollback (issue #485)"
 else
     keep_refs=$(
         {
