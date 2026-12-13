@@ -8,7 +8,8 @@ require_once __DIR__ . '/../../lib/status-checks.php';
 require_once __DIR__ . '/../../lib/runway-fusion.php';
 
 /**
- * Unit tests for checkRunwayFusionHealth() (status page inventory sanity).
+ * Unit tests for checkRunwayFusionHealth() and its non-test cached path
+ * (status page inventory sanity).
  *
  * The test environment's cache dir may hold a leftover runways merge cache
  * (gitignored); tests that pin "input absent" semantics move it aside.
@@ -382,7 +383,133 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         }
     }
 
+    public function testCacheKey_ChangesWhenAnyInputMtimeChanges(): void
+    {
+        // The cached (non-test-mode) path keys the health verdict on the
+        // artifact plus the three input mtimes, so a change to any of them has
+        // to produce a different key and drop the cached verdict. Under
+        // PHPUnit isTestMode() short-circuits checkRunwayFusionHealth() before
+        // the cache path runs, so drive the key derivation directly.
+        $base = runwayFusionHealthCacheKey(1000, 2000, 3000, 4000);
+        $this->assertSame(
+            $base,
+            runwayFusionHealthCacheKey(1000, 2000, 3000, 4000),
+            'identical mtimes must produce the same key'
+        );
+        $this->assertNotSame($base, runwayFusionHealthCacheKey(1001, 2000, 3000, 4000), 'artifact mtime must change the key');
+        $this->assertNotSame($base, runwayFusionHealthCacheKey(1000, 2001, 3000, 4000), 'NASR mtime must change the key');
+        $this->assertNotSame($base, runwayFusionHealthCacheKey(1000, 2000, 3001, 4000), 'runways mtime must change the key');
+        $this->assertNotSame($base, runwayFusionHealthCacheKey(1000, 2000, 3000, 4001), 'config mtime must change the key');
+    }
+
+    public function testCachedVerdict_MatchesCompute_StoresUnderDerivedKey(): void
+    {
+        if (!function_exists('apcu_fetch') || !function_exists('apcu_enabled') || !apcu_enabled()) {
+            $this->markTestSkipped('APCu not available; the cached path cannot run here');
+        }
+
+        $this->writeArtifact([]);
+        clearstatcache();
+        // getCachedData prefixes the key with 'cached_' on both the read and
+        // the store path; drop any leftover entry so this test owns the key.
+        $apcuKey = 'cached_' . $this->currentHealthCacheKey();
+        @apcu_delete($apcuKey);
+
+        try {
+            $expected = computeRunwayFusionHealth();
+            $cached = runwayFusionHealthCachedVerdict();
+
+            // The cached path wraps computeRunwayFusionHealth(), so the two
+            // must agree. details[] carries age_seconds, which can straddle a
+            // second boundary between the two calls, so compare the stable
+            // fields only.
+            $this->assertSame($expected['status'], $cached['status']);
+            $this->assertSame($expected['message'], $cached['message']);
+            $this->assertSame($expected['lastChanged'], $cached['lastChanged']);
+
+            // Wiring check: the verdict must be stored under the key the four
+            // on-disk mtimes derive. A mis-wired call site (wrong file, or an
+            // argument dropped or duplicated) stores elsewhere and this fetch
+            // misses.
+            $this->assertIsArray(apcu_fetch($apcuKey));
+        } finally {
+            @apcu_delete($apcuKey);
+        }
+    }
+
+    public function testCachedVerdict_InputMtimeChange_BustsStaleVerdict(): void
+    {
+        if (!function_exists('apcu_fetch') || !function_exists('apcu_enabled') || !apcu_enabled()) {
+            $this->markTestSkipped('APCu not available; the cached path cannot run here');
+        }
+
+        // Lever: a NASR cache newer than the artifact's recorded stamp flips
+        // the freshness verdict, so the cache key must flip too. The test
+        // starts with the NASR file hidden, which makes truthStamps() record
+        // mtime 0; creating the file then trips the "NASR cache newer than
+        // inventory" gate. If the key dropped the NASR mtime, the second call
+        // would serve the stale operational verdict under the same key.
+        $nasrPath = CACHE_NASR_APT_DATA_FILE;
+        $hiddenNasr = $this->hideFileIfPresent($nasrPath);
+
+        $this->writeArtifact([]);
+        clearstatcache();
+        $key1 = $this->currentHealthCacheKey();
+        $apcuKey1 = 'cached_' . $key1;
+        @apcu_delete($apcuKey1);
+
+        try {
+            $verdict1 = runwayFusionHealthCachedVerdict();
+            $this->assertSame('operational', $verdict1['status']);
+            $this->assertIsArray(apcu_fetch($apcuKey1));
+
+            $this->assertNotFalse(touch($nasrPath), "cannot create the NASR cache file {$nasrPath}");
+            clearstatcache();
+            $key2 = $this->currentHealthCacheKey();
+            $apcuKey2 = 'cached_' . $key2;
+
+            $this->assertNotSame($key1, $key2, 'a new NASR mtime must change the cache key');
+
+            $verdict2 = runwayFusionHealthCachedVerdict();
+            $this->assertSame('degraded', $verdict2['status']);
+            $this->assertStringContainsString('NASR cache newer', $verdict2['message']);
+        } finally {
+            if (is_file($nasrPath)) {
+                @unlink($nasrPath);
+            }
+            $this->restoreHiddenFile($hiddenNasr);
+            @apcu_delete($apcuKey1);
+            if (isset($apcuKey2)) {
+                @apcu_delete($apcuKey2);
+            }
+        }
+    }
+
     // --- Fixtures and helpers ------------------------------------------------
+
+    /**
+     * The cache key the non-test path derives from the current on-disk mtimes.
+     *
+     * The four mtime reads are recomputed here independently of the lib, so
+     * the tests pin the wiring: which file feeds which argument, and whether
+     * the verdict lands under the key those files derive. The derivation
+     * itself reuses the lib's key function, so the hash formula is pinned by
+     * testCacheKey_ChangesWhenAnyInputMtimeChanges instead.
+     *
+     * @return string
+     */
+    private function currentHealthCacheKey(): string
+    {
+        clearstatcache();
+
+        $artifactMtime = is_file(CACHE_RUNWAY_FUSION_FILE) ? (int) filemtime(CACHE_RUNWAY_FUSION_FILE) : 0;
+        $nasrMtime = is_file(CACHE_NASR_APT_DATA_FILE) ? (int) filemtime(CACHE_NASR_APT_DATA_FILE) : 0;
+        $runwaysMtime = is_file(CACHE_RUNWAYS_DATA_FILE) ? (int) filemtime(CACHE_RUNWAYS_DATA_FILE) : 0;
+        $cfgPath = getConfigFilePath();
+        $cfgMtime = is_string($cfgPath) && $cfgPath !== '' && is_file($cfgPath) ? (int) filemtime($cfgPath) : 0;
+
+        return runwayFusionHealthCacheKey($artifactMtime, $nasrMtime, $runwaysMtime, $cfgMtime);
+    }
 
     /**
      * @param array<string, mixed> $overrides Payload overrides

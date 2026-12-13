@@ -147,8 +147,10 @@ class RunwayFusionWorkerTest extends TestCase
 
         $artifactPath = CACHE_RUNWAY_FUSION_FILE;
         $dir = dirname($artifactPath);
+        // Fail, not skip: a silent skip here reports green with zero
+        // coverage, same rule as the write-failure tests below.
         if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
-            $this->markTestSkipped("cannot create {$dir}");
+            $this->fail("cannot create {$dir}");
         }
         // A pre-existing artifact from generation A sits on disk.
         $this->assertTrue(runwayFusionWriteArtifact([
@@ -191,6 +193,103 @@ class RunwayFusionWorkerTest extends TestCase
             );
         } finally {
             @unlink($artifactPath);
+        }
+    }
+
+    public function testWorkerPublish_WriteFailure_Returns2AndKeepsExistingArtifact(): void
+    {
+        // The publish seam must report a failed artifact write as 2 and leave
+        // the existing artifact untouched, so a transient disk problem cannot
+        // clobber a good inventory. Force the disk-level failure by making the
+        // artifact directory read-only: the atomic write's temp-file create
+        // fails, runwayFusionWriteArtifact returns false, and the publish gate
+        // has already passed (inputs are stable), so the write is the only
+        // thing that can fail.
+        $cacheDir = $this->seedWorkerInputs();
+        $configPath = $this->tmpDir . '/airports.json';
+
+        $stamps = runwayFusionInputStamps($configPath);
+        $parsedSha = $stamps['config_sha'] ?? null;
+        $this->assertIsString($parsedSha, 'config sha must be available');
+
+        $artifactPath = CACHE_RUNWAY_FUSION_FILE;
+        $dir = dirname($artifactPath);
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
+            // Fail, not skip: a silent skip here reports green with zero
+            // coverage of the write-failure path this test exists to pin.
+            $this->fail("cannot create {$dir}");
+        }
+        // A pre-existing artifact from a previous successful build.
+        $this->assertTrue(runwayFusionWriteArtifact([
+            'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
+            'built_at' => time() - 60,
+            'inputs' => $stamps,
+            'nasr_effective_date' => '2026-10-01',
+            'airports' => [],
+        ]));
+        $artifactBefore = (string) file_get_contents($artifactPath);
+
+        // Read-only dir: the writer's temp-file create is the failure point.
+        // Fail, not skip: if the fault injection cannot be applied the test
+        // proves nothing, and CI must see that loudly instead of green.
+        if (!@chmod($dir, 0555)) {
+            $this->fail("cannot make {$dir} read-only; write-failure coverage would evaporate silently");
+        }
+        try {
+            $status = runwayFusionWorkerPublishIfStable([], $stamps, $configPath, $parsedSha, '2026-10-01');
+            $this->assertSame(2, $status, 'a failed artifact write must report 2');
+            $this->assertSame(
+                $artifactBefore,
+                (string) file_get_contents($artifactPath),
+                'a failed write must leave the existing artifact byte-identical'
+            );
+        } finally {
+            @chmod($dir, 0755);
+            @unlink($artifactPath);
+        }
+    }
+
+    public function testWorker_WriteFailure_Exits1AndKeepsExistingArtifact(): void
+    {
+        // Worker-level counterpart of the in-process write-failure test: the
+        // artifact directory goes read-only, runwayFusionWriteArtifact()'s
+        // temp-file create fails, and the worker must surface the failure as
+        // exit 1 with a stderr line while the previous artifact stays
+        // byte-identical. The seed artifact is older than
+        // RUNWAY_FUSION_MAX_AGE so the rebuild actually runs.
+        $cacheDir = $this->seedWorkerInputs();
+
+        $artifactPath = $cacheDir . '/runways/runway_fusion.json';
+        // Seed directly: the worker resolves CACHE_RUNWAY_FUSION_FILE from
+        // TEST_CACHE_DIR, not the in-process constant.
+        $seedWritten = file_put_contents($artifactPath, json_encode([
+            'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
+            'built_at' => time() - RUNWAY_FUSION_MAX_AGE - 3600,
+            'inputs' => [],
+            'nasr_effective_date' => '2026-10-01',
+            'airports' => [],
+        ]));
+        $this->assertNotFalse($seedWritten, 'seed artifact write must succeed');
+        $artifactBefore = (string) file_get_contents($artifactPath);
+
+        $dir = dirname($artifactPath);
+        // Same rule as the in-process test: an unappliable fault injection
+        // must fail loudly, not skip to a green run.
+        if (!@chmod($dir, 0555)) {
+            $this->fail("cannot make {$dir} read-only; write-failure coverage would evaporate silently");
+        }
+        try {
+            [$exitCode, $stdout, $stderr] = $this->runWorker($cacheDir);
+
+            $this->assertSame(1, $exitCode, "worker must fail on a write error:\n{$stdout}\n{$stderr}");
+            $this->assertStringContainsString('build-runway-fusion: failed to write artifact', $stderr);
+            $this->assertSame(
+                $artifactBefore,
+                (string) file_get_contents($artifactPath),
+                'a failed write must leave the existing artifact byte-identical'
+            );
+        } finally {
+            @chmod($dir, 0755);
         }
     }
 
@@ -260,6 +359,55 @@ class RunwayFusionWorkerTest extends TestCase
         $this->assertSame('error', $entry['level']);
         $this->assertSame('zzz', $entry['context']['airport']);
         $this->assertSame('simulated runway fusion failure', $entry['context']['error']);
+    }
+
+    public function testWorker_SkipsSourcelessAirportWithoutError(): void
+    {
+        // An airport no source can produce a row for (no NASR match, no merge
+        // cache slice, no manual runways) makes runwayFusionBuildAirportEntry()
+        // return null. The worker skips it silently: the good airport still
+        // publishes, exit 0, and nothing is logged for the null airport. That
+        // is the null path's contract; the throw path
+        // (RUNWAY_FUSION_TEST_FAIL_AIRPORT) logs an error instead.
+        //
+        // emptyfield is listed first so the worker hits the null return before
+        // the good airport.
+        $cacheDir = $this->seedWorkerInputs();
+        $configPath = $this->writeConfig([
+            'emptyfield' => [
+                'name' => 'Empty Field',
+                'enabled' => true,
+                'lat' => 35.0,
+                'lon' => -100.0,
+            ],
+            '42b' => [
+                'name' => 'Goodspeed Airport',
+                'enabled' => true,
+                'faa' => '42B',
+                'ourairports_ident' => '42B',
+                'lat' => 41.44565444,
+                'lon' => -72.4556425,
+                'elevation_ft' => 9,
+                'magnetic_declination' => -14.0,
+            ],
+        ]);
+        $logDir = $this->tmpDir . '/logs';
+        @mkdir($logDir, 0755, true);
+
+        [$exitCode, $stdout, $stderr] = $this->runWorker($cacheDir, $configPath, [], $logDir);
+
+        $this->assertSame(0, $exitCode, "worker must skip a sourceless airport:\n{$stdout}\n{$stderr}");
+
+        $artifactPath = $cacheDir . '/runways/runway_fusion.json';
+        $this->assertFileExists($artifactPath);
+        $artifact = json_decode((string) file_get_contents($artifactPath), true);
+        $this->assertIsArray($artifact);
+        $this->assertArrayHasKey('42b', $artifact['airports']);
+        $this->assertArrayNotHasKey('emptyfield', $artifact['airports']);
+
+        $log = (string) file_get_contents($logDir . '/app.log');
+        $this->assertStringNotContainsString('airport build failed', $log);
+        $this->assertStringNotContainsString('emptyfield', $log);
     }
 
     public function testWorker_FailsClosedWhenEveryAirportFails(): void
