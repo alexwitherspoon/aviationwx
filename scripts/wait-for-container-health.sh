@@ -133,29 +133,34 @@ check_container_health() {
   echo "$health"
 }
 
+# Every `docker compose exec -T` below redirects stdin from /dev/null. This
+# helper runs inside heredoc-fed deploy scripts over SSH, so the heredoc is the
+# remote shell's stdin. If an exec drains it, the rest of the deploy script is
+# silently skipped and the step still exits 0. See issue #476.
+#
 # Function to check HTTP response
 check_http_response() {
   docker compose -f "$COMPOSE_FILE" exec -T "$CONTAINER_NAME" \
-    curl -f -s --max-time 3 "$CHECK_URL" > /dev/null 2>&1
+    curl -f -s --max-time 3 "$CHECK_URL" < /dev/null > /dev/null 2>&1
 }
 
 # Function to check fail2ban
 check_fail2ban() {
   # Check if process is running
   if ! docker compose -f "$COMPOSE_FILE" exec -T "$CONTAINER_NAME" \
-    pgrep -x fail2ban-server > /dev/null 2>&1; then
+    pgrep -x fail2ban-server < /dev/null > /dev/null 2>&1; then
     return 1
   fi
   
   # Check if client is responsive
   if ! docker compose -f "$COMPOSE_FILE" exec -T "$CONTAINER_NAME" \
-    fail2ban-client ping > /dev/null 2>&1; then
+    fail2ban-client ping < /dev/null > /dev/null 2>&1; then
     return 1
   fi
   
   # Check if jails are active
   STATUS_OUTPUT=$(docker compose -f "$COMPOSE_FILE" exec -T "$CONTAINER_NAME" \
-    fail2ban-client status 2>&1 || echo "")
+    fail2ban-client status < /dev/null 2>&1 || echo "")
   
   if echo "$STATUS_OUTPUT" | grep -q "Jail list"; then
     JAIL_LIST=$(echo "$STATUS_OUTPUT" | grep -A 10 "Jail list" | tail -n +2 | tr -d ' \t' || echo "")
