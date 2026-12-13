@@ -59,24 +59,11 @@ run_cleanup() {
     echo ""
 }
 
-# Protect the rollback image automatic rollback depends on (issue #485).
-#
-# Step 3 runs `docker image prune -af`, which deletes tagged images no container
-# references. The rollback image is tagged but unreferenced, so prune removes it
-# and the rollback safety net silently fails. `docker image prune` has no
-# exclusion filter, so we anchor the newest rollback image with a created
-# (never-started) container: prune skips any image a container references, and a
-# created container has no runtime cost. Stale anchors from earlier runs are
-# swept first so they cannot block the deploy's 3-tag retention or pile up.
-protect_rollback_image() {
-    local anchor_prefix="aviationwx-rbk-"
-
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "Protecting rollback image for automatic rollback"
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-    # Sweep anchors left by prior runs. They pin older images, which would make
-    # the retention loop's docker rmi fail and leak disk.
+# Remove anchor containers left by prior runs. Each anchor pins one image, so
+# a stale anchor makes docker rmi fail in the deploy's 3-tag retention loop and
+# the old tag leaks. Safe in DRY_RUN: announces without removing.
+sweep_rollback_anchors() {
+    local anchor_prefix="$1"
     local stale_names
     stale_names=$(docker ps -a --filter "name=^${anchor_prefix}" --format '{{.Names}}' 2>/dev/null || true)
     if [ -n "$stale_names" ]; then
@@ -91,6 +78,27 @@ protect_rollback_image() {
             fi
         done <<< "$stale_names"
     fi
+}
+
+# Protect the rollback image automatic rollback depends on (issue #485).
+#
+# Step 3 runs `docker image prune -af`, which deletes tagged images no container
+# references. The rollback image is tagged but unreferenced, so prune removes it
+# and the rollback safety net silently fails. `docker image prune` has no
+# exclusion filter, so we anchor the newest rollback image with a created
+# (never-started) container: prune skips any image a container references, and a
+# created container has no runtime cost.
+#
+# Order matters: query the rollback state first, sweep stale anchors second.
+# Sweeping first would destroy a prior run's anchor on a transient query
+# failure, leaving step 3 free to prune the rollback image with nothing
+# protecting it.
+protect_rollback_image() {
+    local anchor_prefix="aviationwx-rbk-"
+
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "Protecting rollback image for automatic rollback"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
     # Automatic rollback uses only the newest rollback tag, so that is the image
     # worth anchoring. Tags are rollback-YYYYMMDD-HHMMSS, so sort -r is newest first.
@@ -104,6 +112,8 @@ protect_rollback_image() {
     fi
     latest_tag=$(printf '%s\n' "$images_out" | sort -r | head -1 || true)
     if [ -z "$latest_tag" ]; then
+        # Nothing to anchor. Sweep anchors left by prior runs so they do not pile up.
+        sweep_rollback_anchors "$anchor_prefix"
         echo "No rollback images present; nothing to protect."
         echo ""
         return 0
@@ -123,6 +133,12 @@ protect_rollback_image() {
         echo ""
         return 0
     fi
+
+    # Sweep anchors from prior runs now that the query succeeded. They pin older
+    # images, which would make the retention loop's docker rmi fail and leak
+    # disk. Sweeping after the query, not before, means a failed query leaves
+    # any prior anchor in place instead of destroying the only protection.
+    sweep_rollback_anchors "$anchor_prefix"
 
     local anchor="${anchor_prefix}${latest_id:0:12}"
     if [ "$DRY_RUN" = "true" ]; then
