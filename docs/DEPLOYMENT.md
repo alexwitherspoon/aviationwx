@@ -579,11 +579,12 @@ Docker images and build cache are cleaned up using a "belt and suspenders" appro
 During each deployment, if disk usage exceeds 40%, the CD workflow runs `scripts/deploy-docker-cleanup.sh` which:
 - Cleans build cache (keeps last 24 hours)
 - Removes dangling images
+- Anchors the newest rollback image so pruning cannot delete it (issue #485)
 - Removes unused images older than 7 days
 - Removes unused volumes and networks
 
 #### Weekly Cleanup (Host Cron - "Suspenders")
-A weekly host-level cron job runs every Sunday at 2:00 AM UTC to aggressively clean ALL unused Docker resources:
+A weekly host-level cron job runs every Sunday at 2:00 AM UTC to aggressively clean unused Docker resources, keeping the current image and the newest rollback image:
 
 **Files deployed by CD:**
 - `/etc/cron.d/aviationwx-docker-cleanup` - Weekly cron schedule
@@ -610,7 +611,7 @@ cat /etc/cron.d/aviationwx-docker-cleanup
 grep docker /etc/cron.d/* 2>/dev/null
 ```
 
-**Note**: The weekly cleanup uses `docker system prune -af --volumes` which removes ALL unused resources, not just those older than a certain age. This ensures disk space is reclaimed even during periods of low deployment activity.
+**Note**: The weekly cleanup prunes stopped containers, unused networks, build cache, and dangling images, then removes every unused tagged image except the current deploy image (`aviationwx:latest`) and the newest `aviationwx:rollback-*` image. This ensures disk space is reclaimed even during periods of low deployment activity while keeping the automatic rollback path intact (issue #485).
 
 ## Troubleshooting
 
