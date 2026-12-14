@@ -275,7 +275,7 @@ class WeatherLinkV2Adapter {
             // WLL shape: temp; WLIP shape: temp_out
             $tempF = self::getFirstNumeric($dataFields, ['temp', 'temp_out']);
             if ($tempF !== null) {
-                $result['temperature'] = ($tempF - 32) / 1.8;
+                $result['temperature'] = fahrenheitToCelsius($tempF);
                 if ($issCandidate) {
                     $sensorAlive = true;
                 }
@@ -296,7 +296,7 @@ class WeatherLinkV2Adapter {
             // like temp and humidity.
             $dewpointF = self::getFirstNumeric($dataFields, ['dew_point', 'dewpoint']);
             if ($dewpointF !== null) {
-                $result['dewpoint'] = ($dewpointF - 32) / 1.8;
+                $result['dewpoint'] = fahrenheitToCelsius($dewpointF);
                 if ($issCandidate) {
                     $sensorAlive = true;
                 }
@@ -322,7 +322,7 @@ class WeatherLinkV2Adapter {
                 'wind_speed_10_min_avg'
             ]);
             if ($windMph !== null) {
-                $result['wind_speed'] = (int)round($windMph * 0.868976);
+                $result['wind_speed'] = (int)round(mphToKnots($windMph));
                 if ($issCandidate) {
                     $sensorAlive = true;
                 }
@@ -353,7 +353,7 @@ class WeatherLinkV2Adapter {
                 'wind_gust_10_min'
             ]);
             if ($gustMph !== null) {
-                $gustKts = (int)round($gustMph * 0.868976);
+                $gustKts = (int)round(mphToKnots($gustMph));
                 $result['gust_speed'] = $gustKts;
                 $result['peak_gust'] = $gustKts;
                 if ($issCandidate) {
