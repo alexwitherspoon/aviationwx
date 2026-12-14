@@ -1686,8 +1686,16 @@ jobs:
             # This modularizes cleanup logic and keeps the workflow concise
             if [ -f scripts/deploy-docker-cleanup.sh ]; then
               echo "Running Docker cleanup script..."
-              chmod +x scripts/deploy-docker-cleanup.sh
-              ./scripts/deploy-docker-cleanup.sh || echo "Warning: Docker cleanup script failed; continuing deploy (best-effort)"
+              # Best-effort like the run itself: under set -e a failed chmod
+              # would abort the deploy and roll back a healthy server. If the
+              # chmod fails on a file that is not executable, run it through
+              # bash anyway so a full disk still gets cleaned.
+              chmod +x scripts/deploy-docker-cleanup.sh || echo "Warning: chmod on cleanup script failed; continuing deploy (best-effort)"
+              if [ -x scripts/deploy-docker-cleanup.sh ]; then
+                ./scripts/deploy-docker-cleanup.sh || echo "Warning: Docker cleanup script failed; continuing deploy (best-effort)"
+              else
+                bash scripts/deploy-docker-cleanup.sh || echo "Warning: Docker cleanup script failed; continuing deploy (best-effort)"
+              fi
             else
               echo "⚠️  Cleanup script not found, running basic cleanup..."
               docker builder prune -f --filter "until=24h" || true
