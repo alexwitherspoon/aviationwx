@@ -82,7 +82,7 @@ make config-check
 # Test mode: NO
 # Mock mode: YES (external services will be mocked)
 # Production: NO
-# Airports: 5 (kspb, kczk, kpfc, cust, 4or9)
+# Airports: 6 (kspb, kczk, kpfc, cust, 2id3...)
 ```
 
 Maintainers with production secrets can validate the ProFTPD upload daemon after containers are running:
@@ -254,11 +254,12 @@ make restart
 ### Missing airports.json
 
 ```bash
-# Copy from example
-cp airports.json.example airports.json
+# Generate config/airports.json from the example
+# (mock mode activates automatically; a fresh bridge api_key is generated)
+make config-example
 
-# Edit with real credentials
-nano airports.json
+# Swap in your own credentials if you have them
+nano config/airports.json
 
 # Restart
 make restart

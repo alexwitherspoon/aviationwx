@@ -18,12 +18,11 @@ This project adheres to a Code of Conduct that all contributors are expected to 
 
 Quick start:
 ```bash
-# Copy configuration template
-cp config/airports.json.example config/airports.json
+# Generate config/airports.json from the example (mock mode, fresh bridge api_key)
+make config-example
 
-# Edit with test credentials (never commit real credentials)
-# Then start Docker
-make up
+# Start the dev environment (build, up, logs)
+make dev
 ```
 
 ## How to Contribute

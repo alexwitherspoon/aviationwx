@@ -34,7 +34,8 @@ if ($config === null) {
     exit(2);
 }
 
-$airports = array_keys($config['airports'] ?? []);
+// Match runtime iteration, which skips non-array airport entries.
+$airports = array_keys(array_filter($config['airports'] ?? [], 'is_array'));
 $preview = implode(', ', array_slice($airports, 0, 5));
 if (count($airports) > 5) {
     $preview .= '...';

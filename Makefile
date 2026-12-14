@@ -3,7 +3,7 @@
 #
 # SETUP OPTIONS:
 #   With Secrets (maintainers):  Configure docker-compose.override.yml to mount secrets
-#   Without Secrets (contrib.):  cp config/airports.json.example config/airports.json
+#   Without Secrets (contrib.):  make config-example
 #                                Mock mode auto-activates for development
 #
 # See docs/LOCAL_SETUP.md and docs/TESTING.md for complete documentation.
@@ -68,9 +68,21 @@ config-example: ## Copy example config for local development (mock mode)
 		echo "⚠️  config/airports.json already exists"; \
 		echo "   Remove it first if you want to reset: rm config/airports.json"; \
 	else \
-		cp config/airports.json.example config/airports.json; \
-		KEY=$$(php scripts/generate-bridge-api-key.php); \
-		php -r '$$path=$$argv[1]; $$key=$$argv[2]; $$placeholder="awxb_EXAMPLEDONOTUSE000000000000000000000000000000000"; $$raw=file_get_contents($$path); if ($$raw===false || strpos($$raw, $$placeholder)===false) { fwrite(STDERR, "ERROR: example bridge api_key placeholder missing\n"); exit(1);} file_put_contents($$path, str_replace($$placeholder, $$key, $$raw));' config/airports.json "$$KEY"; \
+		if ! command -v php >/dev/null 2>&1; then \
+			echo "❌ ERROR: php not found on PATH; generating the bridge api_key needs the PHP CLI."; \
+			echo "   Install it: sudo apt install php-cli (Debian/Ubuntu) or brew install php (macOS)."; \
+			echo "   No PHP? Manual fallback: cp config/airports.json.example config/airports.json"; \
+			echo "   (mock mode works with the example placeholder key). Details: docs/LOCAL_SETUP.md"; \
+			exit 1; \
+		fi; \
+		cp config/airports.json.example config/airports.json || { echo "❌ ERROR: could not copy config/airports.json.example"; exit 1; }; \
+		KEY=$$(php scripts/generate-bridge-api-key.php) || { echo "❌ ERROR: bridge api_key generation failed"; rm -f config/airports.json; exit 1; }; \
+		if [ -z "$$KEY" ]; then \
+			echo "❌ ERROR: bridge api_key generation returned an empty key"; \
+			rm -f config/airports.json; \
+			exit 1; \
+		fi; \
+		php -r '$$path=$$argv[1]; $$key=$$argv[2]; $$placeholder="awxb_EXAMPLEDONOTUSE000000000000000000000000000000000"; $$raw=file_get_contents($$path); if ($$raw===false || strpos($$raw, $$placeholder)===false) { fwrite(STDERR, "ERROR: example bridge api_key placeholder missing\n"); exit(1);} file_put_contents($$path, str_replace($$placeholder, $$key, $$raw));' config/airports.json "$$KEY" || { echo "❌ ERROR: could not substitute the bridge api_key placeholder"; rm -f config/airports.json; exit 1; }; \
 		echo "✓ Created config/airports.json from example"; \
 		echo "  Generated a fresh bridges[].api_key (do not commit it)"; \
 		echo "  Mock mode will auto-activate (test API keys detected)"; \
