@@ -117,10 +117,12 @@ final class SchedulerDrainWiringContractTest extends TestCase
             'Drain in-flight workers immediately before recreate',
             $workflow
         );
-        // Clear markers on the shared host cache mount (no host PHP).
+        // Clear markers on the shared host cache mount (no host PHP). The
+        // window has to cover the whole function body including its comment;
+        // 400 was too tight once the heredoc-escape rationale landed there.
         $clearPos = strpos($workflow, 'clear_deploy_drain_markers()');
         $this->assertNotFalse($clearPos);
-        $clearChunk = substr($workflow, $clearPos, 400);
+        $clearChunk = substr($workflow, $clearPos, 600);
         $this->assertStringContainsString('rm -f', $clearChunk);
         $this->assertStringContainsString('deploy-drain.flag', $clearChunk);
         $this->assertStringNotContainsString('command -v php', $clearChunk);

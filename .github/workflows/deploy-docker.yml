@@ -1532,8 +1532,12 @@ jobs:
 
           clear_deploy_drain_markers() {
             # Shared host mount; no host PHP. Entrypoint also clears on successful recreate.
-            CACHE_DIR="${AVIATIONWX_CACHE_DIR:-/tmp/aviationwx-cache}"
-            rm -f "${CACHE_DIR}/deploy-drain.flag" "${CACHE_DIR}/deploy-drain.done" 2>/dev/null || true
+            # Keep the dollar escapes: this heredoc is unquoted, so the runner
+            # expands bare dollar signs before sending (issue #478). Unescaped,
+            # the rm targets /deploy-drain.flag instead and the markers
+            # survive every deploy.
+            CACHE_DIR="\${AVIATIONWX_CACHE_DIR:-/tmp/aviationwx-cache}"
+            rm -f "\${CACHE_DIR}/deploy-drain.flag" "\${CACHE_DIR}/deploy-drain.done" 2>/dev/null || true
           }
           
           # Always do a full, cache-busted rebuild so the baked app code matches the
@@ -1570,8 +1574,9 @@ jobs:
           fi
 
           # If compose was a no-op, entrypoint never cleared markers - unstick the live scheduler.
-          if [ -f "${AVIATIONWX_CACHE_DIR:-/tmp/aviationwx-cache}/deploy-drain.flag" ] \
-            || [ -f "${AVIATIONWX_CACHE_DIR:-/tmp/aviationwx-cache}/deploy-drain.done" ]; then
+          # Dollar escapes keep the host's AVIATIONWX_CACHE_DIR live (issue #478).
+          if [ -f "\${AVIATIONWX_CACHE_DIR:-/tmp/aviationwx-cache}/deploy-drain.flag" ] \
+            || [ -f "\${AVIATIONWX_CACHE_DIR:-/tmp/aviationwx-cache}/deploy-drain.done" ]; then
             echo "Deploy drain markers still present after compose - clearing for live scheduler"
             clear_deploy_drain_markers
           fi
