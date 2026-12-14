@@ -28,6 +28,19 @@ fi
 # Handle airports.json fallback for local development
 # Production: airports.json is mounted from /home/aviationwx/airports.json (must exist)
 # Local: If airports.json doesn't exist, create it from fallback sources (example > test fixture)
+if [ -d "${CONFIG_FILE}" ]; then
+    # A bind mount whose host source does not exist gets created as a directory.
+    # That directory can never become a config file from inside the container,
+    # and every fallback copy below fails against it, so fail here with the fix.
+    echo "❌ ERROR: ${CONFIG_FILE} is a directory, not a file" >&2
+    echo "   This happens when a bind mount's host source did not exist at" >&2
+    echo "   'docker compose up' time: Docker created a directory there." >&2
+    echo "   Fix: create the file on the host (from the repo root, run" >&2
+    echo "   'make config-example', or place your own airports.json at the" >&2
+    echo "   mount source), then start the container again." >&2
+    exit 1
+fi
+
 if [ ! -f "${CONFIG_FILE}" ]; then
     echo "airports.json not found in config directory, checking for fallback sources..."
     
@@ -57,13 +70,31 @@ if [ ! -f "${CONFIG_FILE}" ]; then
         chown root:www-data "${CONFIG_FILE}" 2>/dev/null || true
         echo "✓ Created airports.json from fallback source"
     else
-        echo "⚠️  Warning: airports.json not found and could not create from fallback sources"
-        echo "  Expected locations:"
-        echo "    - ${CONFIG_FILE} (mounted or should be created)"
-        echo "    - ${EXAMPLE_FILE} (fallback)"
-        echo "    - ${TEST_FILE} (fallback)"
-        echo "  Container will continue, but application may fail without valid config"
+        echo "❌ ERROR: no usable airports.json configuration found" >&2
+        echo "   Looked for: ${CONFIG_FILE}" >&2
+        echo "   Fallback sources tried (neither could be copied into place):" >&2
+        echo "     - ${EXAMPLE_FILE} (image example config)" >&2
+        echo "     - ${TEST_FILE} (test fixture)" >&2
+        echo "   Refusing to start a site with no airports." >&2
+        echo "   Options:" >&2
+        echo "     - From the repo root: make config-example (mock mode)" >&2
+        echo "     - Or point CONFIG_PATH and the matching bind mount at" >&2
+        echo "       your own airports.json. See docs/LOCAL_SETUP.md." >&2
+        exit 1
     fi
+fi
+
+# cron.d files do not inherit the container environment. Sync the crontab's
+# CONFIG_PATH with the resolved config path so cron jobs read the same
+# airports.json the web app does. The baked crontab carried a hardcoded
+# secrets path that local and production mounts do not use.
+CRON_FILE="/etc/cron.d/aviationwx-cron"
+if [ -f "${CRON_FILE}" ] && grep -q "^CONFIG_PATH=" "${CRON_FILE}"; then
+    awk -v p="${CONFIG_FILE}" '
+        /^CONFIG_PATH=/ { print "CONFIG_PATH=" p; next }
+        { print }
+    ' "${CRON_FILE}" > "${CRON_FILE}.tmp" && mv "${CRON_FILE}.tmp" "${CRON_FILE}" && chmod 0644 "${CRON_FILE}"
+    echo "✓ Crontab CONFIG_PATH synced to ${CONFIG_FILE}"
 fi
 
 # Apply optional runtime PHP ini overrides. Compose files pass these through
