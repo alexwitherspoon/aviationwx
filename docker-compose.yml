@@ -1,0 +1,21 @@
+# AviationWX root compose entry point.
+#
+# `docker compose up` from the repo root boots the app via
+# docker/docker-compose.yml, which mounts config/airports.json into the
+# container. Create that file first:
+#
+#   make config-example
+#
+# If config/airports.json does not exist, Docker creates the mount source as
+# an empty directory and the container serves no airports. Create the file
+# first; see docs/LOCAL_SETUP.md for the full entry-point options.
+#
+# For live-reload development (source mounts, secrets paths) use the Makefile
+# path instead: copy docker/docker-compose.override.yml.example to
+# docker/docker-compose.override.yml, then `make dev`. That override also
+# documents how to expose the FTP/SFTP upload ports for camera fleets.
+
+name: aviationwx
+
+include:
+  - docker/docker-compose.yml
