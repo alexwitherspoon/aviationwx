@@ -405,7 +405,41 @@ class RunwayFusionWorkerTest extends TestCase
         $this->assertArrayHasKey('42b', $artifact['airports']);
         $this->assertArrayNotHasKey('emptyfield', $artifact['airports']);
 
-        $log = (string) file_get_contents($logDir . '/app.log');
+        $logPath = $logDir . '/app.log';
+        $this->assertFileExists($logPath, 'the worker must produce its structured log');
+        $log = (string) file_get_contents($logPath);
+
+        // Positive control first: the build published, so the worker logs
+        // 'wrote artifact' with the airport count. Without this the negative
+        // assertions below pass vacuously on a missing or empty log (a broken
+        // AVIATIONWX_LOG_DIR would hide every entry). The count also proves
+        // the sourceless airport was skipped: one of two configured airports.
+        $built = $this->findLogEntry($log, 'runway_fusion: wrote artifact');
+        $this->assertIsArray($built, 'the successful build must be logged');
+        $this->assertSame('info', $built['level']);
+        $this->assertSame(1, $built['context']['airport_count']);
+
+        // The substring checks only forbid two literals: a log line for the
+        // null airport that names neither would slip through. Pin the whole
+        // message set instead. The success path legitimately logs the config
+        // load (the publish seam re-reads the config to re-verify the bytes,
+        // so it appears twice) plus the artifact write; any other message
+        // means the null path started talking.
+        $lines = array_values(array_filter(
+            explode("\n", $log),
+            static fn (string $line): bool => trim($line) !== ''
+        ));
+        $allowed = ['config loaded', 'runway_fusion: wrote artifact'];
+        foreach ($lines as $line) {
+            $entry = json_decode($line, true);
+            $this->assertIsArray($entry, "log line must be JSON: {$line}");
+            $this->assertContains(
+                $entry['message'] ?? null,
+                $allowed,
+                "unexpected log entry for the sourceless run: {$line}"
+            );
+        }
+
         $this->assertStringNotContainsString('airport build failed', $log);
         $this->assertStringNotContainsString('emptyfield', $log);
     }
