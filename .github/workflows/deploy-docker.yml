@@ -165,48 +165,12 @@ jobs:
                 return;
               }
               
-              const deployWorkflowPath = '.github/workflows/deploy-docker.yml';
-              const currentRunId = context.runId;
-              
-              // Check for active deployments of the SAME commit (concurrency handles different commits)
-              const allDeployRuns = await github.rest.actions.listWorkflowRuns({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: deployWorkflowPath,
-                per_page: 20
-              });
-              
-              const otherRuns = allDeployRuns.data.workflow_runs.filter(run => run.id !== currentRunId);
-              
-              // Check for active deployments of the same commit
-              const activeDeploysSameCommit = otherRuns.filter(run => 
-                (run.status === 'in_progress' || run.status === 'queued') &&
-                run.head_sha === commitSha
-              );
-              
-              if (activeDeploysSameCommit.length > 0) {
-                core.info(`⏭️  Skipping deployment - another deployment for commit ${commitSha.substring(0, 7)} is already active`);
-                core.info(`   This prevents duplicate deployments of the same commit`);
-                core.setOutput('qa-success', 'false');
-                return;
-              }
-              
-              // Check for recent successful deployment of the same commit (within 5 minutes)
-              const now = Date.now();
-              const recentSuccessfulDeploys = otherRuns.filter(run => {
-                if (run.status !== 'completed' || run.conclusion !== 'success') return false;
-                if (run.head_sha !== commitSha) return false;  // Only check same commit
-                const completedAt = new Date(run.updated_at || run.created_at).getTime();
-                const ageMinutes = (now - completedAt) / (1000 * 60);
-                return ageMinutes < 5;
-              });
-              
-              if (recentSuccessfulDeploys.length > 0) {
-                core.info(`⏭️  Skipping deployment - commit ${commitSha.substring(0, 7)} was recently deployed`);
-                core.setOutput('qa-success', 'false');
-                return;
-              }
-              
+              // No dedup here on purpose. A run record's head_sha is the branch tip at
+              // run-creation time, not the commit this run deploys, so matching on it
+              // skips real deploys when merges land back to back (#488). The concurrency
+              // group (deploy-production, cancel-in-progress: false) already serializes
+              // deploys, and duplicate deploys of the same commit are idempotent, so a
+              // queued duplicate deploys again instead of silently skipping.
               core.info(`✓ All checks passed - ready to deploy commit ${commitSha.substring(0, 7)}`);
               core.setOutput('qa-success', 'true');
               core.setOutput('skip-checks', 'false');
