@@ -63,8 +63,15 @@ runways-cache-reset: ## Reset runway cache (delete and regenerate)
 config-check: ## Validate current configuration and show mock mode status
 	@php scripts/config-check.php
 
-config-example: ## Copy example config for local development (mock mode)
-	@if [ -f config/airports.json ]; then \
+config-example: ## Create config/airports.json from the example (mock mode, fresh bridge api_key)
+	@if [ -d config/airports.json ]; then \
+		echo "❌ ERROR: config/airports.json is a directory, not a file."; \
+		echo "   This happens when 'docker compose up' ran before the file"; \
+		echo "   existed: Docker created the mount source as a directory."; \
+		echo "   Fix: sudo rm -rf config/airports.json (Docker creates it"; \
+		echo "   root-owned), then re-run 'make config-example'."; \
+		exit 1; \
+	elif [ -f config/airports.json ]; then \
 		echo "⚠️  config/airports.json already exists"; \
 		echo "   Remove it first if you want to reset: rm config/airports.json"; \
 	else \
@@ -82,7 +89,7 @@ config-example: ## Copy example config for local development (mock mode)
 			rm -f config/airports.json; \
 			exit 1; \
 		fi; \
-		php -r '$$path=$$argv[1]; $$key=$$argv[2]; $$placeholder="awxb_EXAMPLEDONOTUSE000000000000000000000000000000000"; $$raw=file_get_contents($$path); if ($$raw===false || strpos($$raw, $$placeholder)===false) { fwrite(STDERR, "ERROR: example bridge api_key placeholder missing\n"); exit(1);} file_put_contents($$path, str_replace($$placeholder, $$key, $$raw));' config/airports.json "$$KEY" || { echo "❌ ERROR: could not substitute the bridge api_key placeholder"; rm -f config/airports.json; exit 1; }; \
+		php -r '$$path=$$argv[1]; $$key=$$argv[2]; $$placeholder="awxb_EXAMPLEDONOTUSE000000000000000000000000000000000"; $$raw=file_get_contents($$path); if ($$raw===false || strpos($$raw, $$placeholder)===false) { fwrite(STDERR, "ERROR: example bridge api_key placeholder missing\n"); exit(1);} if (file_put_contents($$path, str_replace($$placeholder, $$key, $$raw))===false) { fwrite(STDERR, "ERROR: could not write the substituted config\n"); exit(1);}' config/airports.json "$$KEY" || { echo "❌ ERROR: could not substitute the bridge api_key placeholder"; rm -f config/airports.json; exit 1; }; \
 		echo "✓ Created config/airports.json from example"; \
 		echo "  Generated a fresh bridges[].api_key (do not commit it)"; \
 		echo "  Mock mode will auto-activate (test API keys detected)"; \

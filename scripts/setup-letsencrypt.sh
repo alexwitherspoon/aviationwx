@@ -9,7 +9,9 @@
 
 set -e
 
-DOMAIN="${LETSENCRYPT_DOMAIN:-}"
+# Domains never contain whitespace, so strip it here: a whitespace-only
+# LETSENCRYPT_DOMAIN then reads as unset and the check below fails closed.
+DOMAIN="${LETSENCRYPT_DOMAIN//[[:space:]]/}"
 EMAIL="${LETSENCRYPT_EMAIL:-admin@aviationwx.org}"
 CERT_DIR="/etc/letsencrypt/live/$DOMAIN"
 WEBROOT="/var/www/html"
@@ -20,7 +22,7 @@ log_message() {
 }
 
 if [ -z "$DOMAIN" ]; then
-    log_message "ERROR: LETSENCRYPT_DOMAIN is not set"
+    log_message "ERROR: LETSENCRYPT_DOMAIN is not set or blank"
     log_message "Usage: LETSENCRYPT_DOMAIN=<domain> [LETSENCRYPT_EMAIL=<email>] $0"
     exit 1
 fi

@@ -4,15 +4,61 @@ Complete guide for setting up AviationWX.org for local development and testing.
 
 ## Prerequisites
 
-- **Docker Desktop** (Mac/Windows) or **Docker + Docker Compose** (Linux)
+- **Docker Desktop** (Mac/Windows) or **Docker + Docker Compose** (Linux).
+  Docker Compose v2.20.0 or newer: the root `docker-compose.yml` entry point
+  uses `include:`. Check yours with `docker compose version`.
 - **Git** installed
+- **PHP CLI** for `make config-example` (Debian/Ubuntu: `sudo apt install
+  php-cli`, macOS: `brew install php`). The app runs inside the container;
+  the host only needs PHP for that one step, and the target prints a manual
+  fallback if it is missing.
 - **Text editor** for configuration files
+
+## Entry Points
+
+Two Docker entry points, two different jobs:
+
+- **Root compose** (`docker compose up` from the repo root): the quick
+  self-host path. It includes `docker/docker-compose.yml`, builds the image,
+  and mounts `config/airports.json` into the container. Create that file
+  first with `make config-example`; if it is missing, Docker creates the
+  mount source as an empty directory and the container refuses to start.
+- **Makefile flows** (`make up`, `make dev`): the local development stack
+  with its own project names (`aviationwx-local`), the optional secrets
+  override (Option B below), and live-reload source mounts.
+
+Do not run the root compose on a host that already runs the production
+stack: both share the `aviationwx` project, container, and image names, and
+compose would treat the running prod container as part of this project.
 
 ## Quick Start
 
 There are two setup paths depending on your access level:
 
-### Option A: With Production Config (Maintainers)
+### Option A: With Mock Data (Contributors)
+
+For developers without access to production secrets:
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/alexwitherspoon/aviationwx.git
+cd aviationwx
+
+# 2. Copy example config (mock mode auto-activates)
+make config-example
+# Or manually: cp config/airports.json.example config/airports.json
+
+# 3. Start development server
+make dev
+```
+
+**Mock mode** automatically activates because the example config contains `test_` API keys and `example.com` URLs. In mock mode:
+- Weather data returns simulated values
+- Webcams display placeholder images with airport ID
+- All UI features work for development
+- No real API calls are made
+
+### Option B: With Production Config (Maintainers)
 
 For developers with access to the secrets repository:
 
@@ -47,29 +93,6 @@ make dev
 ```
 
 This setup uses real API keys, real webcam sources, and partner logos. Luminance metadata for contrast-aware partner tiles is written to the writable cache (`cache/partners/lum/`), not beside files on the read-only `partner-logos` mount.
-
-### Option B: With Mock Data (Contributors)
-
-For developers without access to production secrets:
-
-```bash
-# 1. Clone the repository
-git clone https://github.com/alexwitherspoon/aviationwx.git
-cd aviationwx
-
-# 2. Copy example config (mock mode auto-activates)
-make config-example
-# Or manually: cp config/airports.json.example config/airports.json
-
-# 3. Start development server
-make dev
-```
-
-**Mock mode** automatically activates because the example config contains `test_` API keys and `example.com` URLs. In mock mode:
-- Weather data returns simulated values
-- Webcams display placeholder images with airport ID
-- All UI features work for development
-- No real API calls are made
 
 ### Verify Your Setup
 
