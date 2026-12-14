@@ -20,6 +20,16 @@ log() {
     echo "${TIMESTAMP} ${LOG_PREFIX} $1"
 }
 
+# Add an image ID to the keep set, skipping duplicates so each protected image
+# is logged and counted once.
+add_keep_id() {
+    [ -n "$1" ] || return 0
+    case " $keep_ids " in
+        *" $1 "*) return 0 ;;
+    esac
+    keep_ids="$keep_ids $1"
+}
+
 log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 log "Weekly Docker Cleanup - Removing unused resources"
 log "Keeping current image + newest rollback image"
@@ -65,7 +75,21 @@ log "━━━━━━━━━━━━━━━━━━━━━━━━━
 # to an image ID; an unresolvable tag is treated the same way, because the tag
 # came from the daemon's own image list and an empty lookup means a transient
 # error or a tag removed in between. Deleting blind could take the rollback
-# image with it.
+# image with it. aviationwx:latest is fail-closed the same way: if it will not
+# resolve, the run skips removal, because the edge does not pull from a
+# registry and deleting the only local copy of the current image is
+# unrecoverable.
+#
+# Running-container images are protected by the exact image ID each container
+# runs (docker inspect), not by the ref docker ps prints. Compose uses a bare
+# ref (image: aviationwx), and `docker images -q <bare ref>` returns every
+# image in that repo, so head -1 can protect the wrong one.
+#
+# Overlap note (issue #485 review): this cron (Sunday 02:00 UTC) can overlap a
+# deploy's cleanup step. Both protect the same invariant (current + newest
+# rollback), and the daemon refuses to remove an image a running container
+# references, so interleaving can delay a reclamation to the next run; it
+# cannot take the current or rollback image.
 skip_image_cleanup=false
 skip_reason=""
 if rollback_tags=$(docker images --filter "reference=aviationwx:rollback-*" --format '{{.Tag}}' 2>/dev/null); then
@@ -83,31 +107,57 @@ if [ "$skip_image_cleanup" = "false" ] && [ -n "$newest_rollback" ]; then
     fi
 fi
 
+# aviationwx:latest must resolve too. An empty lookup here means a transient
+# daemon error or the tag is gone; either way we cannot confirm the current
+# image is protected, and the edge does not pull from a registry, so skipping
+# removal this run is the safe posture (issue #485).
+latest_id=$(docker images -q "aviationwx:latest" 2>/dev/null | head -1 || true)
+if [ "$skip_image_cleanup" = "false" ] && [ -z "$latest_id" ]; then
+    skip_image_cleanup=true
+    skip_reason="Could not resolve aviationwx:latest image ID"
+fi
+
 if [ "$skip_image_cleanup" = "true" ]; then
     log "⚠️  ${skip_reason}; skipping unused-image removal"
     log "⚠️  Removing images while the rollback image is unresolved risks breaking automatic rollback (issue #485)"
 else
-    keep_refs=$(
-        {
-            docker ps --format '{{.Image}}' 2>/dev/null || true
-            echo "aviationwx:latest"
-            if [ -n "$newest_rollback" ]; then
-                echo "aviationwx:${newest_rollback}"
-            fi
-        } | sort -u
-    )
-
     keep_ids=""
-    while read -r ref; do
-        [ -n "$ref" ] || continue
-        img_id=$(docker images -q "$ref" 2>/dev/null | head -1 || true)
-        if [ -n "$img_id" ]; then
-            keep_ids="$keep_ids $img_id"
-            log "Keeping image: $ref ($img_id)"
+
+    # Running containers: protect the exact image each one runs, resolved by
+    # image ID via docker inspect. The ref docker ps prints can be a bare repo
+    # name that maps to several images, so resolving it can protect the wrong
+    # one; inspecting the container returns the image it actually runs.
+    while read -r cid; do
+        [ -n "$cid" ] || continue
+        full_id=$(docker inspect -f '{{.Image}}' "$cid" 2>/dev/null || true)
+        full_id=${full_id#sha256:}
+        if [ -n "$full_id" ]; then
+            short_id=${full_id:0:12}
+            add_keep_id "$short_id"
+            log "Keeping image (running container ${cid:0:12}): ${short_id}"
+        else
+            # Unexpected but not fatal: the daemon refuses to remove an image in
+            # use by a running container, so it cannot be forced away this run.
+            log "⚠️  Could not resolve image for running container ${cid:0:12}; the running container still blocks its removal"
         fi
-    done <<< "$keep_refs"
+    done < <(docker ps -q 2>/dev/null)
+
+    # Current deploy image, kept even if the stack is stopped. latest_id is
+    # already resolved and non-empty here, since the run skips otherwise.
+    add_keep_id "$latest_id"
+    log "Keeping image: aviationwx:latest ($latest_id)"
+
+    # Newest rollback image, already verified to resolve above.
+    if [ -n "$newest_rollback" ]; then
+        rollback_id=$(docker images -q "aviationwx:${newest_rollback}" 2>/dev/null | head -1 || true)
+        if [ -n "$rollback_id" ]; then
+            add_keep_id "$rollback_id"
+            log "Keeping image: aviationwx:${newest_rollback} ($rollback_id)"
+        fi
+    fi
 
     removed=0
+    failed=0
     while read -r img_id; do
         [ -n "$img_id" ] || continue
         case " $keep_ids " in
@@ -122,10 +172,15 @@ else
             removed=$((removed + 1))
         else
             log "⚠️  Could not remove image: $img_id ($rmi_out)"
+            failed=$((failed + 1))
         fi
     done < <(docker images -q 2>/dev/null | sort -u)
 
-    log "✓ Image cleanup complete: $removed unused image(s) removed"
+    if [ "$failed" -gt 0 ]; then
+        log "⚠️  Image cleanup finished: $removed removed, $failed could not be removed (see warnings above)"
+    else
+        log "✓ Image cleanup complete: $removed unused image(s) removed"
+    fi
 fi
 
 log ""
