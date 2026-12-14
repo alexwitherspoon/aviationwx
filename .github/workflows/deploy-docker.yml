@@ -711,10 +711,11 @@ jobs:
           # silently skip the rest of this script while still exiting 0 (issue
           # #476). The STEP_COMPLETE sentinel proves the script ran to completion.
           set -o pipefail
-          ssh ${{ secrets.USER }}@${{ secrets.HOST }} bash -s << 'EOF' "$(printf '%q' "$PREVIOUS_COMMIT_SHA")" | tee "$RUNNER_TEMP/tag-state.log"
+          ssh ${{ secrets.USER }}@${{ secrets.HOST }} bash -s << 'EOF' "$(printf '%q' "$PREVIOUS_COMMIT_SHA")" "$(printf '%q' "$GITHUB_RUN_ID")" | tee "$RUNNER_TEMP/tag-state.log"
           {
           set -euo pipefail
           PREVIOUS_COMMIT_SHA="$1"
+          RUN_ID="$2"
           cd ~/aviationwx
           
           # Use persistent location for rollback state (survives reboots)
@@ -744,6 +745,7 @@ jobs:
           ROLLBACK_STATE=$(cat << STATE_JSON
           {
             "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "run_id": "${RUN_ID}",
             "image": "${CURRENT_IMAGE}",
             "commit_sha": "${CURRENT_SHA}",
             "previous_commit_sha": "${PREVIOUS_COMMIT_SHA}",
@@ -2286,7 +2288,19 @@ jobs:
             echo "Manual intervention required"
             exit 1
           fi
-          
+
+          # Gate on run ownership: the state file must have been written by this
+          # run's tag-state step. A file from an older run (or one written before
+          # run_id existed) means this run failed before it touched the server,
+          # and restoring the old state would downgrade a healthy box (#479).
+          STATE_RUN_ID=$(echo "$ROLLBACK_STATE" | jq -r '.run_id // ""')
+          if [ "$STATE_RUN_ID" != "${GITHUB_RUN_ID}" ]; then
+            echo "⏭️  Skipping rollback: state file was written by run '${STATE_RUN_ID:-none}', not run ${GITHUB_RUN_ID}"
+            echo "   tag-state did not complete in this run, so this deploy never touched the server."
+            echo "   Leaving the current deployment alone. This run still fails; see the earlier step for the cause."
+            exit 0
+          fi
+
           ROLLBACK_TAG=$(echo "$ROLLBACK_STATE" | jq -r '.rollback_tag // "null"')
           PREVIOUS_SHA=$(echo "$ROLLBACK_STATE" | jq -r '.commit_sha // "unknown"')
           PREVIOUS_COMMIT_SHA=$(echo "$ROLLBACK_STATE" | jq -r '.previous_commit_sha // ""')
