@@ -485,6 +485,89 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         }
     }
 
+    public function testCheckRunwayFusionHealth_OutsideTestMode_DelegatesToCachedVerdict(): void
+    {
+        if (!function_exists('apcu_fetch') || !function_exists('apcu_enabled') || !apcu_enabled()) {
+            $this->markTestSkipped('APCu not available; the cached path cannot run here');
+        }
+
+        // The production caller branches on isTestMode(): test mode computes
+        // directly, everything else delegates to the cached verdict. Under
+        // PHPUnit the bootstrap pins CONFIG_PATH to the .test fixture, so the
+        // delegation line never runs unless the markers are lifted here. Lift
+        // all of them: on CI the CI/GITHUB_ACTIONS branch re-checks the
+        // default config's contents, and the workflow fills it with test
+        // fixtures that would flip isTestMode() back on.
+        $markers = ['CONFIG_PATH', 'APP_ENV', 'CI', 'GITHUB_ACTIONS'];
+        $prior = [];
+        foreach ($markers as $name) {
+            $prior[$name] = getenv($name);
+        }
+
+        $apcuKey = null;
+        $tmpConfig = null;
+        try {
+            foreach ($markers as $name) {
+                putenv($name);
+            }
+            // Point CONFIG_PATH at a real temp file so the config resolves
+            // everywhere, and record a sentinel digest in the artifact below.
+            // A delegation that drops the caller's sha then falls back to
+            // hashing the temp file, mismatches the sentinel, and degrades:
+            // the verdict comparison catches it. Without a resolvable config
+            // both shas would hit the 'unresolvable' gate identically and the
+            // comparison would pass no matter what.
+            $tmpConfig = tempnam(sys_get_temp_dir(), 'rf-deleg-');
+            $this->assertNotFalse($tmpConfig, 'could not create the temp config');
+            file_put_contents($tmpConfig, '{"airports":{}}');
+            putenv('CONFIG_PATH=' . $tmpConfig);
+
+            $this->assertFalse(isTestMode(), 'markers lifted; the delegation branch must run');
+
+            // Write the artifact and derive the expected key inside the
+            // lifted window: the key derivation and the production call both
+            // resolve the config through the same (now lifted) path, so the
+            // keys match whatever this environment resolves to.
+            $configSha = str_repeat('b', 64);
+            $this->writeArtifact([
+                'inputs' => array_merge($this->truthStamps(), ['config_sha' => $configSha]),
+            ]);
+            clearstatcache();
+            $apcuKey = 'cached_' . $this->currentHealthCacheKey();
+            @apcu_delete($apcuKey);
+
+            $h = checkRunwayFusionHealth($configSha);
+            $expected = computeRunwayFusionHealth($configSha);
+
+            // The verdict must have come through the cached path: stored
+            // under the key the four mtimes derive. A caller that computed
+            // directly would store nothing here.
+            $this->assertIsArray(apcu_fetch($apcuKey));
+            // And the delegation must pass the caller's arguments through:
+            // same verdict the direct compute produces for that digest. The
+            // operational anchor keeps a shared environmental degrade from
+            // passing the comparison vacuously.
+            $this->assertSame('operational', $h['status']);
+            $this->assertSame($expected['status'], $h['status']);
+            $this->assertSame($expected['message'], $h['message']);
+            $this->assertSame($expected['lastChanged'], $h['lastChanged']);
+        } finally {
+            foreach ($markers as $name) {
+                if ($prior[$name] === false) {
+                    putenv($name);
+                } else {
+                    putenv($name . '=' . $prior[$name]);
+                }
+            }
+            if (is_string($tmpConfig) && is_file($tmpConfig)) {
+                @unlink($tmpConfig);
+            }
+            if ($apcuKey !== null) {
+                @apcu_delete($apcuKey);
+            }
+        }
+    }
+
     // --- Fixtures and helpers ------------------------------------------------
 
     /**
