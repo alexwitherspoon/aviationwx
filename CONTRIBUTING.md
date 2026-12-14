@@ -21,8 +21,8 @@ Quick start:
 # Generate config/airports.json from the example (mock mode, fresh bridge api_key)
 make config-example
 
-# Start the dev environment (build, up, logs)
-make dev
+# Build and start the app (serves on http://localhost:8080)
+docker compose up
 ```
 
 ## How to Contribute

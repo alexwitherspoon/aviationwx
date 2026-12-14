@@ -24,8 +24,9 @@ Two Docker entry points, two different jobs:
   first with `make config-example`; if it is missing, Docker creates the
   mount source as an empty directory and the container refuses to start.
 - **Makefile flows** (`make up`, `make dev`): the local development stack
-  with its own project names (`aviationwx-local`), the optional secrets
-  override (Option B below), and live-reload source mounts.
+  with its own project names (`aviationwx-local`). Live-reload source
+  mounts come from the optional override file (Option B below); without
+  it, the flows run the built image as-is.
 
 Do not run the root compose on a host that already runs the production
 stack: both share the `aviationwx` project, container, and image names, and
@@ -48,8 +49,8 @@ cd aviationwx
 make config-example
 # Or manually: cp config/airports.json.example config/airports.json
 
-# 3. Start development server
-make dev
+# 3. Build and start the app (serves on http://localhost:8080)
+docker compose up
 ```
 
 **Mock mode** automatically activates because the example config contains `test_` API keys and `example.com` URLs. In mock mode:
@@ -57,6 +58,9 @@ make dev
 - Webcams display placeholder images with airport ID
 - All UI features work for development
 - No real API calls are made
+
+The root compose runs the built image, so code changes need a rebuild. For
+live reload while editing, see the Makefile flows under Entry Points above.
 
 ### Option B: With Production Config (Maintainers)
 
@@ -129,7 +133,7 @@ Visit in your browser:
 
 ```bash
 make help        # Show all available commands
-make init        # Create .env from env.example
+make init        # Create .env from config/env.example
 make config      # Generate config from .env
 make build       # Build Docker images
 make up          # Start containers
@@ -147,11 +151,10 @@ make clean       # Remove containers and cleanup
 
 | File | Purpose | Git Tracked? |
 |------|---------|--------------|
-| `env.example` | Template environment configuration | ✅ Yes |
 | `.env` | Your local environment config | ❌ No (.gitignore) |
-| `airports.json.example` | Template airport configuration | ✅ Yes |
-| `airports.json` | Your airport config with API keys | ❌ No (.gitignore) |
-| `config/` | Generated configs | ✅ Yes |
+| `config/env.example` | Template environment configuration | ✅ Yes |
+| `config/airports.json.example` | Template airport configuration | ✅ Yes |
+| `config/airports.json` | Your airport config with API keys | ❌ No (.gitignore) |
 
 ## Development Workflow
 
@@ -226,7 +229,7 @@ Default port is `8080`. To change:
 
 ### Local Development
 
-1. Edit `airports.json`:
+1. Edit `config/airports.json`:
    ```json
    {
      "airports": {
@@ -246,7 +249,7 @@ Default port is `8080`. To change:
 
 ### Production (Future)
 
-Same process, but edit `airports.json` on the server.
+Same process, but edit `config/airports.json` on the server.
 
 ## Troubleshooting
 
@@ -313,14 +316,16 @@ make up
 
 ```
 aviationwx.org/
-├── .env              # Your configuration (gitignored)
-├── airports.json     # Your API config (gitignored)
+├── .env                    # Your configuration (gitignored)
 # Cache directory (location depends on deployment - see [Deployment Guide](DEPLOYMENT.md) for production paths)
-├── docker-compose.yml
-├── Dockerfile
-├── Makefile          # Convenient commands
-├── config/           # Generated configs
+├── docker-compose.yml      # Root entry point (includes docker/docker-compose.yml)
+├── Makefile                # Convenient commands
+├── config/
+│   ├── airports.json       # Your API config (gitignored)
+│   ├── airports.json.example
 │   └── docker-config.sh
+├── docker/
+│   └── Dockerfile
 └── [application files...]
 ```
 

@@ -82,14 +82,14 @@ config-example: ## Create config/airports.json from the example (mock mode, fres
 			echo "   (mock mode works with the example placeholder key). Details: docs/LOCAL_SETUP.md"; \
 			exit 1; \
 		fi; \
-		cp config/airports.json.example config/airports.json || { echo "❌ ERROR: could not copy config/airports.json.example"; exit 1; }; \
+		cp config/airports.json.example config/airports.json || { rm -f config/airports.json; echo "❌ ERROR: could not copy config/airports.json.example"; exit 1; }; \
 		KEY=$$(php scripts/generate-bridge-api-key.php) || { echo "❌ ERROR: bridge api_key generation failed"; rm -f config/airports.json; exit 1; }; \
 		if [ -z "$$KEY" ]; then \
 			echo "❌ ERROR: bridge api_key generation returned an empty key"; \
 			rm -f config/airports.json; \
 			exit 1; \
 		fi; \
-		php -r '$$path=$$argv[1]; $$key=$$argv[2]; $$placeholder="awxb_EXAMPLEDONOTUSE000000000000000000000000000000000"; $$raw=file_get_contents($$path); if ($$raw===false || strpos($$raw, $$placeholder)===false) { fwrite(STDERR, "ERROR: example bridge api_key placeholder missing\n"); exit(1);} if (file_put_contents($$path, str_replace($$placeholder, $$key, $$raw))===false) { fwrite(STDERR, "ERROR: could not write the substituted config\n"); exit(1);}' config/airports.json "$$KEY" || { echo "❌ ERROR: could not substitute the bridge api_key placeholder"; rm -f config/airports.json; exit 1; }; \
+		php -r '$$path=$$argv[1]; $$key=$$argv[2]; $$placeholder="awxb_EXAMPLEDONOTUSE000000000000000000000000000000000"; require "./lib/bridge/keys.php"; $$raw=file_get_contents($$path); if ($$raw===false || strpos($$raw, $$placeholder)===false) { fwrite(STDERR, "ERROR: example bridge api_key placeholder missing\n"); exit(1);} if (!isValidBridgeApiKeyShape($$key)) { fwrite(STDERR, "ERROR: generated bridge api_key failed shape validation\n"); exit(1);} $$new=str_replace($$placeholder, $$key, $$raw); if (strpos($$new, $$placeholder)!==false) { fwrite(STDERR, "ERROR: placeholder survived substitution\n"); exit(1);} json_decode($$new, true); if (json_last_error()!==JSON_ERROR_NONE) { fwrite(STDERR, "ERROR: substituted config is not valid JSON\n"); exit(1);} if (file_put_contents($$path, $$new)===false) { fwrite(STDERR, "ERROR: could not write the substituted config\n"); exit(1);}' config/airports.json "$$KEY" || { echo "❌ ERROR: could not substitute the bridge api_key placeholder"; rm -f config/airports.json; exit 1; }; \
 		echo "✓ Created config/airports.json from example"; \
 		echo "  Generated a fresh bridges[].api_key (do not commit it)"; \
 		echo "  Mock mode will auto-activate (test API keys detected)"; \
