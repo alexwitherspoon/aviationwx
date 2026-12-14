@@ -35,9 +35,21 @@ if [ -d "${CONFIG_FILE}" ]; then
     echo "❌ ERROR: ${CONFIG_FILE} is a directory, not a file" >&2
     echo "   This happens when a bind mount's host source did not exist at" >&2
     echo "   'docker compose up' time: Docker created a directory there." >&2
-    echo "   Fix: create the file on the host (from the repo root, run" >&2
-    echo "   'make config-example', or place your own airports.json at the" >&2
-    echo "   mount source), then start the container again." >&2
+    echo "   Fix: remove the directory on the host first. For the default" >&2
+    echo "   self-host mount that is: sudo rm -rf config/airports.json" >&2
+    echo "   (Docker creates it root-owned, hence sudo). Then create the file:" >&2
+    echo "   from the repo root run 'make config-example', or place your own" >&2
+    echo "   airports.json at the mount source, and start the container again." >&2
+    exit 1
+fi
+
+# A FIFO, socket, or device file at CONFIG_FILE passes neither check above:
+# the fallback cp below would open the FIFO for writing and block forever,
+# since nothing inside the container ever reads it. Fail here instead.
+if [ -e "${CONFIG_FILE}" ] && [ ! -f "${CONFIG_FILE}" ]; then
+    echo "❌ ERROR: ${CONFIG_FILE} exists but is not a regular file" >&2
+    echo "   (FIFO, socket, or device). Replace it with a real" >&2
+    echo "   airports.json at the mount source, then start the container again." >&2
     exit 1
 fi
 
@@ -84,17 +96,46 @@ if [ ! -f "${CONFIG_FILE}" ]; then
     fi
 fi
 
+# The file exists and is a regular file; now make sure it parses. Malformed
+# JSON 500s every request at runtime with a generic "Failed to load config".
+# Catch it here instead, where the message can name the file and the parse
+# error. jq ships in the image (docker/Dockerfile) and the entrypoint already
+# uses it for port parsing.
+if ! parse_output=$(jq empty "${CONFIG_FILE}" 2>&1); then
+    echo "❌ ERROR: ${CONFIG_FILE} is not valid JSON" >&2
+    echo "   ${parse_output}" >&2
+    echo "   Fix the file on the host, then start the container again." >&2
+    exit 1
+fi
+
 # cron.d files do not inherit the container environment. Sync the crontab's
 # CONFIG_PATH with the resolved config path so cron jobs read the same
 # airports.json the web app does. The baked crontab carried a hardcoded
 # secrets path that local and production mounts do not use.
 CRON_FILE="/etc/cron.d/aviationwx-cron"
-if [ -f "${CRON_FILE}" ] && grep -q "^CONFIG_PATH=" "${CRON_FILE}"; then
-    awk -v p="${CONFIG_FILE}" '
-        /^CONFIG_PATH=/ { print "CONFIG_PATH=" p; next }
-        { print }
-    ' "${CRON_FILE}" > "${CRON_FILE}.tmp" && mv "${CRON_FILE}.tmp" "${CRON_FILE}" && chmod 0644 "${CRON_FILE}"
-    echo "✓ Crontab CONFIG_PATH synced to ${CONFIG_FILE}"
+if [ -f "${CRON_FILE}" ]; then
+    if grep -q "^CONFIG_PATH=" "${CRON_FILE}"; then
+        # A failed sync leaves cron reading the baked placeholder while the web
+        # app reads CONFIG_FILE: split-brain config with a success banner. Fail
+        # loudly instead. (Under set -e a bare && chain would skip to the echo
+        # whenever awk or mv failed, since only the last command of a chain is
+        # checked.)
+        if awk -v p="${CONFIG_FILE}" '
+            /^CONFIG_PATH=/ { print "CONFIG_PATH=" p; next }
+            { print }
+        ' "${CRON_FILE}" > "${CRON_FILE}.tmp" && mv "${CRON_FILE}.tmp" "${CRON_FILE}" && chmod 0644 "${CRON_FILE}"; then
+            echo "✓ Crontab CONFIG_PATH synced to ${CONFIG_FILE}"
+        else
+            rm -f "${CRON_FILE}.tmp"
+            echo "❌ ERROR: failed to sync CONFIG_PATH in ${CRON_FILE}" >&2
+            echo "   Cron jobs may read a different config than the web app." >&2
+            echo "   Refusing to start. Check that ${CRON_FILE} is writable." >&2
+            exit 1
+        fi
+    else
+        echo "⚠️  Warning: ${CRON_FILE} has no CONFIG_PATH= line to sync;" >&2
+        echo "   cron jobs will not see the resolved config path" >&2
+    fi
 fi
 
 # Apply optional runtime PHP ini overrides. Compose files pass these through
