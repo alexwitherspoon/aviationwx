@@ -49,6 +49,10 @@ api/cache/
 .env.*
 config/env.example
 
+# Runtime config and data (mounted as volumes; never bake into the image)
+config/airports.json
+partner-logos/
+
 # Docker compose files (not needed in build context, but Dockerfile is)
 docker/docker-compose*.yml
 # Note: docker/*.conf, docker/*.sh, etc. are needed by Dockerfile, so don't exclude them
