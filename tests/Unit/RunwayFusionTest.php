@@ -1272,6 +1272,9 @@ class RunwayFusionTest extends TestCase
 
     // --- Fixtures -----------------------------------------------------------
 
+    /**
+     * Airport config for the 42B Goodspeed fixture.
+     */
     private function goodspeedAirport(): array
     {
         return [
@@ -1287,6 +1290,9 @@ class RunwayFusionTest extends TestCase
         ];
     }
 
+    /**
+     * NASR slice for 42B: effective date plus the 14/32 and 16W/34W runway records.
+     */
     private function goodspeedNasrPayload(): array
     {
         return [
@@ -1382,6 +1388,10 @@ class RunwayFusionTest extends TestCase
         ];
     }
 
+    /**
+     * NASR runway end record for the given end_id; optional fields null,
+     * except right_hand_traffic, which defaults to false.
+     */
     private function nasrEnd(string $endId): array
     {
         return [
@@ -1401,6 +1411,9 @@ class RunwayFusionTest extends TestCase
         ];
     }
 
+    /**
+     * Baseline input stamps: fixed mtimes and the test config sha.
+     */
     private function inputStamps(): array
     {
         return [
@@ -1410,6 +1423,9 @@ class RunwayFusionTest extends TestCase
         ];
     }
 
+    /**
+     * Fusion artifact built a minute ago from the given input stamps.
+     */
     private function freshArtifact(array $stamps): array
     {
         return [
