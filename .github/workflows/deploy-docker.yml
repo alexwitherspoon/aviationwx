@@ -1661,6 +1661,14 @@ jobs:
           # Cleanup is best-effort: a failing df or cleanup script must not
           # abort the deploy and trigger a rollback of a healthy server.
           DISK_USAGE=\$(df -h / | awk 'NR==2 {print \$5}' | sed 's/%//') || DISK_USAGE=""
+          # Defensive: the -gt test below errors on a non-numeric reading
+          # (exit 2 reads as false), and the elif chain would log "below
+          # threshold" for it. Normalize anything that is not a plain number
+          # to empty; '-' is the shape df prints when it cannot determine
+          # use%. Empty lands on the "could not read" warning path.
+          case "\$DISK_USAGE" in
+            ''|*[!0-9]*) DISK_USAGE="" ;;
+          esac
           DISK_THRESHOLD=40  # Cleanup if disk usage > 40%
           
           echo "Checking disk usage before cleanup..."
