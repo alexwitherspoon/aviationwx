@@ -8,10 +8,11 @@ Complete guide for setting up AviationWX.org for local development and testing.
   Docker Compose v2.20.0 or newer: the root `docker-compose.yml` entry point
   uses `include:`. Check yours with `docker compose version`.
 - **Git** installed
-- **PHP CLI** for `make config-example` (Debian/Ubuntu: `sudo apt install
-  php-cli`, macOS: `brew install php`). The app runs inside the container;
-  the host only needs PHP for that one step, and the target prints a manual
-  fallback if it is missing.
+- **PHP CLI** for `make config-example` and `make config-check`
+  (Debian/Ubuntu: `sudo apt install php-cli`, macOS: `brew install php`).
+  The app itself runs inside the container; these two host-side scripts are
+  what need PHP. `make config-example` prints a manual fallback if PHP is
+  missing, but the fallback path cannot run `make config-check`.
 - **Text editor** for configuration files
 
 ## Entry Points
@@ -201,9 +202,8 @@ cd /var/www/html
 php -v
 ls -la
 
-# View logs (from host, not inside container)
-# Logs are captured by Docker and can be viewed with:
-docker compose logs -f web
+# View logs (from the host, not inside the container)
+make logs
 
 # Exit shell
 exit
