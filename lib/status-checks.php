@@ -763,22 +763,40 @@ function checkAirportCountryResolutionHealth(?array $config, ?string $configSha2
 }
 
 /**
- * Read-only health for the scheduler-built fused runway inventory
- * (cache/runways/runway_fusion.json).
+ * Build the APCu cache key for the runway-fusion health result.
  *
- * Non-testing: result is cached in APCu (getCachedData, TTL STATUS_HEALTH_CACHE_TTL);
- * cache key includes the artifact and its input mtimes, since any of them
- * changing flips the freshness verdict. isTestMode() skips APCu for
- * deterministic PHPUnit runs.
+ * The key folds in the artifact's mtime plus the three input mtimes (NASR
+ * cache, runways merge cache, airports.json): any of them changing flips the
+ * freshness verdict, so a cached verdict must not survive the change. A
+ * missing or unreadable file contributes mtime 0.
+ *
+ * @param int $artifactMtime Artifact file mtime, or 0 when absent/unreadable
+ * @param int $nasrMtime NASR cache mtime, or 0 when absent/unreadable
+ * @param int $runwaysMtime Runways merge cache mtime, or 0 when absent/unreadable
+ * @param int $configMtime airports.json mtime, or 0 when absent/unreadable
+ * @return string Cache key: prefix plus the first 16 hex chars of the basis sha256
+ */
+function runwayFusionHealthCacheKey(int $artifactMtime, int $nasrMtime, int $runwaysMtime, int $configMtime): string
+{
+    $cacheBasis = $artifactMtime . "\x1e" . $nasrMtime . "\x1e" . $runwaysMtime . "\x1e" . $configMtime;
+
+    return 'status_rf_health_' . substr(hash('sha256', $cacheBasis), 0, 16);
+}
+
+/**
+ * Cached health verdict for the non-test path (APCu-backed).
+ *
+ * Split out of checkRunwayFusionHealth() so tests can drive the non-test
+ * branch directly: isTestMode() short-circuits that caller under PHPUnit,
+ * and the markers that flip it are not reliable to invert from a test.
+ * This function is the whole non-test path: the four mtime reads, the
+ * derived cache key, and the getCachedData wiring.
  *
  * @param string|null $configSha256 SHA-256 hex of raw airports.json when the caller already read the file (avoids a second read)
  * @return array{name: string, status: string, message: string, lastChanged: int, details?: array<string, mixed>}
  */
-function checkRunwayFusionHealth(?string $configSha256 = null): array {
-    if (isTestMode()) {
-        return computeRunwayFusionHealth($configSha256);
-    }
-
+function runwayFusionHealthCachedVerdict(?string $configSha256 = null): array
+{
     $artifactMtime = 0;
     if (file_exists(CACHE_RUNWAY_FUSION_FILE) && is_file(CACHE_RUNWAY_FUSION_FILE)) {
         $mt = @filemtime(CACHE_RUNWAY_FUSION_FILE);
@@ -800,8 +818,7 @@ function checkRunwayFusionHealth(?string $configSha256 = null): array {
         $mt = @filemtime($cfgPath);
         $cfgMtime = ($mt !== false) ? (int) $mt : 0;
     }
-    $cacheBasis = $artifactMtime . "\x1e" . $nasrMtime . "\x1e" . $runwaysMtime . "\x1e" . $cfgMtime;
-    $cacheKey = 'status_rf_health_' . substr(hash('sha256', $cacheBasis), 0, 16);
+    $cacheKey = runwayFusionHealthCacheKey($artifactMtime, $nasrMtime, $runwaysMtime, $cfgMtime);
 
     return getCachedData(
         static function () use ($configSha256): array {
@@ -811,6 +828,27 @@ function checkRunwayFusionHealth(?string $configSha256 = null): array {
         null,
         STATUS_HEALTH_CACHE_TTL
     );
+}
+
+/**
+ * Read-only health for the scheduler-built fused runway inventory
+ * (cache/runways/runway_fusion.json).
+ *
+ * Non-testing: result is cached in APCu (getCachedData, TTL STATUS_HEALTH_CACHE_TTL);
+ * cache key includes the artifact and its input mtimes, since any of them
+ * changing flips the freshness verdict. isTestMode() skips APCu for
+ * deterministic PHPUnit runs; the cached branch lives in
+ * runwayFusionHealthCachedVerdict(), which tests call directly.
+ *
+ * @param string|null $configSha256 SHA-256 hex of raw airports.json when the caller already read the file (avoids a second read)
+ * @return array{name: string, status: string, message: string, lastChanged: int, details?: array<string, mixed>}
+ */
+function checkRunwayFusionHealth(?string $configSha256 = null): array {
+    if (isTestMode()) {
+        return computeRunwayFusionHealth($configSha256);
+    }
+
+    return runwayFusionHealthCachedVerdict($configSha256);
 }
 
 /**
