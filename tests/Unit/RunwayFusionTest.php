@@ -1389,7 +1389,8 @@ class RunwayFusionTest extends TestCase
     }
 
     /**
-     * NASR runway end record for the given end_id; optional fields null.
+     * NASR runway end record for the given end_id; optional fields null,
+     * except right_hand_traffic, which defaults to false.
      */
     private function nasrEnd(string $endId): array
     {
