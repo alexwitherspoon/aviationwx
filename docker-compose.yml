@@ -17,5 +17,13 @@
 
 name: aviationwx
 
+# This entry shares its compose project name, container name, and image tag
+# (aviationwx, aviationwx-web, aviationwx:latest) with the production stack.
+# Do not run it on a host that already runs the prod stack: compose would
+# treat the running prod container as part of this project and recreate it
+# under the bridge network. The local Makefile flows (make up / make dev)
+# use separate names (aviationwx-local), so they do not collide as projects.
+
+# `include:` requires Docker Compose v2.20.0 (July 2023) or newer.
 include:
   - docker/docker-compose.yml
