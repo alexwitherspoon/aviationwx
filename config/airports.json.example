@@ -94,8 +94,9 @@
     "notam_worker_pool_size": 1,
     "_comment_station_power": "station_power_worker_pool_size: concurrent workers for scripts/fetch-station-power.php (VRM installation stats). Per-airport station_power block requires limited_availability true; see docs/CONFIGURATION.md.",
     "station_power_worker_pool_size": 1,
-    "notam_api_client_id": "nMrmYk4UzonK4Ny1mGNGBpecTM4hodoGgyEZzsk3dYdaHAq8",
-    "notam_api_client_secret": "p3rJGiTJgsOTWn8gMqmdhu7F1hqPPebakpAYhWTT1gNwKK2TOQuQlU1Sv66NFxk8",
+    "_comment_notam_credentials": "Client ID and secret issued by your NOTAM data provider (CGI Federal AIM). Leave empty if you are not fetching NOTAM data; auth then fails loudly instead of silently.",
+    "notam_api_client_id": "",
+    "notam_api_client_secret": "",
     "notam_api_base_url": "https://api-staging.cgifederal-aim.com",
     
     "_comment_openweathermap": "OpenWeatherMap API key for cloud cover tiles on airports map. Get free key at: https://home.openweathermap.org/api_keys",
