@@ -23,9 +23,9 @@ services:
     restart: unless-stopped
     ports:
       - "${APP_PORT:-8080}:80"
-      # Expose FTP/FTPS and SFTP ports for push webcam testing
-      - "12121:2121"  # FTP/FTPS (non-standard to avoid conflicts)
-      - "12222:2222"  # SFTP (non-standard to avoid conflicts)
+      # FTP/FTPS and SFTP host mappings are opt-in: see
+      # docker/docker-compose.override.yml.example for the port block to
+      # enable when cameras push uploads to this site.
     volumes:
       # Cache directory (ephemeral)
       - /tmp/aviationwx-cache:/var/www/html/cache

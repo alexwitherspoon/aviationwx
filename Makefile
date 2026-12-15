@@ -8,6 +8,12 @@
 #
 # See docs/LOCAL_SETUP.md and docs/TESTING.md for complete documentation.
 
+# docker-compose.override.yml is gitignored: it holds per-developer tweaks
+# (source mounts, secrets paths) and does not exist on a fresh clone. Include
+# it only when present, so `make up` works out of the box. Copy
+# docker/docker-compose.override.yml.example to it to customize.
+COMPOSE_OVERRIDE := $(if $(wildcard docker/docker-compose.override.yml),-f docker/docker-compose.override.yml,)
+
 .PHONY: help init build build-force up down down-prod restart logs shell test test-unit test-integration test-external-apis test-browser test-local test-error-detector metrics-test smoke clean config config-check dev update-leaflet test-up test-down test-shell test-logs test-e2e test-clean smoke-test station-power-fetch check-builtin-aviation-links verify-wmm-coefficients update-wmm-coefficients
 
 help: ## Show this help message
@@ -72,40 +78,40 @@ config-example: ## Copy example config for local development (mock mode)
 	fi
 
 build: ## Build Docker containers (local development)
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml build
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) build
 
 build-force: ## Force rebuild Docker containers (no cache)
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml build --no-cache
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) build --no-cache
 
 up: build ## Start containers (local development)
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml up -d
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) up -d
 
 down: ## Stop local development containers
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml down
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) down
 
 down-prod: ## Stop production containers
 	@docker compose -f docker/docker-compose.prod.yml down
 
 restart: ## Restart containers (quick restart, doesn't pick up env var changes)
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml restart
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) restart
 
 restart-env: ## Restart containers and recreate to pick up environment variable changes
 	@echo "Recreating containers to pick up environment variable changes..."
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml up -d --force-recreate
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) up -d --force-recreate
 	@echo "✓ Containers recreated - environment variables updated"
 
 logs: ## View container logs
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml logs -f
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) logs -f
 
 shell: ## Open shell in web container
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml exec web bash
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) exec web bash
 
 validate-upload: ## PASV/EPSV probe gate for ProFTPD (requires running web container + sync-push-config)
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml exec -T web \
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) exec -T web \
 		bash /var/www/html/scripts/validate-upload-daemon.sh
 
 refresh-upload-endpoints: ## Refresh upload endpoint cache (DNS, PASV masquerade, capabilities)
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml exec -T web \
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) exec -T web \
 		php /var/www/html/scripts/refresh-upload-endpoints.php
 
 # Manual refresh of station power cache (same as scheduler worker; needs containers: make up)
@@ -115,7 +121,7 @@ station-power-fetch: ## Refresh station power for one airport (usage: make stati
 		echo "Example: make station-power-fetch AIRPORT=2u7"; \
 		exit 2; \
 	fi
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml exec -T web php /var/www/html/scripts/fetch-station-power.php --worker "$(AIRPORT)"
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) exec -T web php /var/www/html/scripts/fetch-station-power.php --worker "$(AIRPORT)"
 
 test: ## Run all PHPUnit tests (unit + integration)
 	@echo "Running all tests..."
@@ -295,7 +301,7 @@ test-local: test-up ## Run PHPUnit tests against isolated test container
 
 test-error-detector: ## Test webcam error frame detector (requires running containers)
 	@echo "Testing webcam error frame detector..."
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml exec -T web php /var/www/html/scripts/test-error-detector.php || (echo ""; echo "⚠️  Error detector test failed. Check output above."; exit 1)
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) exec -T web php /var/www/html/scripts/test-error-detector.php || (echo ""; echo "⚠️  Error detector test failed. Check output above."; exit 1)
 
 metrics-test: ## Generate test metrics data for status page visualization
 	@echo "Generating test metrics..."
@@ -306,10 +312,10 @@ smoke: ## Smoke test main endpoints (requires running containers)
 	@echo "Smoke testing..."
 	@echo "- Homepage" && curl -sf http://127.0.0.1:8080 >/dev/null && echo " ✓"
 	@echo "- Weather (kspb)" && curl -sf "http://127.0.0.1:8080/api/weather.php?airport=kspb" | grep -q '"success":true' && echo " ✓" || echo " ✗"
-	@echo "- Webcam fetch script (PHP present)" && docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml exec -T web php -v >/dev/null && echo " ✓ (PHP OK)"
+	@echo "- Webcam fetch script (PHP present)" && docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) exec -T web php -v >/dev/null && echo " ✓ (PHP OK)"
 
 clean: ## Remove containers and volumes
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml down -v
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) down -v
 	@docker system prune -f
 
 # Production commands
@@ -333,7 +339,7 @@ minify: ## Minify CSS (requires perl)
 # Configuration update
 update-config: ## Update configuration and restart (recreates containers to pick up env var changes)
 	@bash config/docker-config.sh
-	@docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml up -d --force-recreate
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) up -d --force-recreate
 
 # Guides validation
 validate-guides: ## Validate guides markdown files

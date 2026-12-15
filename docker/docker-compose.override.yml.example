@@ -26,15 +26,29 @@ services:
       # Cache directory
       - /tmp/aviationwx-cache:/var/www/html/cache
       # =================================================================
-      # SECRETS CONFIGURATION - Update paths below for your setup
+      # CONFIG SOURCE - pick one
       # =================================================================
-      # Option 1: Use the secrets repository (recommended)
+      # Option A (default, contributors): the ../config mount above already
+      # exposes config/airports.json at /var/www/html/config/airports.json.
+      # Run `make config-example` in the repo root to create it (mock mode
+      # auto-activates), and leave CONFIG_PATH below at the config path.
+      #
+      # Option B (maintainers): mount the secrets repo instead
       # - /path/to/aviationwx-secrets/airports.json:/var/www/html/secrets/airports.json:ro
       # - /path/to/aviationwx-secrets/partner-logos:/var/www/html/partner-logos:ro
-      #
-      # Option 2: Copy airports.json.example to a local file and customize
-      # - /path/to/my-airports.json:/var/www/html/secrets/airports.json:ro
-      # (partner logos will show as placeholders without secrets repo)
+      # (partner logos show as placeholders without the secrets repo)
+      # and change CONFIG_PATH below to /var/www/html/secrets/airports.json.
+    ports:
+      # Expose the upload cluster (ProFTPD/SSHD) for camera fleets that push
+      # to this site. Non-standard host ports avoid conflicts with system
+      # FTP/SSH. The in-container cluster only starts when a configured
+      # camera is a push camera (docker-entrypoint.sh); these mappings just
+      # make it reachable from the network.
+      # - "12121:2121"  # FTP/FTPS
+      # - "12222:2222"  # SFTP
     environment:
-      # Point CONFIG_PATH to secrets location (must match volume mount above)
-      - CONFIG_PATH=/var/www/html/secrets/airports.json
+      # CONFIG_PATH must point at where airports.json is mounted.
+      # Default matches Option A above (the ../config source mount).
+      - CONFIG_PATH=/var/www/html/config/airports.json
+      # Option B: switch to the secrets mount instead:
+      # - CONFIG_PATH=/var/www/html/secrets/airports.json

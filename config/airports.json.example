@@ -1,6 +1,7 @@
 {
   "_README": "EXAMPLE CONFIGURATION FOR DEVELOPMENT - Copy to config/airports.json",
   "_MOCK_MODE": "This file uses test_ API keys and example.com URLs. Mock mode auto-activates: weather returns simulated data, webcams show placeholders. See docs/TESTING.md",
+  "_comment_airport_states": "enabled: true/false controls if airport is active. maintenance: true shows banner but accessible. unlisted: true hides from discovery (map, search, sitemap, API) but accessible via direct link - useful for test sites and new airports being commissioned. limited_availability: true for off-grid/solar/battery sites - shows informational banner when data unavailable.",
   "config": {
     "default_timezone": "UTC",
     "base_domain": "localhost",
@@ -151,7 +152,6 @@
     }
   },
   "airports": {
-    "_comment_airport_states": "enabled: true/false controls if airport is active. maintenance: true shows banner but accessible. unlisted: true hides from discovery (map, search, sitemap, API) but accessible via direct link - useful for test sites and new airports being commissioned. limited_availability: true for off-grid/solar/battery sites - shows informational banner when data unavailable.",
     "kspb": {
       "name": "Scappoose Industrial Airpark",
       "enabled": true,
@@ -356,7 +356,7 @@
           "approximate_heading": 180,
           "push_config": {
             "username": "kspbCam1Push02",
-            "password": "AnotherPass5678",
+            "password": "AnotherPass567",
             "max_file_size_mb": 10,
             "allowed_extensions": ["jpg", "jpeg"]
           }
@@ -369,7 +369,6 @@
           "push_config": {
             "username": "kspbCam2Push03",
             "password": "SecurePass9012",
-            "max_file_size_mb": 50,
             "allowed_extensions": ["jpg", "jpeg", "png"]
           }
         }
