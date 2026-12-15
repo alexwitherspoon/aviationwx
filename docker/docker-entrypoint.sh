@@ -17,12 +17,18 @@ if [ ! -d "${SECRETS_DIR}" ]; then
     chown www-data:www-data "${SECRETS_DIR}" 2>/dev/null || true
 fi
 
-# For backward compatibility, check if airports.json exists in config directory
-# (fallback for environments that don't use CONFIG_PATH)
-# Prefer CONFIG_PATH when set (production docker-compose sets CONFIG_PATH=/var/www/html/config/airports.json)
+# Resolve the config path the same way the app does
+# (resolveAirportsConfigFilePath in lib/config.php), so the cron sync below
+# rewrites CONFIG_PATH to the file the web actually serves. The app checks
+# CONFIG_PATH, then the secrets mount, then the repo default; mirror that
+# order here. An explicitly set CONFIG_PATH is always honored: if it points
+# at something broken, the checks below fail loudly on it instead of
+# falling through to a different file the operator did not ask for.
 CONFIG_FILE="${CONFIG_DIR}/airports.json"
 if [ -n "${CONFIG_PATH:-}" ]; then
     CONFIG_FILE="${CONFIG_PATH}"
+elif [ -f "${SECRETS_DIR}/airports.json" ]; then
+    CONFIG_FILE="${SECRETS_DIR}/airports.json"
 fi
 
 # Handle airports.json fallback for local development
@@ -50,6 +56,18 @@ if [ -e "${CONFIG_FILE}" ] && [ ! -f "${CONFIG_FILE}" ]; then
     echo "❌ ERROR: ${CONFIG_FILE} exists but is not a regular file" >&2
     echo "   (FIFO, socket, or device). Replace it with a real" >&2
     echo "   airports.json at the mount source, then start the container again." >&2
+    exit 1
+fi
+
+# A dangling symlink passes -e and -f (both follow the link and see nothing)
+# and every fallback cp below fails with a confusing "not writing through
+# dangling symlink" that the 2>/dev/null hides, leaving only the misleading
+# "read-only mount?" warning. Name the actual shape.
+if [ -L "${CONFIG_FILE}" ] && [ ! -e "${CONFIG_FILE}" ]; then
+    echo "❌ ERROR: ${CONFIG_FILE} is a dangling symlink" >&2
+    echo "   Its target does not exist. Point the mount at a real" >&2
+    echo "   airports.json, or remove the link, then start the container" >&2
+    echo "   again." >&2
     exit 1
 fi
 
@@ -96,14 +114,29 @@ if [ ! -f "${CONFIG_FILE}" ]; then
     fi
 fi
 
-# The file exists and is a regular file; now make sure it parses. Malformed
-# JSON 500s every request at runtime with a generic "Failed to load config".
-# Catch it here instead, where the message can name the file and the parse
-# error. jq ships in the image (docker/Dockerfile) and the entrypoint already
-# uses it for port parsing.
-if ! parse_output=$(jq empty "${CONFIG_FILE}" 2>&1); then
-    echo "❌ ERROR: ${CONFIG_FILE} is not valid JSON" >&2
-    echo "   ${parse_output}" >&2
+# The file exists and is a regular file; now make sure it parses to a JSON
+# object. Malformed JSON 500s every request at runtime with a generic
+# "Failed to load config". Catch it here instead, where the message can name
+# the file and the reason. jq ships in the image (docker/Dockerfile) and the
+# entrypoint already uses it for port parsing.
+#
+# The check is `jq -e 'type == "object"'`, not a plain parse: `jq empty`
+# exits 0 on empty and whitespace-only files (nothing to parse) and on any
+# top-level JSON value (null, scalars, arrays), and every one of those 500s
+# at runtime exactly like a malformed file. jq -e exits 4 when there is no
+# input at all, 1 when the value parses but is not an object, and nonzero
+# with the parse error on stderr when the JSON itself is broken.
+parse_rc=0
+parse_output=$(jq -e 'type == "object"' "${CONFIG_FILE}" 2>&1) || parse_rc=$?
+if [ "${parse_rc}" -ne 0 ]; then
+    case "${parse_rc}" in
+        4) echo "❌ ERROR: ${CONFIG_FILE} is empty or contains only whitespace" >&2 ;;
+        1) echo "❌ ERROR: ${CONFIG_FILE} is valid JSON, but not an object" >&2 ;;
+        *) echo "❌ ERROR: ${CONFIG_FILE} is not valid JSON" >&2
+           if [ -n "${parse_output}" ]; then
+               echo "   ${parse_output}" >&2
+           fi ;;
+    esac
     echo "   Fix the file on the host, then start the container again." >&2
     exit 1
 fi
