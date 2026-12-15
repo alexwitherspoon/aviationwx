@@ -323,9 +323,13 @@ aviationwx.org/
 ├── config/
 │   ├── airports.json       # Your API config (gitignored)
 │   ├── airports.json.example
+│   ├── env.example         # Template for .env (source for make init)
 │   └── docker-config.sh
 ├── docker/
-│   └── Dockerfile
+│   ├── Dockerfile
+│   ├── docker-compose.yml          # Service definitions (included by the root compose)
+│   ├── docker-compose.local.yml    # Local development stack (Makefile flows)
+│   └── docker-compose.override.yml.example
 └── [application files...]
 ```
 
