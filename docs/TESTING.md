@@ -8,8 +8,8 @@ AviationWX uses a unified testing strategy based on `APP_ENV`:
 
 | Environment | `APP_ENV` | Config Source | External Services | Port |
 |-------------|-----------|---------------|-------------------|------|
-| Production | `production` | secrets/airports.json | Real APIs | 80/443 |
-| Local Dev (maintainers) | `development` | secrets/airports.json | Real APIs | 8080 |
+| Production | `production` | config/airports.json (host bind mount) | Real APIs | 80/443 |
+| Local Dev (real keys) | `development` | mounted config via CONFIG_PATH | Real APIs | 8080 |
 | Local Dev (contributors) | `development` | config/airports.json | Auto-mocked | 8080 |
 | Testing (Isolated Docker) | `testing` | tests/Fixtures/airports.json.test | Fully mocked | 9080 |
 | CI | `testing` | tests/Fixtures/airports.json.test | Fully mocked | 9080 |
@@ -76,7 +76,7 @@ To run them locally (outbound HTTPS required):
 make test-external-apis
 ```
 
-That uses [`phpunit.external-apis.xml`](../phpunit.external-apis.xml): `APP_ENV=development`, `RUN_EXTERNAL_UPSTREAM_TESTS=1`, and `CONFIG_PATH` from the environment or `make CONFIG_PATH=/path/to/airports.json test-external-apis` when set; otherwise the Makefile defaults to `config/airports.json.example` before invoking the retry script (PHPUnit reads `CONFIG_PATH`; it is not `force="true"`). The OpenWeatherMap tile test **skips** unless that JSON includes a real `openweathermap_api_key` (for example point at a maintainer secrets file when running manually).
+That uses [`phpunit.external-apis.xml`](../phpunit.external-apis.xml): `APP_ENV=development`, `RUN_EXTERNAL_UPSTREAM_TESTS=1`, and `CONFIG_PATH` from the environment or `make CONFIG_PATH=/path/to/airports.json test-external-apis` when set; otherwise the Makefile defaults to `config/airports.json.example` before invoking the retry script (PHPUnit reads `CONFIG_PATH`; it is not `force="true"`). The OpenWeatherMap tile test **skips** unless that JSON includes a real `openweathermap_api_key` (for example point it at a config file with real API keys when running manually).
 
 **Scheduled CI:** [`.github/workflows/weekly-upstream-api-probes.yml`](../.github/workflows/weekly-upstream-api-probes.yml) builds `/tmp/upstream-probe-airports.json` from `config/airports.json.example` plus optional repository secret `OPENWEATHERMAP_API_KEY`, then runs `scripts/run-upstream-api-probes-with-retries.sh` with **5 attempts** and exponential backoff (30s, 60s, 120s, 240s, capped at 300s between attempts). Tune with `UPSTREAM_PROBE_MAX_ATTEMPTS`, `UPSTREAM_PROBE_INITIAL_BACKOFF_SEC`, and `UPSTREAM_PROBE_MAX_BACKOFF_SEC` in the workflow file. The probe gate uses `RUN_EXTERNAL_UPSTREAM_TESTS=1` and refuses `CONFIG_PATH` paths containing `airports.json.test` (not `isTestMode()`), so the job still runs when the workspace `config/airports.json` contains test markers.
 
@@ -98,7 +98,7 @@ The test environment runs in a separate Docker container that is completely isol
 |--------|-------------|------|
 | Port | 8080 | 9080 |
 | Cache | `/tmp/aviationwx-cache` | `/tmp/aviationwx-cache-test` |
-| Config | Production secrets | Test fixtures |
+| Config | Real config (your keys) | Test fixtures |
 | Container | `aviationwx-web-local` | `aviationwx-web-test` |
 
 This allows you to run tests without disrupting your development environment or vice versa.
@@ -279,7 +279,7 @@ make test-down
 │ 1. CONFIG_PATH when the path exists (phpunit.xml / bootstrap) │
 │ 2. /var/www/html/secrets/airports.json (Docker)             │
 │ 3. config/airports.json                                      │
-│ 4. Non-production: adjacent *-secrets/airports.json          │
+│ 4. Non-production: AIRPORTS_CONFIG_DIR/airports.json         │
 │ 5. /var/www/html/airports.json (last resort)                 │
 │                                                              │
 │ See docs/CONFIGURATION.md for full detail.                   │
@@ -623,7 +623,7 @@ This could have led pilots to incorrect performance calculations. The fix adds:
 Push webcam FTP uploads run ProFTPD inside the web container. After `make up` (or `make dev`), provision camera users and run the PASV/EPSV gate:
 
 ```bash
-# Maintainer config with real push webcam credentials (see LOCAL_SETUP.md)
+# Real-key config with push webcam credentials (see LOCAL_SETUP.md)
 make up
 docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml exec -T web \
   php /var/www/html/scripts/sync-push-config.php

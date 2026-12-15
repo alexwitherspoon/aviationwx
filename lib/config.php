@@ -324,7 +324,7 @@ function isTestMode(): bool {
 /**
  * Check if external services should be mocked
  * 
- * Mock mode is designed for developers without access to production secrets.
+ * Mock mode is designed for development without real API keys.
  * When active:
  * - Weather API calls return simulated data (via lib/test-mocks.php)
  * - Webcam fetches return placeholder images (via lib/mock-webcam.php)
@@ -337,7 +337,7 @@ function isTestMode(): bool {
  * - Webcam URLs point to example.com
  * 
  * ## Usage
- * Developers without secrets can start with mock mode:
+ * Developers without real API keys can start with mock mode:
  * ```bash
  * make config-example  # Create config from the example, fresh bridge api_key
  * make dev  # Mock mode auto-activates from the example's test keys
@@ -393,9 +393,9 @@ function shouldMockExternalServices(): bool {
  *
  * Order:
  * 1. CONFIG_PATH when set and points at an existing regular file
- * 2. /var/www/html/secrets/airports.json (Docker production mount)
+ * 2. /var/www/html/secrets/airports.json (in-container mount)
  * 3. Repository default config/airports.json
- * 4. Non-production only: adjacent aviationwx-secrets path
+ * 4. Non-production only: AIRPORTS_CONFIG_DIR/airports.json (local dev override)
  * 5. /var/www/html/airports.json (host mount last resort)
  *
  * @return string|null Path to an existing regular file, or null if none match
@@ -417,9 +417,15 @@ function resolveAirportsConfigFilePath(): ?string {
     }
 
     if (!isProduction()) {
-        $adjacent = __DIR__ . '/../../aviationwx-secrets/airports.json';
-        if (file_exists($adjacent) && is_file($adjacent)) {
-            return $adjacent;
+        // Local dev convenience: AIRPORTS_CONFIG_DIR names a directory that
+        // holds airports.json, kept outside the repo. An explicit override
+        // for any environment is CONFIG_PATH above.
+        $configDir = getenv('AIRPORTS_CONFIG_DIR');
+        if (is_string($configDir) && $configDir !== '') {
+            $override = rtrim($configDir, '/') . '/airports.json';
+            if (file_exists($override) && is_file($override)) {
+                return $override;
+            }
         }
     }
 

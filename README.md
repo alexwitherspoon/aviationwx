@@ -17,7 +17,7 @@ AviationWX.org provides real-time, localized weather data specifically designed 
 
 ## Quick Links
 
-- 🚀 **[Getting Started](docs/LOCAL_SETUP.md)** - Local development setup (with or without secrets)
+- 🚀 **[Getting Started](docs/LOCAL_SETUP.md)** - Local development setup (mock data or real API keys)
 - 🧪 **[Testing Guide](docs/TESTING.md)** - Test strategy, running tests, mock mode
 - 🖥️ **[Deploy to Production](docs/DEPLOYMENT.md)** - Complete deployment guide
 - 📖 **[Configure Airports](docs/CONFIGURATION.md)** - Add and configure airports
@@ -121,15 +121,15 @@ make dev             # Start development server
 # Mock mode: Weather shows simulated data, webcams show placeholders
 ```
 
-**Option B: With real data (maintainers with secrets)**
+**Option B: With real API keys**
 ```bash
-# Clone and configure with production secrets
+# Clone the repository
 git clone https://github.com/alexwitherspoon/aviationwx.git
 cd aviationwx
 
-# Configure docker-compose.override.yml to mount your secrets
+# Configure docker-compose.override.yml to mount your airports.json
 cp docker/docker-compose.override.yml.example docker/docker-compose.override.yml
-# Edit docker-compose.override.yml with your secrets path
+# Edit docker-compose.override.yml: mount your config file and set CONFIG_PATH
 
 make dev  # Start with real data
 ```

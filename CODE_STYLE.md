@@ -596,7 +596,7 @@ class InvalidAirportIdException extends Exception {}
 
 - **Single config file** - All configuration in `airports.json` (read-only, no database)
 - **Schema validation** - Validate schema on load, fail fast on bad config
-- **CI/CD validation** - Catch config issues during CI/CD (in `../aviationwx-secrets/`)
+- **CI/CD validation** - `scripts/validate-airports-json.php` and `scripts/validate-icao-codes.php` catch config issues in CI before deploy
 - **Breaking changes** - OK, but must go through full PR process with documentation
 - **Version API adapters** - Enable picking API provider and version in config:
   ```json

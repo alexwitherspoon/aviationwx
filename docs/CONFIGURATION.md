@@ -9,12 +9,20 @@ All configuration lives in a single `airports.json` file with two sections:
 `resolveAirportsConfigFilePath()` in `lib/config.php` is the single resolver used by `loadConfig()`, `getConfigFilePath()`, and the status page. The first path that exists as a **regular file** wins:
 
 1. **`CONFIG_PATH`** (when set and the path is an existing file)
-2. **`/var/www/html/secrets/airports.json`** (Docker production mount)
+2. **`/var/www/html/secrets/airports.json`** (in-container mount)
 3. **`config/airports.json`** (repository default next to `lib/`)
-4. **Non-production only:** `../aviationwx-secrets/airports.json` (local maintainer layout)
+4. **Non-production only:** `AIRPORTS_CONFIG_DIR/airports.json`, where `AIRPORTS_CONFIG_DIR` names a directory holding your `airports.json` outside the repo
 5. **`/var/www/html/airports.json`** (host mount last resort)
 
-If `CONFIG_PATH` points at a missing path, it is skipped and the remaining candidates are evaluated in order.
+If `CONFIG_PATH` points at a missing path, it is skipped and the remaining candidates are evaluated in order. `AIRPORTS_CONFIG_DIR` is a non-production convenience for host-side tooling (`make config-check` and anything that calls `loadConfig()` or `getConfigFilePath()`); container flows set `CONFIG_PATH` instead.
+
+To point host-side tooling at a config directory outside the repo, prefix the command with an absolute path:
+
+```bash
+AIRPORTS_CONFIG_DIR=/path/to/your/aviationwx-config make config-check
+```
+
+Use an absolute path: a relative value resolves against the working directory of the calling process, which varies by context. None of the compose files declare `AIRPORTS_CONFIG_DIR`, so containerized flows ignore it; use `CONFIG_PATH` there.
 
 ---
 
@@ -1696,7 +1704,7 @@ Displayed prominently above footer:
 | Form | Example | Notes |
 |------|---------|-------|
 | Remote URL | `https://club.example.com/logo.png` | Served via `/api/partner-logo.php`; image cached under `cache/partners/` for 30 days |
-| Local path | `/partner-logos/club-logo.png` | File deployed beside `airports.json` (secrets repo); not web-public except through the logo API |
+| Local path | `/partner-logos/club-logo.png` | File under the mounted `partner-logos/` directory; not web-public except through the logo API |
 
 Logos are cached locally for 30 days (remote URLs). Text fallback if the image fails to load.
 

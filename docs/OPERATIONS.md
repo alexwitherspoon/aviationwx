@@ -633,11 +633,11 @@ sudo grep -i 'upload health\|upload probe' /var/aviationwx/logs/app.log | tail -
 
 ### Config check and NASR cross-check
 
-`make config-check` (or `php scripts/config-check.php`) prints environment flags and loads the resolved `airports.json`. When a local NASR APT cache is present (`cache/nasr/nasr_apt.json` or the configured slice for the current config SHA), it also compares per-airport `elevation_ft` and `magnetic_declination` against FAA NASR and prints **warnings only** (exit code 0). Missing NASR cache skips the cross-check gracefully — typical in secrets-repo CI.
+`make config-check` (or `php scripts/config-check.php`) prints environment flags and loads the resolved `airports.json`. When a local NASR APT cache is present (`cache/nasr/nasr_apt.json` or the configured slice for the current config SHA), it also compares per-airport `elevation_ft` and `magnetic_declination` against FAA NASR and prints **warnings only** (exit code 0). Missing NASR cache skips the cross-check gracefully; CI environments without the cache are the common case.
 
 ```bash
 make config-check
-CONFIG_PATH=/path/to/aviationwx-secrets/airports.json make config-check
+CONFIG_PATH=/path/to/your/airports.json make config-check
 ```
 
 `php scripts/validate-airports-json.php path/to/airports.json` runs the same NASR cross-check as step 4 when cache is available.

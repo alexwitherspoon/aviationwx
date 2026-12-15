@@ -5,7 +5,7 @@
 #
 # cp docker/docker-compose.override.yml.example docker/docker-compose.override.yml
 #
-# Then edit docker-compose.override.yml to set your secrets path.
+# Then edit docker-compose.override.yml to point at your airports.json.
 
 name: aviationwx-local
 
@@ -33,10 +33,11 @@ services:
       # Run `make config-example` in the repo root to create it (mock mode
       # auto-activates), and leave CONFIG_PATH below at the config path.
       #
-      # Option B (maintainers): mount the secrets repo instead
-      # - /path/to/aviationwx-secrets/airports.json:/var/www/html/secrets/airports.json:ro
-      # - /path/to/aviationwx-secrets/partner-logos:/var/www/html/partner-logos:ro
-      # (partner logos show as placeholders without the secrets repo)
+      # Option B (real API keys): mount a config directory you keep outside
+      # the repo
+      # - /path/to/your/aviationwx-config/airports.json:/var/www/html/secrets/airports.json:ro
+      # - /path/to/your/aviationwx-config/partner-logos:/var/www/html/partner-logos:ro
+      # (partner logos show as placeholders without the logo files)
       # and change CONFIG_PATH below to /var/www/html/secrets/airports.json.
     ports:
       # Expose the upload cluster (ProFTPD/SSHD) for camera fleets that push
@@ -50,5 +51,5 @@ services:
       # CONFIG_PATH must point at where airports.json is mounted.
       # Default matches Option A above (the ../config source mount).
       - CONFIG_PATH=/var/www/html/config/airports.json
-      # Option B: switch to the secrets mount instead:
+      # Option B: switch to your mounted config instead:
       # - CONFIG_PATH=/var/www/html/secrets/airports.json

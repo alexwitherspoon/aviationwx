@@ -19,16 +19,16 @@ Complete guide for deploying AviationWX.org to production. This guide covers eve
 - **Root or sudo access** (only for initial setup: Docker installation, SSL certificates)
 - **Domain name** with DNS control
 - **GitHub repository access**
-- **Private secrets repository** with GitHub Actions configured (for automated `airports.json` deployment)
+- **Your `airports.json`** with real API keys (created once on the host; see [Application Deployment](#application-deployment))
 
 ## Minimal Host Customization
 
 This deployment requires **minimal host customization**:
 - ✅ **No log directory setup** - CD creates `/var/aviationwx/logs` on host; logs persist across reboots
 - ✅ **Cache and SFTP host paths** - CD creates `/tmp/aviationwx-cache` subdirectories matching `ensureAllCacheDirs()` in `lib/cache-paths.php` (e.g. `weather/history`, `webcams`, `ftp`, `notam`, `partners`, `partners/lum`, `rate_limits`, `metrics/*`, `peak_gusts`, `temp_extremes`, `runways`, `map_tiles`) plus `sftp` for the `/var/sftp` bind mount. Deploy chown applies to cache data dirs only (not `sftp/{user}/` chroots); `sync-push-config.php` and nightly `set-cache-permissions.sh` repair SFTP chroot ownership (`root:root` on `{user}/`, `ftp:www-data` on `files/`)
-- ✅ **Partner logos directory** - CD creates `/home/aviationwx/partner-logos`; logo files come from the secrets repo deploy
+- ✅ **Partner logos directory** - CD creates `/home/aviationwx/partner-logos`; logo files are deployed alongside `airports.json`
 - ✅ **No cron job setup** - Cron jobs run automatically inside container
-- ✅ **No manual airports.json setup** - Deployed automatically via GitHub Actions
+- ✅ **No recurring airports.json setup** - One host file, placed by your deploy pipeline (or copied by hand once, see below)
 - ✅ **No sudo required for application** - Only needed for initial Docker/SSL setup
 - ✅ **No Docker cleanup setup** - Weekly cleanup cron auto-deployed via CD
 
@@ -320,26 +320,19 @@ cd aviationwx
 
 ### 2. Configure airports.json
 
-**IMPORTANT**: `airports.json` is **NOT in the repository** - it only exists on the production host.
+**IMPORTANT**: `airports.json` is **NOT in the repository** - it holds your API keys and lives only on the host.
 
-**Deployment**:
-- `airports.json` is automatically deployed via GitHub Actions from a private secrets repository
-- The file is deployed to `/home/aviationwx/airports.json` on the production host
-- No manual setup required - the GitHub Actions workflow handles deployment
-- Updates are automatically deployed when the secrets repository is updated
-
-**CI vs CD Access**:
-- **CI (GitHub Actions)**: ❌ Never has access - runs in GitHub's cloud, uses test fixtures
-- **CD (Deployment)**: ✅ Has access - runs on production host where file exists
-
-**Note**: If you need to manually create `airports.json` for initial setup:
+**Setup**:
 
 ```bash
-# Copy from example (only if automated deployment not yet configured)
+# Create from the example, then edit with your API keys and credentials
 cp config/airports.json.example /home/aviationwx/airports.json
-# Edit with your API keys and credentials
 nano /home/aviationwx/airports.json
 ```
+
+The prod compose file bind-mounts `/home/aviationwx/airports.json` read-only into the container, and the application fails fast if the file is missing in production. Update it in place and restart the web container to pick up changes.
+
+If you run automated deploys, your pipeline is what places and updates this file on the host. CI never sees it: workflows run in GitHub's cloud against test fixtures.
 
 See [Configuration Guide](CONFIGURATION.md) for detailed configuration options.
 
