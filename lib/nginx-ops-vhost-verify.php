@@ -1,6 +1,6 @@
 <?php
 /**
- * Validates ops.aviationwx.org nginx server block in docker/nginx.conf.
+ * Validates ops.aviationwx.org nginx server block in docker/nginx-prod.conf.
  *
  * Ensures the operator console vhost proxies to the ops stack on loopback :8091,
  * does not reuse dashboard port 8080, and does not embed Authelia in main nginx.
@@ -15,7 +15,7 @@ require_once __DIR__ . '/nginx-server-block-extract.php';
 /**
  * Extract the server { ... } block for ops.aviationwx.org from raw nginx config.
  *
- * @param string $content Full nginx.conf contents
+ * @param string $content Full nginx config contents
  * @return string Ops server block including outer braces, or empty string if not found
  */
 function nginx_extract_ops_aviationwx_server_block(string $content): string
@@ -27,7 +27,7 @@ function nginx_extract_ops_aviationwx_server_block(string $content): string
  * Verify the ops vhost is a pass-through proxy to the ops compose bind port.
  *
  * @param string $block Extracted ops.aviationwx.org server block
- * @param string $fullContent Full nginx.conf for ordering checks
+ * @param string $fullContent Full nginx config for ordering checks
  * @return array<int, string> Human-readable errors; empty when valid
  */
 function nginx_verify_ops_server_block(string $block, string $fullContent = ''): array

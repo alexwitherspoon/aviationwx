@@ -55,7 +55,9 @@ function getPublicApiVersion(): string
  * `http://` or `https://` URLs; validation is in `validatePublicApiConfig()`. Otherwise returns DEFAULT_CANONICAL_PUBLIC_API_V1_BASE_URL.
  *
  * The running vhost should stay aligned with `canonical_base_url` when set. Deployment may generate or install nginx
- * configuration from the same `airports.json` as the application. Committed `docker/nginx.conf` is the local Docker default; see `docs/LOCAL_SETUP.md`.
+ * configuration from the same `airports.json` as the application. The committed `docker/nginx.conf` is the generic
+ * self-host template (single domain, Public API served on the same origin); production vhosts live in
+ * `docker/nginx-prod.conf`.
  *
  * @return string Base URL for appending v1 paths (e.g. `/airports/...`)
  */

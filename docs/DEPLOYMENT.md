@@ -155,7 +155,7 @@ If using Cloudflare:
 5. Choose proxy status:
    - **DNS only (gray cloud)**: Direct connection - better for dynamic content
    - **Proxied (orange cloud)**: Cloudflare CDN - adds caching and DDoS protection
-6. **Optional:** For extra edge blocking on the internal TFR map layer, add a **Cloudflare WAF** custom rule: URI Path equals `/api/notam-map.php` and `Sec-Fetch-Site` equals `cross-site` (return 403). Origin PHP already enforces map-only access (`lib/notam/map-api-access.php`); production **nginx** matches the same `Sec-Fetch-Site` check (see `docker/nginx.conf`).
+6. **Optional:** For extra edge blocking on the internal TFR map layer, add a **Cloudflare WAF** custom rule: URI Path equals `/api/notam-map.php` and `Sec-Fetch-Site` equals `cross-site` (return 403). Origin PHP already enforces map-only access (`lib/notam/map-api-access.php`); production **nginx** matches the same `Sec-Fetch-Site` check (see `docker/nginx-prod.conf`).
 
 ## SSL Certificates
 
@@ -373,7 +373,7 @@ curl -I https://kspb.aviationwx.org  # Replace with your airport code
 curl https://aviationwx.org/health.php
 ```
 
-**Nginx / Public API v1:** Production loads **`docker/nginx.conf`** from the deployed repository (CD copies it to the server and bind-mounts it for the nginx container). Routing layout and embed checks: [Nginx and `embed.aviationwx.org` (CD)](#nginx-and-embedaviationwxorg-cd).
+**Nginx / Public API v1:** Production loads **`docker/nginx-prod.conf`** from the deployed repository (CD rsyncs the repo; the prod compose bind-mounts it for the nginx container). Routing layout and embed checks: [Nginx and `embed.aviationwx.org` (CD)](#nginx-and-embedaviationwxorg-cd).
 
 ### 5. Scheduler Daemon (Automatic)
 
@@ -511,7 +511,7 @@ Before recreating the `web` container, CD runs `scripts/deploy-drain-workers.sh`
 
 ### Nginx and `embed.aviationwx.org` (CD)
 
-CD **rsyncs** `docker/nginx.conf` to `~/aviationwx/` and bind-mounts it into the nginx container (`docker/docker-compose.prod.yml`). **`embed.aviationwx.org`** routing ships with application commits; nginx does not read `airports.json`. **Quality Assurance** CI runs **`tests/Unit/NginxEmbedVhostConfigTest.php`** against `docker/nginx.conf`. Deploy runs **`scripts/verify-embed-nginx-conf.php`** **inside the `web` container** after `docker compose up --build` (same pattern as **`docker compose exec` PHP** for `sync-push-config.php`), against **`/var/www/html/docker/nginx.conf`** in the built image. The embed server block keeps Public API v1 on-host (rewrite + `location /v1/`) so browsers get CORS on the first hop for `/api/v1/...` requests.
+CD **rsyncs** the repository to `~/aviationwx/`; the prod compose (`docker/docker-compose.prod.yml`) bind-mounts `docker/nginx-main.conf`, `docker/nginx-prod-http.conf`, and `docker/nginx-prod.conf` into the nginx container. **`embed.aviationwx.org`** routing ships with application commits; nginx does not read `airports.json`. **Quality Assurance** CI runs **`tests/Unit/NginxEmbedVhostConfigTest.php`** against `docker/nginx-prod.conf` and the self-host template `docker/nginx.conf`. Deploy runs **`scripts/verify-embed-nginx-conf.php`** **inside the `web` container** after `docker compose up --build` (same pattern as **`docker compose exec` PHP** for `sync-push-config.php`), against **`/var/www/html/docker/nginx-prod.conf`** in the built image. The embed server block keeps Public API v1 on-host (rewrite + `location /v1/`) so browsers get CORS on the first hop for `/api/v1/...` requests.
 
 ### Nginx and operator console (pass-through)
 

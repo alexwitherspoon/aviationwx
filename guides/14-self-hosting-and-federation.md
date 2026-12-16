@@ -26,7 +26,7 @@ Self-hosting means running your own complete copy of AviationWX on your own serv
 **Infrastructure Requirements:**
 - ✅ **Server** - Linux server (physical or cloud VM)
 - ✅ **Public IP** - Static public IP address (for external access)
-- ✅ **Domain Name** - DNS name pointing to your server (e.g., weather.myairport.com)
+- ✅ **Domain Name** - DNS name pointing to your server (e.g., myairport.com)
 - ✅ **SSL Certificate** - HTTPS required for production (Let's Encrypt is free)
 - ✅ **Bandwidth** - Sufficient for serving images and API requests
 - ✅ **Security** - Firewall, updates, monitoring for public-facing services
@@ -53,8 +53,8 @@ Federation allows your self-hosted installation to optionally share data with th
 ```
 Your Self-Hosted Install          AviationWX.org Network
 ┌─────────────────────┐          ┌───────────────────────┐
-│ weather.myairport.  │          │  airports.aviation    │
-│         com         │◄────────►│      wx.org           │
+│ myairport.com       │          │  airports.aviation    │
+│                     │◄────────►│      wx.org           │
 │                     │          │                       │
 │ - Your cameras      │ Optional │ - Aggregates data     │
 │ - Your weather      │  Share   │ - Pilot discovery     │
@@ -250,19 +250,30 @@ sudo ufw status
 ### Step 2: DNS & Domain Setup
 
 **You need a domain name** for production use. Internal-only testing can use IP addresses, but production requires:
-- ✅ Valid domain name (e.g., weather.myairport.com)
-- ✅ DNS A record pointing to your server's public IP
+- ✅ Valid domain name (e.g., myairport.com)
+- ✅ DNS A records pointing to your server's public IP
 - ✅ SSL certificate (HTTPS required for API and security)
 
-**Option A: Subdomain from Airport Domain (Recommended)**
-If your airport has a domain (e.g., myairport.com):
+One rule governs the rest of this guide: `base_domain` must be the registrable
+domain (`myairport.com`), never a subdomain of it (`weather.myairport.com`).
+The app serves each airport at `{airportId}.{base_domain}` and uses the apex as
+the homepage; in single-airport mode the apex redirects to your airport. On a
+`.com`, `.net`, or `.io` domain with a three-label `base_domain`, the apex host
+itself gets parsed as an airport request and 404s.
+
+**Option A: Use Your Airport's Existing Domain (Recommended)**
+If your airport already has a domain (e.g., myairport.com), use it as
+`base_domain` directly. For an airport with identifier `k0s9`, pilots reach the
+dashboard at `k0s9.myairport.com`:
 ```
-Create subdomain: weather.myairport.com
-DNS A record: weather.myairport.com -> YOUR_SERVER_IP
+DNS A record: @    -> YOUR_SERVER_IP   (apex homepage)
+DNS A record: k0s9 -> YOUR_SERVER_IP   (one per enabled airport)
 ```
+Enabling many airports? A wildcard record (`*.myairport.com`) covers all of
+them with one entry.
 
 **Option B: Dedicated Domain**
-Register a new domain ($10-15/year):
+Register a new domain ($10-15/year) and follow the same pattern:
 ```
 Examples:
 - k0s9weather.com
@@ -273,26 +284,33 @@ Examples:
 **DNS Configuration:**
 ```
 Type: A
-Name: @ (or weather if using subdomain)
+Name: @
 Value: YOUR_SERVER_PUBLIC_IP
 TTL: 3600 (1 hour)
 
-Optional AAAA record for IPv6:
+Type: A
+Name: k0s9 (or * for a wildcard)
+Value: YOUR_SERVER_PUBLIC_IP
+TTL: 3600
+
+Optional AAAA records for IPv6 (same names):
 Type: AAAA
-Name: @ (or weather)
+Name: @ and k0s9
 Value: YOUR_SERVER_IPv6 (if available)
 TTL: 3600
 ```
 
 **Verify DNS propagation:**
 ```bash
-# Check DNS resolution
-nslookup weather.myairport.com
+# Check DNS resolution for the apex and the airport subdomain
+nslookup myairport.com
+nslookup k0s9.myairport.com
 
 # Or use dig
-dig weather.myairport.com A
+dig myairport.com A
+dig k0s9.myairport.com A
 
-# Should return your server's public IP
+# Both should return your server's public IP
 ```
 
 DNS propagation typically takes 5-60 minutes, but can take up to 24 hours globally.
@@ -322,7 +340,7 @@ Example single-airport config:
 ```json
 {
   "config": {
-    "base_domain": "weather.myairport.com",
+    "base_domain": "myairport.com",
     "default_timezone": "America/Los_Angeles"
   },
   "airports": {
@@ -357,109 +375,143 @@ Example single-airport config:
 
 See [Guide 12](12-submit-an-airport-to-aviationwx.md) for details on weather source and camera configuration.
 
-### Step 5: SSL Certificate Setup
+### Step 5: Start the Platform
 
-**HTTPS is required** for production, especially for federation. Use Let's Encrypt for free SSL certificates.
-
-**Install Certbot:**
-```bash
-sudo apt update
-sudo apt install certbot
-```
-
-**Generate SSL certificate:**
-```bash
-# Make sure ports 80/443 are open and DNS is working
-sudo certbot certonly --standalone -d weather.myairport.com
-
-# Follow prompts, provide email for renewal notifications
-# Certificates stored in: /etc/letsencrypt/live/weather.myairport.com/
-```
-
-**Update Docker configuration:**
-
-Create `docker/docker-compose.override.yml`:
-```yaml
-version: '3.8'
-
-services:
-  web:
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - /etc/letsencrypt:/etc/letsencrypt:ro
-    environment:
-      - VIRTUAL_HOST=weather.myairport.com
-      - LETSENCRYPT_HOST=weather.myairport.com
-```
-
-**Configure nginx for SSL:**
-
-Update `docker/nginx.conf` to include SSL configuration:
-```nginx
-server {
-    listen 80;
-    server_name weather.myairport.com;
-    
-    # Redirect HTTP to HTTPS
-    return 301 https://$server_name$request_uri;
-}
-
-server {
-    listen 443 ssl http2;
-    server_name weather.myairport.com;
-    
-    # SSL certificates
-    ssl_certificate /etc/letsencrypt/live/weather.myairport.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/weather.myairport.com/privkey.pem;
-    
-    # SSL security settings
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_prefer_server_ciphers on;
-    ssl_ciphers ECDHE-RSA-AES256-GCM-SHA512:DHE-RSA-AES256-GCM-SHA512;
-    
-    # Your existing nginx config continues here...
-    root /var/www/html;
-    index index.php;
-    
-    # ... rest of config
-}
-```
-
-**Auto-renewal:**
-```bash
-# Test renewal
-sudo certbot renew --dry-run
-
-# Certbot auto-renews via systemd timer
-systemctl status certbot.timer
-```
-
-### Step 6: Start the Platform
+The self-host stack puts nginx in front of the web container (Apache + PHP).
+nginx serves `docker/nginx.conf`, proxies everything to the app at `web:80`,
+and clears the web container's own port mapping so nothing bypasses the proxy.
 
 ```bash
-# Development mode (with logs)
-make dev
-
-# Or production mode
-make up
+cd docker
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build
 ```
 
-Access your dashboard:
-- **HTTPS URL:** `https://weather.myairport.com` (production)
-- **Single airport:** Auto-redirects to your airport dashboard
-- **API docs:** `https://weather.myairport.com/api/docs`
-- **Status:** `https://weather.myairport.com/status.php`
+`--build` matters on the first run and after pulling new code; the build takes
+a few minutes. After that, plain `up -d` is enough.
+
+The stack serves plain HTTP on port 80. Once DNS points at your server, the
+apex serves the homepage and redirects to your airport dashboard, e.g.
+`http://k0s9.myairport.com`:
+
+- **Single airport:** the apex redirects to your airport dashboard
+- **API docs:** `http://myairport.com/api/docs`
+- **Status:** `http://myairport.com/status.php`
+
+**Embeds:** the iframe embed works as soon as the stack is up, e.g.
+`/?embed&render=1&airport=kspb&style=card`. The web component (`widget.js`)
+reads weather through the Public API, which ships disabled. To use it, set
+`config.public_api.enabled` to `true` in `config/airports.json` and recreate
+the web container (Option 2 Step 1 below has the commands). See
+[docs/EMBED.md](https://github.com/alexwitherspoon/aviationwx/blob/main/docs/EMBED.md);
+federation (Option 2 below) enables the same setting.
+
+> `make up` and `make dev` start a local development stack
+> (`docker/docker-compose.local.yml`) with no nginx and no airports.json
+> mount. Use those for tinkering on a laptop; use the stack above for a real
+> deployment.
 
 ⚠️ **Security Checklist Before Going Public:**
 - [ ] Firewall configured (only ports 22, 80, 443 open)
-- [ ] SSL certificate installed and working
+- [ ] SSL certificate installed and working (Step 6)
 - [ ] All default passwords changed
 - [ ] Automatic security updates enabled
 - [ ] Fail2ban installed (optional but recommended)
 - [ ] Server logs monitoring set up
 - [ ] Backup strategy in place
+
+### Step 6: Enable HTTPS
+
+Let's Encrypt is free and certbot ships in the web image. The nginx template
+proxies `/.well-known/acme-challenge/` to the app, so webroot validation
+works without downtime. HTTPS matters for production and is required for
+federation.
+
+**1. Mount the certificate directory and open port 443.** Certbot writes to
+`/etc/letsencrypt` inside the container, and that path is ephemeral. In
+`docker/docker-compose.selfhost.yml`, uncomment the two `/etc/letsencrypt`
+volume lines (one under `web`, one under `nginx`) and the `443:443` port line
+under `nginx`.
+
+**2. Recreate the containers.** Editing the compose file does not touch the
+running containers, and `exec` does not re-apply YAML. Recreate now so the
+mounts and the 443 port are in place before certbot runs:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
+```
+
+**3. Issue the certificate.** From the `docker/` directory:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec web \
+  certbot certonly --webroot -w /var/www/html \
+  -d myairport.com -d k0s9.myairport.com \
+  --email you@example.com --agree-tos --no-eff-email -n
+```
+
+One `-d` per hostname you serve: the apex plus every airport subdomain pilots
+will visit. Certbot names the certificate directory after the first `-d`, so
+this example lands in `/etc/letsencrypt/live/myairport.com/`.
+
+**4. Turn on TLS in nginx.** Edit `docker/nginx.conf`:
+
+- Set `server_name` on the port 80 block to your domain (it defaults to `_`).
+- Uncomment the 443 server block at the bottom. It points at
+  `/etc/letsencrypt/live/myairport.com/` and sets `server_name myairport.com
+  *.myairport.com;`; adjust both to your domain.
+- The 443 block is a stub: move the security headers, exploit blocks, API
+  routing, and proxy locations from the 80 block into it.
+- Strip the 80 block back to ACME plus a redirect. Remove every other
+  location (API routing, `.php` pages, widget assets, the catch-all proxy) so
+  nothing but validation and the redirect answers on plaintext HTTP:
+
+```nginx
+    location / {
+        return 301 https://$host$request_uri;
+    }
+```
+
+The API takes partner keys in an `X-API-Key` header, and that header must not
+travel in the clear. Point API clients at `https://` URLs directly: the
+redirect catches clients that hit HTTP, but a key already sent over HTTP is
+exposed no matter what nginx answers after.
+
+**5. Restart nginx.** Bind-mounted config edits are invisible to `up -d`;
+it only recreates containers when the compose file itself changes. Restart
+nginx so it loads the new config:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart nginx
+```
+
+If nginx fails to start after a config edit, the container exits; check
+`docker compose -f docker-compose.yml -f docker-compose.selfhost.yml logs
+nginx` for the syntax error. The certificate mounts are already in place
+from substeps 1 and 2 above.
+
+**6. Renew.** Certificates last 90 days and renew well before that. Webroot
+renewal needs nginx up, which it is, so a cron entry is enough:
+
+```bash
+crontab -e
+```
+
+Add (adjust the path; if cron cannot find docker, use `which docker` and the
+full binary path):
+
+```
+17 3 * * * cd /path/to/aviationwx/docker && docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec -T web certbot renew --quiet --no-eff-email && docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec -T nginx nginx -s reload
+```
+
+`certbot renew` only swaps certificates on disk; nginx serves the old ones
+from memory until reloaded, so the chain ends with `nginx -s reload`.
+`--quiet` suppresses certbot's output, and cron mails a job only when it
+produces output, so a healthy renewal stays silent. On a host with no MTA
+nothing is mailed, so a failed renewal passes quietly until the cert
+expires. Check renewal health with `docker compose -f docker-compose.yml
+-f docker-compose.selfhost.yml exec web certbot certificates`, which reads
+the durable `/etc/letsencrypt` mount. Certbot's log inside the web container
+is not on a mounted volume and is lost on recreate, so don't rely on it.
 
 ### Step 7: Traffic & Performance Optimization
 
@@ -587,9 +639,15 @@ Update your `config/airports.json`:
 }
 ```
 
-Restart the platform:
+Recreate `web` so it re-reads the file (from the `docker/` directory). An
+editor can replace `airports.json` with a new file, and the container's
+single-file bind mount keeps the old inode until the container is
+recreated; a plain `up -d` or `restart` will not do it. Restart nginx too:
+it cached the old `web` address at startup and would serve 502s (see Common
+Issues).
 ```bash
-make restart
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --force-recreate web
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart nginx
 ```
 
 ### Step 2: Create Federation API Key
@@ -621,15 +679,15 @@ Add a partner API key for aviationwx.org:
 Verify your API is accessible:
 ```bash
 # Test weather endpoint
-curl https://weather.myairport.com/api/v1/weather/k0s9
+curl https://myairport.com/api/v1/airports/k0s9/weather
 
 # Test with API key
 curl -H "X-API-Key: ak_live_federated_k0s9_UNIQUE123" \
-     https://weather.myairport.com/api/v1/weather/k0s9
+     https://myairport.com/api/v1/airports/k0s9/weather
 
-# Test webcam endpoint
+# Test webcam endpoint (latest image for camera 0)
 curl -H "X-API-Key: ak_live_federated_k0s9_UNIQUE123" \
-     https://weather.myairport.com/api/v1/webcams/k0s9/0/latest \
+     https://myairport.com/api/v1/airports/k0s9/webcams/0/image \
      > test.jpg
 ```
 
@@ -638,7 +696,7 @@ curl -H "X-API-Key: ak_live_federated_k0s9_UNIQUE123" \
 Email `contact@aviationwx.org` with:
 - **Subject:** "Federation Request - [Your Airport]"
 - **Airport identifier:** (ICAO/FAA/IATA)
-- **Your API base URL:** `https://weather.myairport.com`
+- **Your API base URL:** `https://myairport.com`
 - **Federation API key:** (the key you generated above)
 - **What you want to share:** Weather only, webcams only, or both
 - **Local steward contact:** (for technical issues)
@@ -664,18 +722,18 @@ After review, the main platform will add your airport as a federated source:
     "k0s9": {
       "name": "Jefferson County International",
       "federated": true,
-      "federated_source": "https://weather.myairport.com",
+      "federated_source": "https://myairport.com",
       
       "weather_source": {
         "type": "aviationwx_api",
-        "base_url": "https://weather.myairport.com",
+        "base_url": "https://myairport.com",
         "api_key": "ak_live_federated_k0s9_UNIQUE123"
       },
       
       "webcams": [{
         "name": "Runway 27",
         "type": "aviationwx_api",
-        "base_url": "https://weather.myairport.com",
+        "base_url": "https://myairport.com",
         "api_key": "ak_live_federated_k0s9_UNIQUE123",
         "camera_index": 0
       }]
@@ -689,7 +747,7 @@ Your airport will appear on:
 - `https://k0s9.aviationwx.org` (dashboard page)
 
 **But your self-hosted install remains independent:**
-- `https://weather.myairport.com` still works
+- `https://myairport.com` still works
 - You control when to share data
 - Revoke API key anytime to stop federation
 
@@ -762,33 +820,46 @@ Your airport will appear on:
 
 ### Monitoring Your Install
 
-Check health:
+Check health over your public HTTPS hostname (after Step 6; on plain HTTP
+port 80 these requests only reach the ACME location and the redirect):
 ```bash
 # System status
-curl http://localhost:8080/status.php
+curl https://myairport.com/status.php
 
-# Weather data freshness
-curl http://localhost:8080/api/v1/weather/k0s9
+# Weather data freshness (needs the Public API enabled, Option 2 Step 1)
+curl https://myairport.com/api/v1/airports/k0s9/weather
 
-# Recent logs
-docker compose logs --tail=100
+# Recent logs (from the repo root)
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml logs --tail=100
 ```
 
 ### Common Issues
 
+Commands below run from the repo root.
+
+**Problem:** 502 or 504 after an update or container restart
+```bash
+# nginx resolves "web" once at startup and caches that IP. If the web
+# container was recreated onto a new IP, nginx keeps sending traffic to the
+# dead one until it restarts.
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml restart nginx
+```
+
 **Problem:** Webcams not updating
 ```bash
 # Check fetch logs
-docker compose logs web | grep webcam
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml logs web | grep webcam
 
-# Manual fetch test
-docker compose exec web php scripts/fetch-webcam.php k0s9 0
+# Manual fetch test: one camera, by airport id and camera index.
+# Exit 0 means fetched; 2 means skipped (fresh cache or circuit breaker),
+# which is not a failure.
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml exec web php scripts/unified-webcam-worker.php --single k0s9 0
 ```
 
 **Problem:** Weather data stale
 ```bash
 # Check weather logs
-docker compose logs web | grep weather
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml logs web | grep weather
 
 # Verify API key
 curl "https://api.tempest.earth/...?token=YOUR_KEY"
@@ -796,8 +867,9 @@ curl "https://api.tempest.earth/...?token=YOUR_KEY"
 
 **Problem:** High memory usage
 ```bash
-# Restart containers
-make restart
+# Restart the web container (from the `docker/` directory). `up -d` is a
+# no-op when nothing changed; `restart` always cycles the process.
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart web
 
 # Check image processing limits
 # Edit config/airports.json: webcam_variant_heights
@@ -809,8 +881,12 @@ make restart
 # Pull latest code
 git pull origin main
 
-# Rebuild containers
-make restart
+# Rebuild and restart (from the `docker/` directory)
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build
+
+# nginx caches the web container's IP at startup, so restart it too after
+# web is recreated onto a new one, or it serves 502s (see Common Issues)
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart nginx
 
 # Check for breaking changes
 cat CHANGELOG.md  # If we add one
@@ -823,9 +899,13 @@ To stop sharing data with main platform:
 **Option A - Disable API key:**
 ```json
 {
-  "partner_keys": {
-    "ak_live_federated_k0s9_UNIQUE123": {
-      "enabled": false  // Changed from true
+  "config": {
+    "public_api": {
+      "partner_keys": {
+        "ak_live_federated_k0s9_UNIQUE123": {
+          "enabled": false
+        }
+      }
     }
   }
 }
@@ -837,8 +917,10 @@ Delete the key from config, then email `contact@aviationwx.org` to remove from m
 **Option C - Disable API:**
 ```json
 {
-  "public_api": {
-    "enabled": false
+  "config": {
+    "public_api": {
+      "enabled": false
+    }
   }
 }
 ```
