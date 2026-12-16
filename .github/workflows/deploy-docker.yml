@@ -441,6 +441,7 @@ jobs:
             "docker/Dockerfile"
             "docker/nginx-prod.conf"
             "docker/nginx-prod-http.conf"
+            "docker/nginx-main.conf"
             "lib/nginx-embed-vhost-verify.php"
             "lib/nginx-server-block-extract.php"
             "scripts/verify-embed-nginx-conf.php"

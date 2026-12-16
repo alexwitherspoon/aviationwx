@@ -406,12 +406,21 @@ proxies `/.well-known/acme-challenge/` to the app, so webroot validation
 works without downtime. HTTPS matters for production and is required for
 federation.
 
-**1. Mount the certificate directory.** Certbot writes to `/etc/letsencrypt`
-inside the container, and that path is ephemeral. In
+**1. Mount the certificate directory and open port 443.** Certbot writes to
+`/etc/letsencrypt` inside the container, and that path is ephemeral. In
 `docker/docker-compose.selfhost.yml`, uncomment the two `/etc/letsencrypt`
-volume lines (one under `web`, one under `nginx`).
+volume lines (one under `web`, one under `nginx`) and the `443:443` port line
+under `nginx`.
 
-**2. Issue the certificate.** From the `docker/` directory:
+**2. Recreate the containers.** Editing the compose file does not touch the
+running containers, and `exec` does not re-apply YAML. Recreate now so the
+mounts and the 443 port are in place before certbot runs:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
+```
+
+**3. Issue the certificate.** From the `docker/` directory:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec web \
@@ -420,7 +429,7 @@ docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec web \
   --email you@example.com --agree-tos --no-eff-email -n
 ```
 
-**3. Turn on TLS in nginx.** Edit `docker/nginx.conf`:
+**4. Turn on TLS in nginx.** Edit `docker/nginx.conf`:
 
 - Set `server_name` on the port 80 block to your domain (it defaults to `_`).
 - Uncomment the 443 server block at the bottom. It points at
@@ -437,15 +446,20 @@ docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec web \
     }
 ```
 
-**4. Restart.**
+**5. Restart nginx.** Bind-mounted config edits are invisible to `up -d`;
+it only recreates containers when the compose file itself changes. Restart
+nginx so it loads the new config:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart nginx
 ```
 
-`up -d` recreates both containers with the certificate mounts in place.
+If nginx fails to start after a config edit, the container exits; check
+`docker compose -f docker-compose.yml -f docker-compose.selfhost.yml logs
+nginx` for the syntax error. The certificate mounts are already in place
+from Step 2.
 
-**5. Renew.** Certificates last 90 days and renew well before that. Webroot
+**6. Renew.** Certificates last 90 days and renew well before that. Webroot
 renewal needs nginx up, which it is, so a cron entry is enough:
 
 ```bash
@@ -456,9 +470,11 @@ Add (adjust the path; if cron cannot find docker, use `which docker` and the
 full binary path):
 
 ```
-17 3 * * * cd /path/to/aviationwx/docker && docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec -T web certbot renew --quiet --no-eff-email
+17 3 * * * cd /path/to/aviationwx/docker && docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec -T web certbot renew --quiet --no-eff-email && docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec -T nginx nginx -s reload
 ```
 
+`certbot renew` only swaps certificates on disk; nginx serves the old ones
+from memory until reloaded, so the chain ends with `nginx -s reload`.
 `--quiet` keeps cron from emailing you, so check the renewal log if a cert
 looks stale: `/var/log/letsencrypt/letsencrypt.log` inside the web container.
 
@@ -777,19 +793,29 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.ym
 
 ### Common Issues
 
+Commands below run from the repo root.
+
+**Problem:** 502 or 504 after an update or container restart
+```bash
+# nginx resolves "web" once at startup and caches that IP. If the web
+# container was recreated onto a new IP, nginx keeps sending traffic to the
+# dead one until it restarts.
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml restart nginx
+```
+
 **Problem:** Webcams not updating
 ```bash
 # Check fetch logs
-docker compose logs web | grep webcam
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml logs web | grep webcam
 
 # Manual fetch test
-docker compose exec web php scripts/fetch-webcam.php k0s9 0
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml exec web php scripts/fetch-webcam.php k0s9 0
 ```
 
 **Problem:** Weather data stale
 ```bash
 # Check weather logs
-docker compose logs web | grep weather
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml logs web | grep weather
 
 # Verify API key
 curl "https://api.tempest.earth/...?token=YOUR_KEY"

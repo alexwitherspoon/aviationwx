@@ -167,4 +167,27 @@ class NginxProdHttpConfigTest extends TestCase
         $this->assertGreaterThan($httpOpen, $includePos, 'conf.d include must be inside the http block');
         $this->assertLessThan($httpEnd, $includePos, 'conf.d include must be inside the http block');
     }
+
+    /**
+     * The split is one-directional: real_ip trust and the CORS allowlist live
+     * in nginx-prod-http.conf, and the shared nginx-main.conf stays free of
+     * them. Re-adding either here duplicates prod config; a duplicated map
+     * fails nginx -t, but duplicated bare set_real_ip_from lines are legal and
+     * silent, so the negative check keeps the shared file honest.
+     */
+    public function testNginxMainConf_SharedContext_StaysFreeOfProdHttpDirectives(): void
+    {
+        $path = dirname(__DIR__, 2) . '/docker/nginx-main.conf';
+        $this->assertFileExists($path, 'docker/nginx-main.conf must exist');
+        $content = file_get_contents($path);
+        $this->assertIsString($content);
+
+        foreach (['set_real_ip_from', '$cors_allow_origin'] as $directive) {
+            $this->assertStringNotContainsString(
+                $directive,
+                $content,
+                "docker/nginx-main.conf must not contain {$directive}; it belongs in docker/nginx-prod-http.conf"
+            );
+        }
+    }
 }

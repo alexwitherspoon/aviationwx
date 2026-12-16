@@ -64,7 +64,7 @@ class NginxEmbedVhostConfigTest extends TestCase
      * carry the same on-host Public API v1 routing (rewrite + location
      * /v1/, no off-host 301).
      */
-    public function testSelfHostTemplatePublicApiV1Routing(): void
+    public function testSelfHostTemplate_PublicApiV1Routing_ServedOnHost(): void
     {
         $path = dirname(__DIR__, 2) . '/docker/nginx.conf';
         $this->assertFileExists($path, 'docker/nginx.conf must exist');
@@ -81,7 +81,7 @@ class NginxEmbedVhostConfigTest extends TestCase
     /**
      * The self-host template keeps the NOTAM map cross-site guard.
      */
-    public function testSelfHostTemplateIncludesNotamMapCrossSite403(): void
+    public function testSelfHostTemplate_NotamMapCrossSiteGuard_Returns403(): void
     {
         $path = dirname(__DIR__, 2) . '/docker/nginx.conf';
         $this->assertFileExists($path, 'docker/nginx.conf must exist');
