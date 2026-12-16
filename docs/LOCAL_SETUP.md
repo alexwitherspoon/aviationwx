@@ -117,7 +117,11 @@ Maintainers with production secrets can validate the ProFTPD upload daemon after
 
 ```bash
 make up
-docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml exec -T web \
+# The override file is optional (gitignored); include it only when present,
+# the same way the Makefile's compose targets do.
+OVERRIDE=""
+[ -f docker/docker-compose.override.yml ] && OVERRIDE="-f docker/docker-compose.override.yml"
+docker compose -f docker/docker-compose.local.yml $OVERRIDE exec -T web \
   php /var/www/html/scripts/sync-push-config.php
 make validate-upload
 ```
@@ -226,6 +230,8 @@ Default port is `8080`. To change:
 3. Access: http://localhost:3000
 
 ## Adding New Airports
+
+`config/airports.json` has to exist first. On a fresh clone it does not (it is gitignored); create it with `make config-example` before editing.
 
 ### Local Development
 

@@ -14,7 +14,7 @@
 # docker/docker-compose.override.yml.example to it to customize.
 COMPOSE_OVERRIDE := $(if $(wildcard docker/docker-compose.override.yml),-f docker/docker-compose.override.yml,)
 
-.PHONY: help init build build-force up down down-prod restart logs shell test test-unit test-integration test-external-apis test-browser test-local test-error-detector metrics-test smoke clean config config-check dev update-leaflet test-up test-down test-shell test-logs test-e2e test-clean smoke-test station-power-fetch check-builtin-aviation-links verify-wmm-coefficients update-wmm-coefficients
+.PHONY: help init build build-force up down down-prod restart logs shell test test-unit test-integration test-external-apis test-browser test-local test-error-detector metrics-test smoke clean config config-check config-example dev update-leaflet test-up test-down test-shell test-logs test-e2e test-clean smoke-test station-power-fetch check-builtin-aviation-links verify-wmm-coefficients update-wmm-coefficients
 
 help: ## Show this help message
 	@echo ''
