@@ -440,6 +440,7 @@ jobs:
             "docker/docker-compose.prod.yml"
             "docker/Dockerfile"
             "docker/nginx-prod.conf"
+            "docker/nginx-prod-http.conf"
             "lib/nginx-embed-vhost-verify.php"
             "lib/nginx-server-block-extract.php"
             "scripts/verify-embed-nginx-conf.php"

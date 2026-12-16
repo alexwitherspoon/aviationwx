@@ -1,28 +1,32 @@
 <?php
 /**
- * Regression tests for docker/nginx-main.conf real_ip configuration.
+ * Regression tests for docker/nginx-prod-http.conf, the production
+ * http-context fragment: Cloudflare real_ip trust and the Public API CORS
+ * allowlist.
  *
- * Ensures set_real_ip_from is present for all Cloudflare CIDR ranges and
- * real_ip_header is set to CF-Connecting-IP, so nginx rewrites its $remote_addr
- * variable to the real client IP before proxying to Apache. (PHP's REMOTE_ADDR
- * is set by Apache from its own TCP peer and is unaffected by this change.)
+ * The fragment is mounted as conf.d/00-prod-http.conf and included inside the
+ * http context of docker/nginx-main.conf. Ensures set_real_ip_from is present
+ * for all Cloudflare CIDR ranges and real_ip_header is set to CF-Connecting-IP,
+ * so nginx rewrites its $remote_addr variable to the real client IP before
+ * proxying to Apache. (PHP's REMOTE_ADDR is set by Apache from its own TCP peer
+ * and is unaffected by this change.)
  *
  * @package AviationWX\Tests\Unit
  */
 
 use PHPUnit\Framework\TestCase;
 
-class NginxMainRealIpTest extends TestCase
+class NginxProdHttpConfigTest extends TestCase
 {
-    private static function nginxMainConfPath(): string
+    private static function prodHttpConfPath(): string
     {
-        return dirname(__DIR__, 2) . '/docker/nginx-main.conf';
+        return dirname(__DIR__, 2) . '/docker/nginx-prod-http.conf';
     }
 
-    private function readConfig(): string
+    private function readProdHttpConfig(): string
     {
-        $path = self::nginxMainConfPath();
-        $this->assertFileExists($path, 'docker/nginx-main.conf must exist');
+        $path = self::prodHttpConfPath();
+        $this->assertFileExists($path, 'docker/nginx-prod-http.conf must exist');
         $content = file_get_contents($path);
         $this->assertIsString($content);
         return $content;
@@ -74,22 +78,22 @@ class NginxMainRealIpTest extends TestCase
     /**
      * real_ip_header must trust Cloudflare's CF-Connecting-IP header.
      */
-    public function testNginxMainConf_RealIpHeader_UsesCloudflareHeader(): void
+    public function testNginxProdHttpConf_RealIpHeader_UsesCloudflareHeader(): void
     {
-        $content = $this->readConfig();
+        $content = $this->readProdHttpConfig();
         $this->assertStringContainsString(
             'real_ip_header CF-Connecting-IP',
             $content,
-            'nginx-main.conf must set real_ip_header to CF-Connecting-IP'
+            'docker/nginx-prod-http.conf must set real_ip_header to CF-Connecting-IP'
         );
     }
 
     /**
      * Every Cloudflare IPv4 range must be listed as a trusted proxy.
      */
-    public function testNginxMainConf_HasAllCloudflareIPv4Ranges_AllRangesPresent(): void
+    public function testNginxProdHttpConf_HasAllCloudflareIPv4Ranges_AllRangesPresent(): void
     {
-        $content = $this->readConfig();
+        $content = $this->readProdHttpConfig();
         $requiredRanges = [
             '173.245.48.0/20',
             '103.21.244.0/22',
@@ -111,7 +115,7 @@ class NginxMainRealIpTest extends TestCase
             $this->assertMatchesRegularExpression(
                 '/^\s*set_real_ip_from\s+' . preg_quote($range, '/') . '\s*;/m',
                 $content,
-                "nginx-main.conf must trust CF IPv4 range: {$range}"
+                "docker/nginx-prod-http.conf must trust CF IPv4 range: {$range}"
             );
         }
     }
@@ -119,9 +123,9 @@ class NginxMainRealIpTest extends TestCase
     /**
      * Every Cloudflare IPv6 range must be listed as a trusted proxy.
      */
-    public function testNginxMainConf_HasAllCloudflareIPv6Ranges_AllRangesPresent(): void
+    public function testNginxProdHttpConf_HasAllCloudflareIPv6Ranges_AllRangesPresent(): void
     {
-        $content = $this->readConfig();
+        $content = $this->readProdHttpConfig();
         $requiredRanges = [
             '2400:cb00::/32',
             '2606:4700::/32',
@@ -135,27 +139,32 @@ class NginxMainRealIpTest extends TestCase
             $this->assertMatchesRegularExpression(
                 '/^\s*set_real_ip_from\s+' . preg_quote($range, '/') . '\s*;/m',
                 $content,
-                "nginx-main.conf must trust CF IPv6 range: {$range}"
+                "docker/nginx-prod-http.conf must trust CF IPv6 range: {$range}"
             );
         }
     }
 
     /**
-     * real_ip_header must live inside the http block, not outside it.
+     * The fragment holds http-context-only directives (set_real_ip_from, map),
+     * which are legal only because nginx-main.conf includes conf.d/*.conf
+     * inside its http block. If that include moves or disappears, the
+     * fragment fails nginx -t.
      */
-    public function testNginxMainConf_RealIpHeader_IsInsideHttpBlock(): void
+    public function testNginxMainConf_HttpBlockIncludesConfD_FragmentLoadsInHttpContext(): void
     {
-        $content = $this->readConfig();
-        $realIpPos = strpos($content, 'real_ip_header CF-Connecting-IP');
+        $path = dirname(__DIR__, 2) . '/docker/nginx-main.conf';
+        $this->assertFileExists($path, 'docker/nginx-main.conf must exist');
+        $content = file_get_contents($path);
+        $this->assertIsString($content);
+
         $httpOpen = strpos($content, 'http {');
-
-        $this->assertNotFalse($realIpPos, 'real_ip_header directive must be present');
         $this->assertNotFalse($httpOpen, 'http block must be present');
-
         $httpEnd = $this->findHttpBlockEnd($content, $httpOpen);
         $this->assertNotNull($httpEnd, 'http block must be closed');
 
-        $this->assertGreaterThan($httpOpen, $realIpPos, 'real_ip_header must be inside the http block');
-        $this->assertLessThan($httpEnd, $realIpPos, 'real_ip_header must be inside the http block');
+        $includePos = strpos($content, 'include /etc/nginx/conf.d/*.conf;');
+        $this->assertNotFalse($includePos, 'conf.d include must be present');
+        $this->assertGreaterThan($httpOpen, $includePos, 'conf.d include must be inside the http block');
+        $this->assertLessThan($httpEnd, $includePos, 'conf.d include must be inside the http block');
     }
 }
