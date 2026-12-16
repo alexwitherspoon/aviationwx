@@ -4,15 +4,66 @@ Complete guide for setting up AviationWX.org for local development and testing.
 
 ## Prerequisites
 
-- **Docker Desktop** (Mac/Windows) or **Docker + Docker Compose** (Linux)
+- **Docker Desktop** (Mac/Windows) or **Docker + Docker Compose** (Linux).
+  Docker Compose v2.20.0 or newer: the root `docker-compose.yml` entry point
+  uses `include:`. Check yours with `docker compose version`.
 - **Git** installed
+- **PHP CLI** for `make config-example` and `make config-check`
+  (Debian/Ubuntu: `sudo apt install php-cli`, macOS: `brew install php`).
+  The app itself runs inside the container; these two host-side scripts are
+  what need PHP. `make config-example` prints a manual fallback if PHP is
+  missing, but the fallback path cannot run `make config-check`.
 - **Text editor** for configuration files
+
+## Entry Points
+
+Two Docker entry points, two different jobs:
+
+- **Root compose** (`docker compose up` from the repo root): the quick
+  self-host path. It includes `docker/docker-compose.yml`, builds the image,
+  and mounts `config/airports.json` into the container. Create that file
+  first with `make config-example`; if it is missing, Docker creates the
+  mount source as an empty directory and the container refuses to start.
+- **Makefile flows** (`make up`, `make dev`): the local development stack
+  with its own project names (`aviationwx-local`). Live-reload source
+  mounts come from the optional override file (Option B below); without
+  it, the flows run the built image as-is.
+
+Do not run the root compose on a host that already runs the production
+stack: both share the `aviationwx` project, container, and image names, and
+compose would treat the running prod container as part of this project.
 
 ## Quick Start
 
 There are two setup paths depending on your access level:
 
-### Option A: With Production Config (Maintainers)
+### Option A: With Mock Data (Contributors)
+
+For developers without access to production secrets:
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/alexwitherspoon/aviationwx.git
+cd aviationwx
+
+# 2. Copy example config (mock mode auto-activates)
+make config-example
+# Or manually: cp config/airports.json.example config/airports.json
+
+# 3. Build and start the app (serves on http://localhost:8080)
+docker compose up
+```
+
+**Mock mode** automatically activates because the example config contains `test_` API keys and `example.com` URLs. In mock mode:
+- Weather data returns simulated values
+- Webcams display placeholder images with airport ID
+- All UI features work for development
+- No real API calls are made
+
+The root compose runs the built image, so code changes need a rebuild. For
+live reload while editing, see the Makefile flows under Entry Points above.
+
+### Option B: With Production Config (Maintainers)
 
 For developers with access to the secrets repository:
 
@@ -48,29 +99,6 @@ make dev
 
 This setup uses real API keys, real webcam sources, and partner logos. Luminance metadata for contrast-aware partner tiles is written to the writable cache (`cache/partners/lum/`), not beside files on the read-only `partner-logos` mount.
 
-### Option B: With Mock Data (Contributors)
-
-For developers without access to production secrets:
-
-```bash
-# 1. Clone the repository
-git clone https://github.com/alexwitherspoon/aviationwx.git
-cd aviationwx
-
-# 2. Copy example config (mock mode auto-activates)
-make config-example
-# Or manually: cp config/airports.json.example config/airports.json
-
-# 3. Start development server
-make dev
-```
-
-**Mock mode** automatically activates because the example config contains `test_` API keys and `example.com` URLs. In mock mode:
-- Weather data returns simulated values
-- Webcams display placeholder images with airport ID
-- All UI features work for development
-- No real API calls are made
-
 ### Verify Your Setup
 
 ```bash
@@ -82,14 +110,18 @@ make config-check
 # Test mode: NO
 # Mock mode: YES (external services will be mocked)
 # Production: NO
-# Airports: 5 (kspb, kczk, kpfc, cust, 4or9)
+# Airports: 6 (kspb, kczk, kpfc, cust, 2id3...)
 ```
 
 Maintainers with production secrets can validate the ProFTPD upload daemon after containers are running:
 
 ```bash
 make up
-docker compose -f docker/docker-compose.local.yml -f docker/docker-compose.override.yml exec -T web \
+# The override file is optional (gitignored); include it only when present,
+# the same way the Makefile's compose targets do.
+OVERRIDE=""
+[ -f docker/docker-compose.override.yml ] && OVERRIDE="-f docker/docker-compose.override.yml"
+docker compose -f docker/docker-compose.local.yml $OVERRIDE exec -T web \
   php /var/www/html/scripts/sync-push-config.php
 make validate-upload
 ```
@@ -106,7 +138,7 @@ Visit in your browser:
 
 ```bash
 make help        # Show all available commands
-make init        # Create .env from env.example
+make init        # Create .env from config/env.example
 make config      # Generate config from .env
 make build       # Build Docker images
 make up          # Start containers
@@ -124,11 +156,10 @@ make clean       # Remove containers and cleanup
 
 | File | Purpose | Git Tracked? |
 |------|---------|--------------|
-| `env.example` | Template environment configuration | ✅ Yes |
 | `.env` | Your local environment config | ❌ No (.gitignore) |
-| `airports.json.example` | Template airport configuration | ✅ Yes |
-| `airports.json` | Your airport config with API keys | ❌ No (.gitignore) |
-| `config/` | Generated configs | ✅ Yes |
+| `config/env.example` | Template environment configuration | ✅ Yes |
+| `config/airports.json.example` | Template airport configuration | ✅ Yes |
+| `config/airports.json` | Your airport config with API keys | ❌ No (.gitignore) |
 
 ## Development Workflow
 
@@ -175,9 +206,8 @@ cd /var/www/html
 php -v
 ls -la
 
-# View logs (from host, not inside container)
-# Logs are captured by Docker and can be viewed with:
-docker compose logs -f web
+# View logs (from the host, not inside the container)
+make logs
 
 # Exit shell
 exit
@@ -201,9 +231,11 @@ Default port is `8080`. To change:
 
 ## Adding New Airports
 
+`config/airports.json` has to exist first. On a fresh clone it does not (it is gitignored); create it with `make config-example` before editing.
+
 ### Local Development
 
-1. Edit `airports.json`:
+1. Edit `config/airports.json`:
    ```json
    {
      "airports": {
@@ -223,7 +255,7 @@ Default port is `8080`. To change:
 
 ### Production (Future)
 
-Same process, but edit `airports.json` on the server.
+Same process, but edit `config/airports.json` on the server.
 
 ## Troubleshooting
 
@@ -254,11 +286,12 @@ make restart
 ### Missing airports.json
 
 ```bash
-# Copy from example
-cp airports.json.example airports.json
+# Generate config/airports.json from the example
+# (mock mode activates automatically; a fresh bridge api_key is generated)
+make config-example
 
-# Edit with real credentials
-nano airports.json
+# Swap in your own credentials if you have them
+nano config/airports.json
 
 # Restart
 make restart
@@ -289,14 +322,20 @@ make up
 
 ```
 aviationwx.org/
-├── .env              # Your configuration (gitignored)
-├── airports.json     # Your API config (gitignored)
+├── .env                    # Your configuration (gitignored)
 # Cache directory (location depends on deployment - see [Deployment Guide](DEPLOYMENT.md) for production paths)
-├── docker-compose.yml
-├── Dockerfile
-├── Makefile          # Convenient commands
-├── config/           # Generated configs
+├── docker-compose.yml      # Root entry point (includes docker/docker-compose.yml)
+├── Makefile                # Convenient commands
+├── config/
+│   ├── airports.json       # Your API config (gitignored)
+│   ├── airports.json.example
+│   ├── env.example         # Template for .env (source for make init)
 │   └── docker-config.sh
+├── docker/
+│   ├── Dockerfile
+│   ├── docker-compose.yml          # Service definitions (included by the root compose)
+│   ├── docker-compose.local.yml    # Local development stack (Makefile flows)
+│   └── docker-compose.override.yml.example
 └── [application files...]
 ```
 

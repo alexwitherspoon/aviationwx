@@ -339,8 +339,8 @@ function isTestMode(): bool {
  * ## Usage
  * Developers without secrets can start with mock mode:
  * ```bash
- * cp config/airports.json.example config/airports.json
- * make dev  # Auto-detects test keys, enables mocking
+ * make config-example  # Create config from the example, fresh bridge api_key
+ * make dev  # Mock mode auto-activates from the example's test keys
  * ```
  * 
  * ## Related Files

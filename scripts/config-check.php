@@ -34,7 +34,9 @@ if ($config === null) {
     exit(2);
 }
 
-$airports = array_keys($config['airports'] ?? []);
+// Defensive filter: loadConfig() rejects non-array airport entries outright
+// (fail-closed), so a config that loaded this far has none left to drop.
+$airports = array_keys(array_filter($config['airports'] ?? [], 'is_array'));
 $preview = implode(', ', array_slice($airports, 0, 5));
 if (count($airports) > 5) {
     $preview .= '...';

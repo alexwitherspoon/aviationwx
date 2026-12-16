@@ -3,7 +3,7 @@
 #
 # SETUP OPTIONS:
 #   With Secrets (maintainers):  Configure docker-compose.override.yml to mount secrets
-#   Without Secrets (contrib.):  cp config/airports.json.example config/airports.json
+#   Without Secrets (contrib.):  make config-example
 #                                Mock mode auto-activates for development
 #
 # See docs/LOCAL_SETUP.md and docs/TESTING.md for complete documentation.
@@ -14,7 +14,7 @@
 # docker/docker-compose.override.yml.example to it to customize.
 COMPOSE_OVERRIDE := $(if $(wildcard docker/docker-compose.override.yml),-f docker/docker-compose.override.yml,)
 
-.PHONY: help init build build-force up down down-prod restart logs shell test test-unit test-integration test-external-apis test-browser test-local test-error-detector metrics-test smoke clean config config-check dev update-leaflet test-up test-down test-shell test-logs test-e2e test-clean smoke-test station-power-fetch check-builtin-aviation-links verify-wmm-coefficients update-wmm-coefficients
+.PHONY: help init build build-force up down down-prod restart logs shell test test-unit test-integration test-external-apis test-browser test-local test-error-detector metrics-test smoke clean config config-check config-example dev update-leaflet test-up test-down test-shell test-logs test-e2e test-clean smoke-test station-power-fetch check-builtin-aviation-links verify-wmm-coefficients update-wmm-coefficients
 
 help: ## Show this help message
 	@echo ''
@@ -63,14 +63,33 @@ runways-cache-reset: ## Reset runway cache (delete and regenerate)
 config-check: ## Validate current configuration and show mock mode status
 	@php scripts/config-check.php
 
-config-example: ## Copy example config for local development (mock mode)
-	@if [ -f config/airports.json ]; then \
+config-example: ## Create config/airports.json from the example (mock mode, fresh bridge api_key)
+	@if [ -d config/airports.json ]; then \
+		echo "❌ ERROR: config/airports.json is a directory, not a file."; \
+		echo "   This happens when 'docker compose up' ran before the file"; \
+		echo "   existed: Docker created the mount source as a directory."; \
+		echo "   Fix: sudo rm -rf config/airports.json (Docker creates it"; \
+		echo "   root-owned), then re-run 'make config-example'."; \
+		exit 1; \
+	elif [ -f config/airports.json ]; then \
 		echo "⚠️  config/airports.json already exists"; \
 		echo "   Remove it first if you want to reset: rm config/airports.json"; \
 	else \
-		cp config/airports.json.example config/airports.json; \
-		KEY=$$(php scripts/generate-bridge-api-key.php); \
-		php -r '$$path=$$argv[1]; $$key=$$argv[2]; $$placeholder="awxb_EXAMPLEDONOTUSE000000000000000000000000000000000"; $$raw=file_get_contents($$path); if ($$raw===false || strpos($$raw, $$placeholder)===false) { fwrite(STDERR, "ERROR: example bridge api_key placeholder missing\n"); exit(1);} file_put_contents($$path, str_replace($$placeholder, $$key, $$raw));' config/airports.json "$$KEY"; \
+		if ! command -v php >/dev/null 2>&1; then \
+			echo "❌ ERROR: php not found on PATH; generating the bridge api_key needs the PHP CLI."; \
+			echo "   Install it: sudo apt install php-cli (Debian/Ubuntu) or brew install php (macOS)."; \
+			echo "   No PHP? Manual fallback: cp config/airports.json.example config/airports.json"; \
+			echo "   (mock mode works with the example placeholder key). Details: docs/LOCAL_SETUP.md"; \
+			exit 1; \
+		fi; \
+		cp config/airports.json.example config/airports.json || { rm -f config/airports.json; echo "❌ ERROR: could not copy config/airports.json.example"; exit 1; }; \
+		KEY=$$(php scripts/generate-bridge-api-key.php) || { echo "❌ ERROR: bridge api_key generation failed"; rm -f config/airports.json; exit 1; }; \
+		if [ -z "$$KEY" ]; then \
+			echo "❌ ERROR: bridge api_key generation returned an empty key"; \
+			rm -f config/airports.json; \
+			exit 1; \
+		fi; \
+		php -r '$$path=$$argv[1]; $$key=$$argv[2]; $$placeholder="awxb_EXAMPLEDONOTUSE000000000000000000000000000000000"; require "./lib/bridge/keys.php"; $$raw=file_get_contents($$path); if ($$raw===false || strpos($$raw, $$placeholder)===false) { fwrite(STDERR, "ERROR: example bridge api_key placeholder missing\n"); exit(1);} if (substr_count($$raw, $$placeholder)!==1) { fwrite(STDERR, "ERROR: expected exactly one example placeholder, found ".substr_count($$raw, $$placeholder)."\n"); exit(1);} if (strpos($$raw, "\"".$$placeholder."\"")===false) { fwrite(STDERR, "ERROR: example placeholder is not a complete JSON string value\n"); exit(1);} if (!isValidBridgeApiKeyShape($$key)) { fwrite(STDERR, "ERROR: generated bridge api_key failed shape validation\n"); exit(1);} $$new=str_replace($$placeholder, $$key, $$raw); if (strpos($$new, $$placeholder)!==false) { fwrite(STDERR, "ERROR: placeholder survived substitution\n"); exit(1);} $$cfg=json_decode($$new, true); if (json_last_error()!==JSON_ERROR_NONE || !is_array($$cfg)) { fwrite(STDERR, "ERROR: substituted config is not valid JSON\n"); exit(1);} require "./lib/config.php"; $$v=validateRuntimeConfigSchema($$cfg); if (empty($$v["valid"])) { fwrite(STDERR, "ERROR: generated config failed schema validation: ".implode("; ", $$v["errors"])."\n"); exit(1);} if (file_put_contents($$path, $$new)===false) { fwrite(STDERR, "ERROR: could not write the substituted config\n"); exit(1);}' config/airports.json "$$KEY" || { echo "❌ ERROR: could not substitute the bridge api_key placeholder"; rm -f config/airports.json; exit 1; }; \
 		echo "✓ Created config/airports.json from example"; \
 		echo "  Generated a fresh bridges[].api_key (do not commit it)"; \
 		echo "  Mock mode will auto-activate (test API keys detected)"; \

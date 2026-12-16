@@ -38,10 +38,12 @@ The `airports.json` file contains:
 
 1. **Local Development**
    ```bash
-   # Copy the example file
-   cp airports.json.example airports.json
+   # Generate config/airports.json from the example. This also
+   # generates a fresh bridges[].api_key; mock mode activates
+   # automatically so no real credentials are needed.
+   make config-example
    
-   # Edit with your actual credentials
+   # Swap in your own credentials if you have them.
    # This file is in .gitignore and won't be committed
    ```
 
