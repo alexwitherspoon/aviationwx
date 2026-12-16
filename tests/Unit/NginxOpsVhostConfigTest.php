@@ -1,6 +1,6 @@
 <?php
 /**
- * Regression tests for docker/nginx.conf ops.aviationwx.org routing.
+ * Regression tests for docker/nginx-prod.conf ops.aviationwx.org routing.
  *
  * Ensures the operator console subdomain proxies to the ops stack on loopback :8091
  * and is not handled by the airport wildcard or dashboard port 8080.
@@ -21,16 +21,16 @@ class NginxOpsVhostConfigTest extends TestCase
      */
     private static function nginxConfPath(): string
     {
-        return dirname(__DIR__, 2) . '/docker/nginx.conf';
+        return dirname(__DIR__, 2) . '/docker/nginx-prod.conf';
     }
 
     /**
      * Ops vhost must proxy to 127.0.0.1:8091 without main-site auth or CSP.
      */
-    public function testNginxVerifyOpsServerBlock_DockerNginxConf_ReturnsNoErrors(): void
+    public function testNginxVerifyOpsServerBlock_ProductionConf_ReturnsNoErrors(): void
     {
         $path = self::nginxConfPath();
-        $this->assertFileExists($path, 'docker/nginx.conf must exist');
+        $this->assertFileExists($path, 'docker/nginx-prod.conf must exist');
         $content = file_get_contents($path);
         $this->assertIsString($content);
         $block = nginx_extract_ops_aviationwx_server_block($content);
@@ -113,7 +113,7 @@ NGINX;
     public function testHttpAcmeServerName_IncludesOpsHost_MatchesOpsPattern(): void
     {
         $path = self::nginxConfPath();
-        $this->assertFileExists($path, 'docker/nginx.conf must exist');
+        $this->assertFileExists($path, 'docker/nginx-prod.conf must exist');
         $content = file_get_contents($path);
         $this->assertIsString($content);
         $httpBlock = nginx_extract_server_block_containing(
@@ -136,7 +136,7 @@ NGINX;
     public function testNginxDenyBlock_IsBeforePhpLocation_AndNoAdminRoutes(): void
     {
         $path = self::nginxConfPath();
-        $this->assertFileExists($path, 'docker/nginx.conf must exist');
+        $this->assertFileExists($path, 'docker/nginx-prod.conf must exist');
         $content = (string) file_get_contents($path);
 
         // Match all location directives on their lines (multiline, no cross-block span)

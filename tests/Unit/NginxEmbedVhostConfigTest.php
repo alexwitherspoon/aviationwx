@@ -1,6 +1,6 @@
 <?php
 /**
- * Regression tests for docker/nginx.conf embed.aviationwx.org routing.
+ * Regression tests for docker/nginx-prod.conf embed.aviationwx.org routing.
  *
  * Ensures Public API paths on the embed host are not served via off-host 301,
  * which breaks cross-origin fetch() from third-party iframe origins (CORS).
@@ -21,7 +21,7 @@ class NginxEmbedVhostConfigTest extends TestCase
      */
     private static function nginxConfPath(): string
     {
-        return dirname(__DIR__, 2) . '/docker/nginx.conf';
+        return dirname(__DIR__, 2) . '/docker/nginx-prod.conf';
     }
 
     /**
@@ -30,7 +30,7 @@ class NginxEmbedVhostConfigTest extends TestCase
     public function testEmbedVhostPublicApiV1Routing(): void
     {
         $path = self::nginxConfPath();
-        $this->assertFileExists($path, 'docker/nginx.conf must exist');
+        $this->assertFileExists($path, 'docker/nginx-prod.conf must exist');
         $content = file_get_contents($path);
         $this->assertIsString($content);
         $block = nginx_extract_embed_aviationwx_server_block($content);

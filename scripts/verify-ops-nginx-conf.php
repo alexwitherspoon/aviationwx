@@ -1,7 +1,7 @@
 #!/usr/bin/env php
 <?php
 /**
- * CLI: verify docker/nginx.conf ops vhost proxies to 127.0.0.1:8091.
+ * CLI: verify docker/nginx-prod.conf ops vhost proxies to 127.0.0.1:8091.
  *
  * Exit 0 when valid, 1 when validation fails, 2 when file/path error.
  * Used by deploy (docker compose exec on the web container) and locally.
@@ -15,7 +15,7 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/lib/nginx-ops-vhost-verify.php';
 
-$path = $argv[1] ?? 'docker/nginx.conf';
+$path = $argv[1] ?? 'docker/nginx-prod.conf';
 if (!is_readable($path)) {
     fwrite(STDERR, "Cannot read nginx config: {$path}\n");
 

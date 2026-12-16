@@ -81,7 +81,7 @@ services:
     # - 443 (HTTPS)
     volumes:
       - ../docker/nginx-main.conf:/etc/nginx/nginx.conf:ro
-      - ../docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../docker/nginx-prod.conf:/etc/nginx/conf.d/default.conf:ro
       - ../ssl:/etc/nginx/ssl:ro  # SSL certificates
     depends_on:
       - web

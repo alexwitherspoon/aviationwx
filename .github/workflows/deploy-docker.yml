@@ -439,7 +439,7 @@ jobs:
             "docker/sshd_config"
             "docker/docker-compose.prod.yml"
             "docker/Dockerfile"
-            "docker/nginx.conf"
+            "docker/nginx-prod.conf"
             "lib/nginx-embed-vhost-verify.php"
             "lib/nginx-server-block-extract.php"
             "scripts/verify-embed-nginx-conf.php"
@@ -1598,27 +1598,27 @@ jobs:
             # Don't fail deployment - just warn
           fi
           
-          echo "Verifying embed nginx.conf in deployed web image (Public API v1 routing)..."
+          echo "Verifying production embed vhost in deployed web image (Public API v1 routing)..."
           if ! docker compose -f docker/docker-compose.prod.yml exec -T web /usr/local/bin/php \
             /var/www/html/scripts/verify-embed-nginx-conf.php \
-            /var/www/html/docker/nginx.conf < /dev/null; then
+            /var/www/html/docker/nginx-prod.conf < /dev/null; then
             deployment_error \
               "Embed nginx verification" \
-              "docker/nginx.conf in the web container failed embed Public API v1 checks" \
-              "1. Fix docker/nginx.conf embed server block (rewrite + location /v1/)\n2. Run locally: php scripts/verify-embed-nginx-conf.php docker/nginx.conf\n3. See docs/DEPLOYMENT.md (Nginx and embed.aviationwx.org)"
+              "docker/nginx-prod.conf in the web container failed embed Public API v1 checks" \
+              "1. Fix the embed server block in docker/nginx-prod.conf (rewrite + location /v1/)\n2. Run locally: php scripts/verify-embed-nginx-conf.php docker/nginx-prod.conf\n3. See docs/DEPLOYMENT.md (Nginx and embed.aviationwx.org)"
           fi
-          echo "✓ docker/nginx.conf passes embed Public API v1 checks (web image)"
+          echo "✓ docker/nginx-prod.conf passes embed Public API v1 checks (web image)"
 
-          echo "Verifying ops nginx.conf in deployed web image (ops.aviationwx.org proxy)..."
+          echo "Verifying production ops vhost in deployed web image (ops.aviationwx.org proxy)..."
           if ! docker compose -f docker/docker-compose.prod.yml exec -T web /usr/local/bin/php \
             /var/www/html/scripts/verify-ops-nginx-conf.php \
-            /var/www/html/docker/nginx.conf < /dev/null; then
+            /var/www/html/docker/nginx-prod.conf < /dev/null; then
             deployment_error \
               "Ops nginx verification" \
-              "docker/nginx.conf in the web container failed ops.aviationwx.org proxy checks" \
-              "1. Fix docker/nginx.conf ops server block (proxy_pass 127.0.0.1:8091)\n2. Run locally: php scripts/verify-ops-nginx-conf.php docker/nginx.conf\n3. See docs/DEPLOYMENT.md (Nginx and ops.aviationwx.org)"
+              "docker/nginx-prod.conf in the web container failed ops.aviationwx.org proxy checks" \
+              "1. Fix the ops server block in docker/nginx-prod.conf (proxy_pass 127.0.0.1:8091)\n2. Run locally: php scripts/verify-ops-nginx-conf.php docker/nginx-prod.conf\n3. See docs/DEPLOYMENT.md (Nginx and ops.aviationwx.org)"
           fi
-          echo "✓ docker/nginx.conf passes ops.aviationwx.org proxy checks (web image)"
+          echo "✓ docker/nginx-prod.conf passes ops.aviationwx.org proxy checks (web image)"
           
           # Clean up Docker resources conditionally (only if disk usage is high)
           # Check disk usage before cleanup to avoid unnecessary operations
@@ -1693,7 +1693,7 @@ jobs:
           fi
           
           echo "Restarting Nginx container..."
-          # Restart Nginx container to ensure it picks up new nginx.conf
+          # Restart Nginx container to ensure it picks up the new nginx config
           # This is safer than reload since config file is mounted as volume
           if ! docker compose -f docker/docker-compose.prod.yml restart nginx; then
             echo "Restart failed, trying up -d..."
@@ -1744,7 +1744,7 @@ jobs:
               deployment_error \
                 "Nginx Configuration Validation" \
                 "Nginx configuration test failed - configuration is invalid" \
-                "1. Review Nginx config test output:\n   ${CONFIG_TEST_OUTPUT}\n2. Check container logs:\n   ${NGINX_LOGS}\n3. Check nginx.conf syntax: docker compose -f docker/docker-compose.prod.yml exec nginx nginx -t\n4. Verify all referenced files exist\n5. Check for missing semicolons, brackets, or typos\n6. Review docker/nginx.conf and docker/nginx-main.conf\n7. Fix configuration errors and retry deployment"
+                "1. Review Nginx config test output:\n   ${CONFIG_TEST_OUTPUT}\n2. Check container logs:\n   ${NGINX_LOGS}\n3. Check nginx.conf syntax: docker compose -f docker/docker-compose.prod.yml exec nginx nginx -t\n4. Verify all referenced files exist\n5. Check for missing semicolons, brackets, or typos\n6. Review docker/nginx-prod.conf and docker/nginx-main.conf\n7. Fix configuration errors and retry deployment"
             else
               echo ""
               echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

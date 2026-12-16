@@ -3,7 +3,7 @@
  * Validates embed.aviationwx.org nginx server block for Public API v1 routing.
  *
  * Ensures third-party fetch() to /api/v1 on the embed host does not hit an off-host
- * redirect before CORS headers apply (see docker/nginx.conf embed server block).
+ * redirect before CORS headers apply (see docker/nginx-prod.conf embed server block).
  *
  * @package AviationWX
  */
@@ -15,7 +15,7 @@ require_once __DIR__ . '/nginx-server-block-extract.php';
 /**
  * Extract the server { ... } block for embed.aviationwx.org from raw nginx config.
  *
- * @param string $content Full nginx.conf contents
+ * @param string $content Full nginx config contents
  * @return string Embed server block including outer braces, or empty string if not found
  */
 function nginx_extract_embed_aviationwx_server_block(string $content): string
