@@ -175,7 +175,7 @@ AviationWX implements a Content Security Policy to prevent XSS attacks and unaut
 
 ### Current CSP Configuration
 
-The CSP is configured in `docker/nginx.conf` with different policies for different subdomains:
+The CSP is configured in `docker/nginx-prod.conf` with different policies for different subdomains:
 
 **Main Site & Airport Pages** (`aviationwx.org`, `*.aviationwx.org`):
 ```
@@ -228,12 +228,12 @@ If you see **"[Report Only]"** CSP violations in browser console:
 
 **Solutions**:
 1. Check if errors are `[Report Only]` (safe) vs actual blocks
-2. Verify `docker/nginx.conf` CSP matches expected policy
+2. Verify `docker/nginx-prod.conf` CSP matches expected policy
 3. Check Cloudflare Dashboard for additional CSP rules
 4. Test with Cloudflare proxy disabled (DNS-only mode)
 
 **Adding new external resources**:
-1. Update `script-src` or `style-src` in `docker/nginx.conf`
+1. Update `script-src` or `style-src` in `docker/nginx-prod.conf`
 2. Apply to ALL server blocks (embed + main site)
 3. Test thoroughly before deploying
 

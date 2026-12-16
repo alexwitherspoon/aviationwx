@@ -357,109 +357,110 @@ Example single-airport config:
 
 See [Guide 12](12-submit-an-airport-to-aviationwx.md) for details on weather source and camera configuration.
 
-### Step 5: SSL Certificate Setup
+### Step 5: Start the Platform
 
-**HTTPS is required** for production, especially for federation. Use Let's Encrypt for free SSL certificates.
-
-**Install Certbot:**
-```bash
-sudo apt update
-sudo apt install certbot
-```
-
-**Generate SSL certificate:**
-```bash
-# Make sure ports 80/443 are open and DNS is working
-sudo certbot certonly --standalone -d weather.myairport.com
-
-# Follow prompts, provide email for renewal notifications
-# Certificates stored in: /etc/letsencrypt/live/weather.myairport.com/
-```
-
-**Update Docker configuration:**
-
-Create `docker/docker-compose.override.yml`:
-```yaml
-version: '3.8'
-
-services:
-  web:
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - /etc/letsencrypt:/etc/letsencrypt:ro
-    environment:
-      - VIRTUAL_HOST=weather.myairport.com
-      - LETSENCRYPT_HOST=weather.myairport.com
-```
-
-**Configure nginx for SSL:**
-
-Update `docker/nginx.conf` to include SSL configuration:
-```nginx
-server {
-    listen 80;
-    server_name weather.myairport.com;
-    
-    # Redirect HTTP to HTTPS
-    return 301 https://$server_name$request_uri;
-}
-
-server {
-    listen 443 ssl http2;
-    server_name weather.myairport.com;
-    
-    # SSL certificates
-    ssl_certificate /etc/letsencrypt/live/weather.myairport.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/weather.myairport.com/privkey.pem;
-    
-    # SSL security settings
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_prefer_server_ciphers on;
-    ssl_ciphers ECDHE-RSA-AES256-GCM-SHA512:DHE-RSA-AES256-GCM-SHA512;
-    
-    # Your existing nginx config continues here...
-    root /var/www/html;
-    index index.php;
-    
-    # ... rest of config
-}
-```
-
-**Auto-renewal:**
-```bash
-# Test renewal
-sudo certbot renew --dry-run
-
-# Certbot auto-renews via systemd timer
-systemctl status certbot.timer
-```
-
-### Step 6: Start the Platform
+The self-host stack puts nginx in front of the web container (Apache + PHP).
+nginx serves `docker/nginx.conf`, proxies everything to the app at `web:80`,
+and clears the web container's own port mapping so nothing bypasses the proxy.
 
 ```bash
-# Development mode (with logs)
-make dev
-
-# Or production mode
-make up
+cd docker
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build
 ```
 
-Access your dashboard:
-- **HTTPS URL:** `https://weather.myairport.com` (production)
-- **Single airport:** Auto-redirects to your airport dashboard
-- **API docs:** `https://weather.myairport.com/api/docs`
-- **Status:** `https://weather.myairport.com/status.php`
+`--build` matters on the first run and after pulling new code; the build takes
+a few minutes. After that, plain `up -d` is enough.
+
+The stack serves plain HTTP on port 80. Once DNS points at your server, the
+dashboard is reachable at `http://weather.myairport.com`:
+
+- **Single airport:** the homepage redirects to your airport dashboard
+- **API docs:** `http://weather.myairport.com/api/docs`
+- **Status:** `http://weather.myairport.com/status.php`
+
+**Embeds:** the iframe embed works as soon as the stack is up, e.g.
+`/?embed&render=1&airport=kspb&style=card`. The web component (`widget.js`)
+reads weather through the Public API, which ships disabled. To use it, set
+`"public_api": {"enabled": true}` in `config/airports.json` and restart. See
+[docs/EMBED.md](https://github.com/alexwitherspoon/aviationwx/blob/main/docs/EMBED.md);
+federation (Option 2 below) enables the same setting.
+
+> `make up` and `make dev` start a local development stack
+> (`docker/docker-compose.local.yml`) with no nginx and no airports.json
+> mount. Use those for tinkering on a laptop; use the stack above for a real
+> deployment.
 
 ⚠️ **Security Checklist Before Going Public:**
 - [ ] Firewall configured (only ports 22, 80, 443 open)
-- [ ] SSL certificate installed and working
+- [ ] SSL certificate installed and working (Step 6)
 - [ ] All default passwords changed
 - [ ] Automatic security updates enabled
 - [ ] Fail2ban installed (optional but recommended)
 - [ ] Server logs monitoring set up
 - [ ] Backup strategy in place
+
+### Step 6: Enable HTTPS
+
+Let's Encrypt is free and certbot ships in the web image. The nginx template
+proxies `/.well-known/acme-challenge/` to the app, so webroot validation
+works without downtime. HTTPS matters for production and is required for
+federation.
+
+**1. Mount the certificate directory.** Certbot writes to `/etc/letsencrypt`
+inside the container, and that path is ephemeral. In
+`docker/docker-compose.selfhost.yml`, uncomment the two `/etc/letsencrypt`
+volume lines (one under `web`, one under `nginx`).
+
+**2. Issue the certificate.** From the `docker/` directory:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec web \
+  certbot certonly --webroot -w /var/www/html \
+  -d weather.myairport.com \
+  --email you@example.com --agree-tos --no-eff-email -n
+```
+
+**3. Turn on TLS in nginx.** Edit `docker/nginx.conf`:
+
+- Set `server_name` on the port 80 block to your domain (it defaults to `_`).
+- Uncomment the 443 server block at the bottom. It points at
+  `/etc/letsencrypt/live/weather.myairport.com/`; adjust the domain and paths
+  if yours differ.
+- The 443 block is a stub: copy the security headers, ACME location, API
+  routing, and proxy locations from the 80 block into it. Then in the 80
+  block, keep the ACME location and replace the catch-all proxy with a
+  redirect:
+
+```nginx
+    location / {
+        return 301 https://$host$request_uri;
+    }
+```
+
+**4. Restart.**
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
+```
+
+`up -d` recreates both containers with the certificate mounts in place.
+
+**5. Renew.** Certificates last 90 days and renew well before that. Webroot
+renewal needs nginx up, which it is, so a cron entry is enough:
+
+```bash
+crontab -e
+```
+
+Add (adjust the path; if cron cannot find docker, use `which docker` and the
+full binary path):
+
+```
+17 3 * * * cd /path/to/aviationwx/docker && docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec -T web certbot renew --quiet --no-eff-email
+```
+
+`--quiet` keeps cron from emailing you, so check the renewal log if a cert
+looks stale: `/var/log/letsencrypt/letsencrypt.log` inside the web container.
 
 ### Step 7: Traffic & Performance Optimization
 
@@ -587,9 +588,9 @@ Update your `config/airports.json`:
 }
 ```
 
-Restart the platform:
+Restart the platform (from the `docker/` directory):
 ```bash
-make restart
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
 ```
 
 ### Step 2: Create Federation API Key
@@ -762,16 +763,16 @@ Your airport will appear on:
 
 ### Monitoring Your Install
 
-Check health:
+Check health (nginx serves on port 80):
 ```bash
 # System status
-curl http://localhost:8080/status.php
+curl http://localhost/status.php
 
-# Weather data freshness
-curl http://localhost:8080/api/v1/weather/k0s9
+# Weather data freshness (needs public_api.enabled in config/airports.json)
+curl http://localhost/api/v1/weather/k0s9
 
-# Recent logs
-docker compose logs --tail=100
+# Recent logs (from the repo root)
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml logs --tail=100
 ```
 
 ### Common Issues
@@ -796,8 +797,8 @@ curl "https://api.tempest.earth/...?token=YOUR_KEY"
 
 **Problem:** High memory usage
 ```bash
-# Restart containers
-make restart
+# Restart containers (from the `docker/` directory)
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
 
 # Check image processing limits
 # Edit config/airports.json: webcam_variant_heights
@@ -809,8 +810,8 @@ make restart
 # Pull latest code
 git pull origin main
 
-# Rebuild containers
-make restart
+# Rebuild and restart (from the `docker/` directory)
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build
 
 # Check for breaking changes
 cat CHANGELOG.md  # If we add one

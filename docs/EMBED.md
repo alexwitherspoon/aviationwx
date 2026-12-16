@@ -24,6 +24,8 @@ Use the [Embed Configurator](https://embed.aviationwx.org) to generate embed cod
 5. Copy the embed code
 6. Paste into your website
 
+> **Running your own AviationWX?** iframe embeds work out of the box: point an iframe at `/?embed&render=1&airport=...` on your own host. The web component reads weather through the Public API, which self-hosted installs ship with disabled; set `"public_api": {"enabled": true}` in `config/airports.json` and restart to use it. See [Guide 14](../guides/14-self-hosting-and-federation.md).
+
 ## Airport website embeds
 
 Airport and municipal sites often embed AviationWX weather and webcams on a dedicated airport page. The motivating example for this pattern is [Emery County's Huntington Municipal Airport page](https://emery.utah.gov/home/department-directory/airport/) (`69v`): a county aviation department site with a runway webcam and current conditions in the main content column. Iframe embeds fill the column with `width="100%"`; `responsive=1` plus a parent resize listener handles auto-height only. Web components fill the column only when you set `width="100%"` (otherwise they use the style's default pixel width). Either way you can place widgets in a main content area or sidebar without custom CSS.
@@ -319,7 +321,7 @@ GET /api/v1/airports/{id}/embed?refresh=1
 
 **CORS:** Responses include permissive `Access-Control-Allow-Origin` for third-party embedding.
 
-**Embed host routing:** `widget.js` calls the Public API on **`embed.aviationwx.org`** (same origin as the script). Nginx maps `/api/v1/...` on that host to `api/v1/router.php` without redirecting the browser to **`api.aviationwx.org`** first, so the initial response carries CORS headers required by `fetch()` from embedded contexts. Configuration lives in **`docker/nginx.conf`** (embed `server` block).
+**Embed host routing:** `widget.js` calls the Public API on **`embed.aviationwx.org`** (same origin as the script). Nginx maps `/api/v1/...` on that host to `api/v1/router.php` without redirecting the browser to **`api.aviationwx.org`** first, so the initial response carries CORS headers required by `fetch()` from embedded contexts. Configuration lives in **`docker/nginx-prod.conf`** (embed `server` block).
 
 ## Local Development
 
@@ -341,7 +343,9 @@ http://localhost:8080/public/widget-demo.html
 
 ## Nginx Configuration
 
-Defined in **`docker/nginx.conf`**. The **`embed.aviationwx.org`** `server` block relaxes framing (`frame-ancestors *`, no `X-Frame-Options`) and CSP compared to the main site so widgets load in third-party iframes. Public API v1 paths use internal rewrite + **`location /v1/`** so embed-origin `fetch()` stays on the embed host (see [Embed API JSON](#embed-api-json)). Production deploy bind-mounts this file from the repository (see **`docs/DEPLOYMENT.md`**).
+Production: **`docker/nginx-prod.conf`**. The **`embed.aviationwx.org`** `server` block relaxes framing (`frame-ancestors *`, no `X-Frame-Options`) and CSP compared to the main site so widgets load in third-party iframes. Public API v1 paths use internal rewrite + **`location /v1/`** so embed-origin `fetch()` stays on the embed host (see [Embed API JSON](#embed-api-json)). Production deploy bind-mounts this file from the repository (see **`docs/DEPLOYMENT.md`**).
+
+Self-hosting: the generic template in **`docker/nginx.conf`**, mounted by `docker/docker-compose.selfhost.yml`, serves one domain and needs no embed subdomain. It relaxes framing only for embed render requests (`/?embed&render=1&...`, gated by a `map` on `$arg_render`) and serves `/api/v1/` on the same origin, which keeps the web component's `fetch()` same-origin. See [Guide 14](../guides/14-self-hosting-and-federation.md).
 
 ## Content Security Policy (CSP)
 

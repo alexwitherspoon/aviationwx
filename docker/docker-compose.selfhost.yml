@@ -18,6 +18,13 @@ services:
     # headers in docker/nginx.conf. (An empty list alone would not clear it;
     # compose merges port sequences additively.)
     ports: !reset []
+    volumes:
+      # Uncomment once certificates exist (guides/14-self-hosting-and-
+      # federation.md, Step 6): certbot writes to /etc/letsencrypt inside
+      # this container and the mount keeps the cert across container
+      # recreation. This one stays read-write; the nginx copy below is
+      # read-only.
+      # - /etc/letsencrypt:/etc/letsencrypt
 
   nginx:
     image: nginx:alpine

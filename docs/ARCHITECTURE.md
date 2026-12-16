@@ -105,9 +105,9 @@ aviationwx.org/
 
 ## Core Components
 
-### HTTP edge (`docker/nginx.conf`)
+### HTTP edge (`docker/nginx-prod.conf`)
 
-TLS terminates in nginx. **`api.aviationwx.org`** exposes Public API v1; **`embed.aviationwx.org`** serves the embed generator and forwards `/api/v1/...` to **`api/v1/router.php`** on that host so `fetch()` from the embed origin receives CORS on the first hop. **`aviationwx.org`** and **`*.aviationwx.org`** serve the dashboard. The committed **`docker/nginx.conf`** is bind-mounted in production (see **`docs/DEPLOYMENT.md`**).
+TLS terminates in nginx. **`api.aviationwx.org`** exposes Public API v1; **`embed.aviationwx.org`** serves the embed generator and forwards `/api/v1/...` to **`api/v1/router.php`** on that host so `fetch()` from the embed origin receives CORS on the first hop. **`aviationwx.org`** and **`*.aviationwx.org`** serve the dashboard. The committed **`docker/nginx-prod.conf`** is bind-mounted in production (see **`docs/DEPLOYMENT.md`**). Self-hosters get a generic single-domain template instead: **`docker/nginx.conf`**, mounted by `docker/docker-compose.selfhost.yml`, which proxies to the web container and relaxes framing only for embed render requests.
 
 Bridge appliances authenticate to Public API `/v1/bridge/*` with required `awxb_` keys (`lib/bridge/`). Partner `ak_*` keys remain optional for other v1 routes. Fleet ops cache lives under `cache/bridges/`; weather publish requires an explicit cache-backed `weather_sources` row such as `davis_weatherlink_live` (see [CONFIGURATION.md](CONFIGURATION.md) and [DATA_FLOW.md](DATA_FLOW.md#aviationwx-bridge-push)).
 
@@ -227,7 +227,7 @@ Part of the **Internal API** (see [API.md](API.md)): JSON for the web dashboard;
 - Formats times in airport local timezone
 - Includes official FAA NOTAM links
 
-**`api/notam-map.php`**: Internal GeoJSON for the **airports directory map** only (aggregated TFR layer). **Not** a general integration surface: production enforces browser-oriented access (`lib/notam/map-api-access.php`); nginx returns 403 when `Sec-Fetch-Site` is `cross-site` (`docker/nginx.conf`). Non-production and test mode stay open for local and CI. The map uses a **tap or click popup** for restriction copy (no hover tooltip) so touch UIs avoid duplicate overlays. Serve builds a **map-ready display projection** from the unified airspace store: overlapping circles and polygons that share vertical limits may collapse into one draw feature while the store retains every source record. The directory map signals airspace to research; it is not an authoritative airspace product.
+**`api/notam-map.php`**: Internal GeoJSON for the **airports directory map** only (aggregated TFR layer). **Not** a general integration surface: production enforces browser-oriented access (`lib/notam/map-api-access.php`); nginx returns 403 when `Sec-Fetch-Site` is `cross-site` (`docker/nginx-prod.conf`; the self-host template carries the same guard). Non-production and test mode stay open for local and CI. The map uses a **tap or click popup** for restriction copy (no hover tooltip) so touch UIs avoid duplicate overlays. Serve builds a **map-ready display projection** from the unified airspace store: overlapping circles and polygons that share vertical limits may collapse into one draw feature while the store retains every source record. The directory map signals airspace to research; it is not an authoritative airspace product.
 
 **`lib/notam/`**: NOTAM processing library
 - **`auth.php`**: NMS API OAuth authentication (bearer token with auto-refresh)
