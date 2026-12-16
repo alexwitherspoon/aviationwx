@@ -11,6 +11,8 @@
 
 use PHPUnit\Framework\TestCase;
 
+require_once dirname(__DIR__, 2) . '/lib/nginx-server-block-extract.php';
+
 class NginxSelfHostTemplateTest extends TestCase
 {
     private static function templatePath(): string
@@ -30,7 +32,9 @@ class NginxSelfHostTemplateTest extends TestCase
     /**
      * No production deployment literals: the template is copied and edited by
      * self-hosters, so aviationwx.org vhosts, the production upstream, and
-     * Cloudflare specifics would be wrong (and leaky) defaults.
+     * Cloudflare trust setups would be wrong (and leaky) defaults.
+     * Mentioning CF-Connecting-IP is fine and required: the template strips
+     * it (see testTemplate_ProxyLocations_RejectClientSpoofedIdentity).
      */
     public function testTemplate_NoProductionDomainLiterals(): void
     {
@@ -39,7 +43,10 @@ class NginxSelfHostTemplateTest extends TestCase
             'aviationwx.org',
             'localhost:8080',
             'cloudflareinsights',
-            'CF-Connecting-IP',
+            // Trusting client-supplied identity headers is a deployment
+            // decision (a CDN in front), not a shipped default.
+            'real_ip_header',
+            'set_real_ip_from',
         ];
         foreach ($forbidden as $literal) {
             $this->assertStringNotContainsString(
@@ -99,11 +106,70 @@ class NginxSelfHostTemplateTest extends TestCase
      * Framing stays same-origin by default and relaxes for any request
      * carrying render=1, via the $frame_ancestors map. The embed widget
      * URL adds embed and airport on top of that.
+     *
+     * Asserts both map outcomes, not just the map name: swapping the
+     * default and 1 values would make every page frameable from any origin
+     * and break third-party embeds while leaving name-only checks green.
      */
     public function testTemplate_FramingMap_PerRequestFrameAncestors(): void
     {
         $content = $this->readTemplate();
         $this->assertStringContainsString('map $arg_render $frame_ancestors', $content);
         $this->assertStringContainsString('frame-ancestors $frame_ancestors', $content);
+
+        $map = nginx_extract_location_block($content, 'map $arg_render $frame_ancestors');
+        $this->assertNotSame('', $map, 'Framing map block not found');
+        $this->assertMatchesRegularExpression('/default\s+"\'self\'"\s*;/', $map);
+        $this->assertMatchesRegularExpression('/\n\s*1\s+"\*"\s*;/', $map);
+    }
+
+    /**
+     * Every proxy location must neutralize client-supplied identity headers.
+     * The Public API rate limiter keys on CF-Connecting-IP and the first
+     * X-Forwarded-For entry, both client-settable at a direct edge, so the
+     * template strips the CDN header and replaces the chain with the
+     * observed peer. The count check catches new locations that forget the
+     * pair.
+     */
+    public function testTemplate_ProxyLocations_RejectClientSpoofedIdentity(): void
+    {
+        $content = $this->readTemplate();
+
+        $locations = [
+            'location /.well-known/acme-challenge/',
+            'location /v1/',
+            'location = /api/notam-map.php',
+            'location = /widget.js',
+            'location ~ ^/public/',
+            'location ~* \.php$',
+            'location / {',
+        ];
+        foreach ($locations as $marker) {
+            $block = nginx_extract_location_block($content, $marker);
+            $this->assertNotSame('', $block, "Location not found: {$marker}");
+            $this->assertStringContainsString(
+                'proxy_set_header CF-Connecting-IP "";',
+                $block,
+                $marker
+            );
+            $this->assertStringContainsString(
+                'proxy_set_header X-Forwarded-For $remote_addr;',
+                $block,
+                $marker
+            );
+        }
+
+        $proxyCount = substr_count($content, 'proxy_pass http://web:80;');
+        $this->assertGreaterThan(0, $proxyCount, 'No proxy locations found in template');
+        $this->assertSame(
+            $proxyCount,
+            substr_count($content, 'proxy_set_header CF-Connecting-IP "";'),
+            'Every proxy location must strip CF-Connecting-IP'
+        );
+        $this->assertSame(
+            $proxyCount,
+            substr_count($content, 'proxy_set_header X-Forwarded-For $remote_addr;'),
+            'Every proxy location must replace the XFF chain with the observed peer'
+        );
     }
 }

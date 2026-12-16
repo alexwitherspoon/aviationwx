@@ -47,16 +47,19 @@ class NginxEmbedVhostConfigTest extends TestCase
 
     /**
      * Production nginx should block cross-site fetches to the internal map layer before PHP.
+     * Scoped to the notam-map location: the user-agent guards elsewhere in
+     * the file also return 403 and would satisfy a whole-file assertion.
      */
     public function testMainSiteServerBlockIncludesNotamMapCrossSite403(): void
     {
         $path = self::nginxConfPath();
         $content = file_get_contents($path);
         $this->assertIsString($content);
-        $this->assertStringContainsString('location = /api/notam-map.php', $content);
-        $this->assertStringContainsString('$http_sec_fetch_site', $content);
-        $this->assertStringContainsString('cross-site', $content);
-        $this->assertStringContainsString('return 403', $content);
+        $block = nginx_extract_location_block($content, 'location = /api/notam-map.php');
+        $this->assertNotSame('', $block, 'notam-map location not found in docker/nginx-prod.conf');
+        $this->assertStringContainsString('$http_sec_fetch_site', $block);
+        $this->assertStringContainsString('cross-site', $block);
+        $this->assertStringContainsString('return 403', $block);
     }
 
     /**
@@ -80,6 +83,7 @@ class NginxEmbedVhostConfigTest extends TestCase
 
     /**
      * The self-host template keeps the NOTAM map cross-site guard.
+     * Scoped to the notam-map location (see the production sibling).
      */
     public function testSelfHostTemplate_NotamMapCrossSiteGuard_Returns403(): void
     {
@@ -87,9 +91,10 @@ class NginxEmbedVhostConfigTest extends TestCase
         $this->assertFileExists($path, 'docker/nginx.conf must exist');
         $content = file_get_contents($path);
         $this->assertIsString($content);
-        $this->assertStringContainsString('location = /api/notam-map.php', $content);
-        $this->assertStringContainsString('$http_sec_fetch_site', $content);
-        $this->assertStringContainsString('cross-site', $content);
-        $this->assertStringContainsString('return 403', $content);
+        $block = nginx_extract_location_block($content, 'location = /api/notam-map.php');
+        $this->assertNotSame('', $block, 'notam-map location not found in docker/nginx.conf');
+        $this->assertStringContainsString('$http_sec_fetch_site', $block);
+        $this->assertStringContainsString('cross-site', $block);
+        $this->assertStringContainsString('return 403', $block);
     }
 }

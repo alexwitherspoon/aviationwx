@@ -400,7 +400,8 @@ apex serves the homepage and redirects to your airport dashboard, e.g.
 **Embeds:** the iframe embed works as soon as the stack is up, e.g.
 `/?embed&render=1&airport=kspb&style=card`. The web component (`widget.js`)
 reads weather through the Public API, which ships disabled. To use it, set
-`"public_api": {"enabled": true}` in `config/airports.json` and restart. See
+`config.public_api.enabled` to `true` in `config/airports.json` and recreate
+the web container (Option 2 Step 1 below has the commands). See
 [docs/EMBED.md](https://github.com/alexwitherspoon/aviationwx/blob/main/docs/EMBED.md);
 federation (Option 2 below) enables the same setting.
 
@@ -635,9 +636,15 @@ Update your `config/airports.json`:
 }
 ```
 
-Restart the platform (from the `docker/` directory):
+Recreate `web` so it re-reads the file (from the `docker/` directory). An
+editor can replace `airports.json` with a new file, and the container's
+single-file bind mount keeps the old inode until the container is
+recreated; a plain `up -d` or `restart` will not do it. Restart nginx too:
+it cached the old `web` address at startup and would serve 502s (see Common
+Issues).
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --force-recreate web
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart nginx
 ```
 
 ### Step 2: Create Federation API Key
@@ -669,15 +676,15 @@ Add a partner API key for aviationwx.org:
 Verify your API is accessible:
 ```bash
 # Test weather endpoint
-curl https://myairport.com/api/v1/weather/k0s9
+curl https://myairport.com/api/v1/airports/k0s9/weather
 
 # Test with API key
 curl -H "X-API-Key: ak_live_federated_k0s9_UNIQUE123" \
-     https://myairport.com/api/v1/weather/k0s9
+     https://myairport.com/api/v1/airports/k0s9/weather
 
-# Test webcam endpoint
+# Test webcam endpoint (latest image for camera 0)
 curl -H "X-API-Key: ak_live_federated_k0s9_UNIQUE123" \
-     https://myairport.com/api/v1/webcams/k0s9/0/latest \
+     https://myairport.com/api/v1/airports/k0s9/webcams/0/image \
      > test.jpg
 ```
 
@@ -810,13 +817,14 @@ Your airport will appear on:
 
 ### Monitoring Your Install
 
-Check health (nginx serves on port 80):
+Check health over your public HTTPS hostname (after Step 6; on plain HTTP
+port 80 these requests only reach the ACME location and the redirect):
 ```bash
 # System status
-curl http://localhost/status.php
+curl https://myairport.com/status.php
 
-# Weather data freshness (needs public_api.enabled in config/airports.json)
-curl http://localhost/api/v1/weather/k0s9
+# Weather data freshness (needs the Public API enabled, Option 2 Step 1)
+curl https://myairport.com/api/v1/airports/k0s9/weather
 
 # Recent logs (from the repo root)
 docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml logs --tail=100
@@ -875,7 +883,7 @@ docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --buil
 
 # nginx caches the web container's IP at startup, so restart it too after
 # web is recreated onto a new one, or it serves 502s (see Common Issues)
-docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml restart nginx
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart nginx
 
 # Check for breaking changes
 cat CHANGELOG.md  # If we add one
@@ -888,9 +896,13 @@ To stop sharing data with main platform:
 **Option A - Disable API key:**
 ```json
 {
-  "partner_keys": {
-    "ak_live_federated_k0s9_UNIQUE123": {
-      "enabled": false  // Changed from true
+  "config": {
+    "public_api": {
+      "partner_keys": {
+        "ak_live_federated_k0s9_UNIQUE123": {
+          "enabled": false
+        }
+      }
     }
   }
 }
@@ -902,8 +914,10 @@ Delete the key from config, then email `contact@aviationwx.org` to remove from m
 **Option C - Disable API:**
 ```json
 {
-  "public_api": {
-    "enabled": false
+  "config": {
+    "public_api": {
+      "enabled": false
+    }
   }
 }
 ```

@@ -24,7 +24,7 @@ Use the [Embed Configurator](https://embed.aviationwx.org) to generate embed cod
 5. Copy the embed code
 6. Paste into your website
 
-> **Running your own AviationWX?** iframe embeds work out of the box: point an iframe at `/?embed&render=1&airport=...` on your own host. The web component reads weather through the Public API, which self-hosted installs ship with disabled; set `"public_api": {"enabled": true}` in `config/airports.json` and restart to use it. See [Guide 14](../guides/14-self-hosting-and-federation.md).
+> **Running your own AviationWX?** iframe embeds work out of the box: point an iframe at `/?embed&render=1&airport=...` on your own host. The web component reads weather through the Public API, which self-hosted installs ship with disabled; set `config.public_api.enabled` to `true` in `config/airports.json` and recreate the web container to use it. See [Guide 14](../guides/14-self-hosting-and-federation.md).
 
 ## Airport website embeds
 
