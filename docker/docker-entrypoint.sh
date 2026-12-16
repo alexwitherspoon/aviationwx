@@ -115,24 +115,38 @@ if [ ! -f "${CONFIG_FILE}" ]; then
 fi
 
 # The file exists and is a regular file; now make sure it parses to a JSON
-# object. Malformed JSON 500s every request at runtime with a generic
-# "Failed to load config". Catch it here instead, where the message can name
-# the file and the reason. jq ships in the image (docker/Dockerfile) and the
-# entrypoint already uses it for port parsing.
-#
-# The check is `jq -e 'type == "object"'`, not a plain parse: `jq empty`
-# exits 0 on empty and whitespace-only files (nothing to parse) and on any
-# top-level JSON value (null, scalars, arrays), and every one of those 500s
-# at runtime exactly like a malformed file. jq -e exits 4 when there is no
-# input at all, 1 when the value parses but is not an object, and nonzero
-# with the parse error on stderr when the JSON itself is broken.
+# object. Use PHP's own parser (the same json_decode the app runs in
+# lib/config.php), not jq: jq accepts a BOM-prefixed document and several
+# concatenated documents that PHP rejects, so a jq-only gate would pass a file
+# that fails at runtime. json_decode with assoc=false returns a stdClass only
+# for an object; arrays, scalars, and null come back as other types. The app
+# requires an object root, so reject those here, naming the file and the
+# reason, instead of letting them fail the load or a schema check later.
 parse_rc=0
-parse_output=$(jq -e 'type == "object"' "${CONFIG_FILE}" 2>&1) || parse_rc=$?
+parse_output=$(php -r '
+$raw = @file_get_contents($argv[1]);
+if ($raw === false) { exit(9); }
+if (trim($raw) === "") { exit(3); }
+try {
+    $decoded = json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
+} catch (JsonException $e) {
+    fwrite(STDERR, "parse error: " . $e->getMessage());
+    exit(1);
+}
+if (!($decoded instanceof stdClass)) { exit(2); }
+exit(0);
+' "${CONFIG_FILE}" 2>&1) || parse_rc=$?
 if [ "${parse_rc}" -ne 0 ]; then
     case "${parse_rc}" in
-        4) echo "❌ ERROR: ${CONFIG_FILE} is empty or contains only whitespace" >&2 ;;
-        1) echo "❌ ERROR: ${CONFIG_FILE} is valid JSON, but not an object" >&2 ;;
-        *) echo "❌ ERROR: ${CONFIG_FILE} is not valid JSON" >&2
+        3) echo "❌ ERROR: ${CONFIG_FILE} is empty or contains only whitespace" >&2 ;;
+        2) echo "❌ ERROR: ${CONFIG_FILE} is valid JSON, but not an object" >&2
+           echo "   The config root must be an object; an array, scalar, or null" >&2
+           echo "   cannot hold the airport config." >&2 ;;
+        1) echo "❌ ERROR: ${CONFIG_FILE} is not valid JSON" >&2
+           if [ -n "${parse_output}" ]; then
+               echo "   ${parse_output}" >&2
+           fi ;;
+        *) echo "❌ ERROR: the JSON check on ${CONFIG_FILE} failed" >&2
            if [ -n "${parse_output}" ]; then
                echo "   ${parse_output}" >&2
            fi ;;
@@ -153,8 +167,10 @@ if [ -f "${CRON_FILE}" ]; then
         # loudly instead. (Under set -e a bare && chain would skip to the echo
         # whenever awk or mv failed, since only the last command of a chain is
         # checked.)
-        if awk -v p="${CONFIG_FILE}" '
-            /^CONFIG_PATH=/ { print "CONFIG_PATH=" p; next }
+        # Pass the path through the environment, not awk -v: -v interprets
+        # backslash escapes and would corrupt a config path containing them.
+        if SYNC_CONFIG_PATH="${CONFIG_FILE}" awk '
+            /^CONFIG_PATH=/ { print "CONFIG_PATH=" ENVIRON["SYNC_CONFIG_PATH"]; next }
             { print }
         ' "${CRON_FILE}" > "${CRON_FILE}.tmp" && mv "${CRON_FILE}.tmp" "${CRON_FILE}" && chmod 0644 "${CRON_FILE}"; then
             echo "✓ Crontab CONFIG_PATH synced to ${CONFIG_FILE}"
