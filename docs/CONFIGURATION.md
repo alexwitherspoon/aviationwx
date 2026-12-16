@@ -22,6 +22,8 @@ To point host-side tooling at a config directory outside the repo, prefix the co
 AIRPORTS_CONFIG_DIR=/path/to/your/aviationwx-config make config-check
 ```
 
+If `CONFIG_PATH` is set and points at an existing file it wins and this prefix does nothing. `AIRPORTS_CONFIG_DIR` only takes effect when `CONFIG_PATH` is unset or points at a missing path.
+
 Use an absolute path: a relative value resolves against the working directory of the calling process, which varies by context. None of the compose files declare `AIRPORTS_CONFIG_DIR`, so containerized flows ignore it; use `CONFIG_PATH` there.
 
 ---

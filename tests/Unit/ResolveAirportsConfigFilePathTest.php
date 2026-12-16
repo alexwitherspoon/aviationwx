@@ -76,6 +76,25 @@ final class ResolveAirportsConfigFilePathTest extends TestCase
         }
     }
 
+    public function testResolve_WithConfigPathAndAirportsConfigDir_PrefersConfigPath(): void
+    {
+        $dir = $this->makeConfigDir();
+        $configFile = tempnam(sys_get_temp_dir(), 'aviationwx-configpath-');
+        file_put_contents($configFile, '{"config":{},"airports":[]}');
+        // enterConfigDirEnv() clears CONFIG_PATH so candidate 4 can match in
+        // the other tests. This test sets it back: candidate 1 is checked
+        // first, so CONFIG_PATH wins over the ACD directory regardless of
+        // what candidates 2 and 3 hold, and no skip guard is needed.
+        $env = $this->enterConfigDirEnv($dir);
+        putenv('CONFIG_PATH=' . $configFile);
+        try {
+            $this->assertSame($configFile, resolveAirportsConfigFilePath());
+        } finally {
+            unlink($configFile);
+            $this->leaveConfigDirEnv($env, $dir);
+        }
+    }
+
     /**
      * Candidate 4 sits behind candidates 2 and 3, so the tests above only
      * hold when neither is a regular file (matching the resolver's own
