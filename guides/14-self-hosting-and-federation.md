@@ -459,19 +459,22 @@ this example lands in `/etc/letsencrypt/live/myairport.com/`.
 - Uncomment the 443 server block at the bottom. It points at
   `/etc/letsencrypt/live/myairport.com/` and sets `server_name myairport.com
   *.myairport.com;`; adjust both to your domain.
-- The 443 block is a stub: copy the security headers, ACME location, API
+- The 443 block is a stub: move the security headers, exploit blocks, API
   routing, and proxy locations from the 80 block into it.
 - Strip the 80 block back to ACME plus a redirect. Remove every other
   location (API routing, `.php` pages, widget assets, the catch-all proxy) so
-  nothing but validation and the redirect answers on plaintext HTTP. The API
-  takes partner keys in an `X-API-Key` header, and that header must not travel
-  in the clear:
+  nothing but validation and the redirect answers on plaintext HTTP:
 
 ```nginx
     location / {
         return 301 https://$host$request_uri;
     }
 ```
+
+The API takes partner keys in an `X-API-Key` header, and that header must not
+travel in the clear. Point API clients at `https://` URLs directly: the
+redirect catches clients that hit HTTP, but a key already sent over HTTP is
+exposed no matter what nginx answers after.
 
 **5. Restart nginx.** Bind-mounted config edits are invisible to `up -d`;
 it only recreates containers when the compose file itself changes. Restart
