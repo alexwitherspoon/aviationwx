@@ -26,7 +26,7 @@ Self-hosting means running your own complete copy of AviationWX on your own serv
 **Infrastructure Requirements:**
 - ✅ **Server** - Linux server (physical or cloud VM)
 - ✅ **Public IP** - Static public IP address (for external access)
-- ✅ **Domain Name** - DNS name pointing to your server (e.g., weather.myairport.com)
+- ✅ **Domain Name** - DNS name pointing to your server (e.g., myairport.com)
 - ✅ **SSL Certificate** - HTTPS required for production (Let's Encrypt is free)
 - ✅ **Bandwidth** - Sufficient for serving images and API requests
 - ✅ **Security** - Firewall, updates, monitoring for public-facing services
@@ -53,8 +53,8 @@ Federation allows your self-hosted installation to optionally share data with th
 ```
 Your Self-Hosted Install          AviationWX.org Network
 ┌─────────────────────┐          ┌───────────────────────┐
-│ weather.myairport.  │          │  airports.aviation    │
-│         com         │◄────────►│      wx.org           │
+│ myairport.com       │          │  airports.aviation    │
+│                     │◄────────►│      wx.org           │
 │                     │          │                       │
 │ - Your cameras      │ Optional │ - Aggregates data     │
 │ - Your weather      │  Share   │ - Pilot discovery     │
@@ -250,19 +250,30 @@ sudo ufw status
 ### Step 2: DNS & Domain Setup
 
 **You need a domain name** for production use. Internal-only testing can use IP addresses, but production requires:
-- ✅ Valid domain name (e.g., weather.myairport.com)
-- ✅ DNS A record pointing to your server's public IP
+- ✅ Valid domain name (e.g., myairport.com)
+- ✅ DNS A records pointing to your server's public IP
 - ✅ SSL certificate (HTTPS required for API and security)
 
-**Option A: Subdomain from Airport Domain (Recommended)**
-If your airport has a domain (e.g., myairport.com):
+One rule governs the rest of this guide: `base_domain` must be the registrable
+domain (`myairport.com`), never a subdomain of it (`weather.myairport.com`).
+The app serves each airport at `{airportId}.{base_domain}` and uses the apex as
+the homepage; in single-airport mode the apex redirects to your airport. On a
+`.com`, `.net`, or `.io` domain with a three-label `base_domain`, the apex host
+itself gets parsed as an airport request and 404s.
+
+**Option A: Use Your Airport's Existing Domain (Recommended)**
+If your airport already has a domain (e.g., myairport.com), use it as
+`base_domain` directly. For an airport with identifier `k0s9`, pilots reach the
+dashboard at `k0s9.myairport.com`:
 ```
-Create subdomain: weather.myairport.com
-DNS A record: weather.myairport.com -> YOUR_SERVER_IP
+DNS A record: @    -> YOUR_SERVER_IP   (apex homepage)
+DNS A record: k0s9 -> YOUR_SERVER_IP   (one per enabled airport)
 ```
+Enabling many airports? A wildcard record (`*.myairport.com`) covers all of
+them with one entry.
 
 **Option B: Dedicated Domain**
-Register a new domain ($10-15/year):
+Register a new domain ($10-15/year) and follow the same pattern:
 ```
 Examples:
 - k0s9weather.com
@@ -273,26 +284,33 @@ Examples:
 **DNS Configuration:**
 ```
 Type: A
-Name: @ (or weather if using subdomain)
+Name: @
 Value: YOUR_SERVER_PUBLIC_IP
 TTL: 3600 (1 hour)
 
-Optional AAAA record for IPv6:
+Type: A
+Name: k0s9 (or * for a wildcard)
+Value: YOUR_SERVER_PUBLIC_IP
+TTL: 3600
+
+Optional AAAA records for IPv6 (same names):
 Type: AAAA
-Name: @ (or weather)
+Name: @ and k0s9
 Value: YOUR_SERVER_IPv6 (if available)
 TTL: 3600
 ```
 
 **Verify DNS propagation:**
 ```bash
-# Check DNS resolution
-nslookup weather.myairport.com
+# Check DNS resolution for the apex and the airport subdomain
+nslookup myairport.com
+nslookup k0s9.myairport.com
 
 # Or use dig
-dig weather.myairport.com A
+dig myairport.com A
+dig k0s9.myairport.com A
 
-# Should return your server's public IP
+# Both should return your server's public IP
 ```
 
 DNS propagation typically takes 5-60 minutes, but can take up to 24 hours globally.
@@ -322,7 +340,7 @@ Example single-airport config:
 ```json
 {
   "config": {
-    "base_domain": "weather.myairport.com",
+    "base_domain": "myairport.com",
     "default_timezone": "America/Los_Angeles"
   },
   "airports": {
@@ -372,11 +390,12 @@ docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --buil
 a few minutes. After that, plain `up -d` is enough.
 
 The stack serves plain HTTP on port 80. Once DNS points at your server, the
-dashboard is reachable at `http://weather.myairport.com`:
+apex serves the homepage and redirects to your airport dashboard, e.g.
+`http://k0s9.myairport.com`:
 
-- **Single airport:** the homepage redirects to your airport dashboard
-- **API docs:** `http://weather.myairport.com/api/docs`
-- **Status:** `http://weather.myairport.com/status.php`
+- **Single airport:** the apex redirects to your airport dashboard
+- **API docs:** `http://myairport.com/api/docs`
+- **Status:** `http://myairport.com/status.php`
 
 **Embeds:** the iframe embed works as soon as the stack is up, e.g.
 `/?embed&render=1&airport=kspb&style=card`. The web component (`widget.js`)
@@ -425,20 +444,27 @@ docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec web \
   certbot certonly --webroot -w /var/www/html \
-  -d weather.myairport.com \
+  -d myairport.com -d k0s9.myairport.com \
   --email you@example.com --agree-tos --no-eff-email -n
 ```
+
+One `-d` per hostname you serve: the apex plus every airport subdomain pilots
+will visit. Certbot names the certificate directory after the first `-d`, so
+this example lands in `/etc/letsencrypt/live/myairport.com/`.
 
 **4. Turn on TLS in nginx.** Edit `docker/nginx.conf`:
 
 - Set `server_name` on the port 80 block to your domain (it defaults to `_`).
 - Uncomment the 443 server block at the bottom. It points at
-  `/etc/letsencrypt/live/weather.myairport.com/`; adjust the domain and paths
-  if yours differ.
+  `/etc/letsencrypt/live/myairport.com/` and sets `server_name myairport.com
+  *.myairport.com;`; adjust both to your domain.
 - The 443 block is a stub: copy the security headers, ACME location, API
-  routing, and proxy locations from the 80 block into it. Then in the 80
-  block, keep the ACME location and replace the catch-all proxy with a
-  redirect:
+  routing, and proxy locations from the 80 block into it.
+- Strip the 80 block back to ACME plus a redirect. Remove every other
+  location (API routing, `.php` pages, widget assets, the catch-all proxy) so
+  nothing but validation and the redirect answers on plaintext HTTP. The API
+  takes partner keys in an `X-API-Key` header, and that header must not travel
+  in the clear:
 
 ```nginx
     location / {
@@ -457,7 +483,7 @@ docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart ngin
 If nginx fails to start after a config edit, the container exits; check
 `docker compose -f docker-compose.yml -f docker-compose.selfhost.yml logs
 nginx` for the syntax error. The certificate mounts are already in place
-from Step 2.
+from substeps 1 and 2 above.
 
 **6. Renew.** Certificates last 90 days and renew well before that. Webroot
 renewal needs nginx up, which it is, so a cron entry is enough:
@@ -475,8 +501,13 @@ full binary path):
 
 `certbot renew` only swaps certificates on disk; nginx serves the old ones
 from memory until reloaded, so the chain ends with `nginx -s reload`.
-`--quiet` keeps cron from emailing you, so check the renewal log if a cert
-looks stale: `/var/log/letsencrypt/letsencrypt.log` inside the web container.
+`--quiet` suppresses certbot's output, and cron mails a job only when it
+produces output, so a healthy renewal stays silent. On a host with no MTA
+nothing is mailed, so a failed renewal passes quietly until the cert
+expires. Check renewal health with `docker compose -f docker-compose.yml
+-f docker-compose.selfhost.yml exec web certbot certificates`, which reads
+the durable `/etc/letsencrypt` mount. Certbot's log inside the web container
+is not on a mounted volume and is lost on recreate, so don't rely on it.
 
 ### Step 7: Traffic & Performance Optimization
 
@@ -638,15 +669,15 @@ Add a partner API key for aviationwx.org:
 Verify your API is accessible:
 ```bash
 # Test weather endpoint
-curl https://weather.myairport.com/api/v1/weather/k0s9
+curl https://myairport.com/api/v1/weather/k0s9
 
 # Test with API key
 curl -H "X-API-Key: ak_live_federated_k0s9_UNIQUE123" \
-     https://weather.myairport.com/api/v1/weather/k0s9
+     https://myairport.com/api/v1/weather/k0s9
 
 # Test webcam endpoint
 curl -H "X-API-Key: ak_live_federated_k0s9_UNIQUE123" \
-     https://weather.myairport.com/api/v1/webcams/k0s9/0/latest \
+     https://myairport.com/api/v1/webcams/k0s9/0/latest \
      > test.jpg
 ```
 
@@ -655,7 +686,7 @@ curl -H "X-API-Key: ak_live_federated_k0s9_UNIQUE123" \
 Email `contact@aviationwx.org` with:
 - **Subject:** "Federation Request - [Your Airport]"
 - **Airport identifier:** (ICAO/FAA/IATA)
-- **Your API base URL:** `https://weather.myairport.com`
+- **Your API base URL:** `https://myairport.com`
 - **Federation API key:** (the key you generated above)
 - **What you want to share:** Weather only, webcams only, or both
 - **Local steward contact:** (for technical issues)
@@ -681,18 +712,18 @@ After review, the main platform will add your airport as a federated source:
     "k0s9": {
       "name": "Jefferson County International",
       "federated": true,
-      "federated_source": "https://weather.myairport.com",
+      "federated_source": "https://myairport.com",
       
       "weather_source": {
         "type": "aviationwx_api",
-        "base_url": "https://weather.myairport.com",
+        "base_url": "https://myairport.com",
         "api_key": "ak_live_federated_k0s9_UNIQUE123"
       },
       
       "webcams": [{
         "name": "Runway 27",
         "type": "aviationwx_api",
-        "base_url": "https://weather.myairport.com",
+        "base_url": "https://myairport.com",
         "api_key": "ak_live_federated_k0s9_UNIQUE123",
         "camera_index": 0
       }]
@@ -706,7 +737,7 @@ Your airport will appear on:
 - `https://k0s9.aviationwx.org` (dashboard page)
 
 **But your self-hosted install remains independent:**
-- `https://weather.myairport.com` still works
+- `https://myairport.com` still works
 - You control when to share data
 - Revoke API key anytime to stop federation
 
@@ -808,8 +839,10 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.ym
 # Check fetch logs
 docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml logs web | grep webcam
 
-# Manual fetch test
-docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml exec web php scripts/fetch-webcam.php k0s9 0
+# Manual fetch test: one camera, by airport id and camera index.
+# Exit 0 means fetched; 2 means skipped (fresh cache or circuit breaker),
+# which is not a failure.
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml exec web php scripts/unified-webcam-worker.php --single k0s9 0
 ```
 
 **Problem:** Weather data stale
@@ -823,8 +856,9 @@ curl "https://api.tempest.earth/...?token=YOUR_KEY"
 
 **Problem:** High memory usage
 ```bash
-# Restart containers (from the `docker/` directory)
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
+# Restart the web container (from the `docker/` directory). `up -d` is a
+# no-op when nothing changed; `restart` always cycles the process.
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart web
 
 # Check image processing limits
 # Edit config/airports.json: webcam_variant_heights
@@ -838,6 +872,10 @@ git pull origin main
 
 # Rebuild and restart (from the `docker/` directory)
 docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build
+
+# nginx caches the web container's IP at startup, so restart it too after
+# web is recreated onto a new one, or it serves 502s (see Common Issues)
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml restart nginx
 
 # Check for breaking changes
 cat CHANGELOG.md  # If we add one

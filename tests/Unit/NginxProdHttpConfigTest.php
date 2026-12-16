@@ -182,10 +182,14 @@ class NginxProdHttpConfigTest extends TestCase
         $content = file_get_contents($path);
         $this->assertIsString($content);
 
+        // Ignore line-leading comments; only real directive lines count, so a
+        // prose note about the split doesn't trip the guard.
+        $code = preg_replace('/^[ \t]*#.*$/m', '', $content);
+
         foreach (['set_real_ip_from', '$cors_allow_origin'] as $directive) {
             $this->assertStringNotContainsString(
                 $directive,
-                $content,
+                $code,
                 "docker/nginx-main.conf must not contain {$directive}; it belongs in docker/nginx-prod-http.conf"
             );
         }

@@ -96,8 +96,9 @@ class NginxSelfHostTemplateTest extends TestCase
     }
 
     /**
-     * Framing stays same-origin by default and relaxes only for embed
-     * requests (?render=1), via the $frame_ancestors map.
+     * Framing stays same-origin by default and relaxes for any request
+     * carrying render=1, via the $frame_ancestors map. The embed widget
+     * URL adds embed and airport on top of that.
      */
     public function testTemplate_FramingMap_PerRequestFrameAncestors(): void
     {

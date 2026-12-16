@@ -345,7 +345,7 @@ http://localhost:8080/public/widget-demo.html
 
 Production: **`docker/nginx-prod.conf`**. The **`embed.aviationwx.org`** `server` block relaxes framing (`frame-ancestors *`, no `X-Frame-Options`) and CSP compared to the main site so widgets load in third-party iframes. Public API v1 paths use internal rewrite + **`location /v1/`** so embed-origin `fetch()` stays on the embed host (see [Embed API JSON](#embed-api-json)). Production deploy bind-mounts this file from the repository (see **`docs/DEPLOYMENT.md`**).
 
-Self-hosting: the generic template in **`docker/nginx.conf`**, mounted by `docker/docker-compose.selfhost.yml`, serves one domain and needs no embed subdomain. It relaxes framing only for embed render requests (`/?embed&render=1&...`, gated by a `map` on `$arg_render`) and serves `/api/v1/` on the same origin, which keeps the web component's `fetch()` same-origin. See [Guide 14](../guides/14-self-hosting-and-federation.md).
+Self-hosting: the generic template in **`docker/nginx.conf`**, mounted by `docker/docker-compose.selfhost.yml`, serves one domain and needs no embed subdomain. It relaxes framing for any request carrying `render=1` (the widget lives at `/?embed&render=1&...`), gated by a `map` on `$arg_render`, and serves `/api/v1/` on the same origin, which keeps the web component's `fetch()` same-origin. See [Guide 14](../guides/14-self-hosting-and-federation.md).
 
 ## Content Security Policy (CSP)
 
