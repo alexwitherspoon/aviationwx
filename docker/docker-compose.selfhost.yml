@@ -1,0 +1,38 @@
+# Self-host front proxy. Pairs with docker/docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
+#
+# The nginx container publishes port 80 and serves docker/nginx.conf, which
+# proxies to the web container (Apache + PHP) at web:80. The web container's
+# own port mapping is removed so clients can't bypass nginx's routing and
+# security headers.
+#
+# TLS is opt-in: uncomment the 443 port below and the 443 server block in
+# docker/nginx.conf once certificates exist. See
+# guides/14-self-hosting-and-federation.md.
+
+services:
+  web:
+    # !reset clears the base compose's port mapping: the app should only be
+    # reachable through nginx, which enforces the routing and security
+    # headers in docker/nginx.conf. (An empty list alone would not clear it;
+    # compose merges port sequences additively.)
+    ports: !reset []
+
+  nginx:
+    image: nginx:alpine
+    container_name: aviationwx-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      # - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # - /etc/letsencrypt:/etc/letsencrypt:ro
+    depends_on:
+      - web
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

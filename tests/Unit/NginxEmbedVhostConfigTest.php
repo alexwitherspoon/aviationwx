@@ -1,9 +1,12 @@
 <?php
 /**
- * Regression tests for docker/nginx-prod.conf embed.aviationwx.org routing.
+ * Regression tests for embed routing in docker/nginx-prod.conf
+ * (embed.aviationwx.org) and docker/nginx.conf (self-host template, where
+ * embeds are served on the main domain).
  *
- * Ensures Public API paths on the embed host are not served via off-host 301,
- * which breaks cross-origin fetch() from third-party iframe origins (CORS).
+ * Ensures Public API paths on the embed surface are not served via off-host
+ * 301, which breaks cross-origin fetch() from third-party iframe origins
+ * (CORS).
  *
  * @package AviationWX\Tests\Unit
  */
@@ -48,6 +51,40 @@ class NginxEmbedVhostConfigTest extends TestCase
     public function testMainSiteServerBlockIncludesNotamMapCrossSite403(): void
     {
         $path = self::nginxConfPath();
+        $content = file_get_contents($path);
+        $this->assertIsString($content);
+        $this->assertStringContainsString('location = /api/notam-map.php', $content);
+        $this->assertStringContainsString('$http_sec_fetch_site', $content);
+        $this->assertStringContainsString('cross-site', $content);
+        $this->assertStringContainsString('return 403', $content);
+    }
+
+    /**
+     * The self-host template serves embeds on the main domain, so it must
+     * carry the same on-host Public API v1 routing (rewrite + location
+     * /v1/, no off-host 301).
+     */
+    public function testSelfHostTemplatePublicApiV1Routing(): void
+    {
+        $path = dirname(__DIR__, 2) . '/docker/nginx.conf';
+        $this->assertFileExists($path, 'docker/nginx.conf must exist');
+        $content = file_get_contents($path);
+        $this->assertIsString($content);
+        $errors = nginx_verify_embed_server_block_public_api_v1($content);
+        $this->assertSame(
+            [],
+            $errors,
+            $errors !== [] ? implode('; ', $errors) : ''
+        );
+    }
+
+    /**
+     * The self-host template keeps the NOTAM map cross-site guard.
+     */
+    public function testSelfHostTemplateIncludesNotamMapCrossSite403(): void
+    {
+        $path = dirname(__DIR__, 2) . '/docker/nginx.conf';
+        $this->assertFileExists($path, 'docker/nginx.conf must exist');
         $content = file_get_contents($path);
         $this->assertIsString($content);
         $this->assertStringContainsString('location = /api/notam-map.php', $content);
