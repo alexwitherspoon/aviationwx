@@ -767,9 +767,11 @@ jobs:
       - name: Setup test configuration
         run: |
           # Note: airports.json is NOT in repository - only exists on production host
-          # CI uses test fixtures (tests/Fixtures/airports.json.test) via CONFIG_PATH
-          # For Docker container, we need a valid config file mounted
-          # Use test fixture instead of example (example has invalid keys like _example_kpdx)
+          # CI uses the test fixture (tests/Fixtures/airports.json.test) for both
+          # the host PHP steps and the Docker container: it is copied to
+          # config/airports.json below, which docker-compose.yml bind-mounts at
+          # /var/www/html/config/airports.json (the container CONFIG_PATH default).
+          # The example config carries placeholder keys, so the fixture is preferred.
           if [ ! -f config/airports.json ]; then
             cp tests/Fixtures/airports.json.test config/airports.json
             echo "✓ Created config/airports.json from test fixture for Docker setup"
@@ -802,7 +804,6 @@ jobs:
       
       - name: Start Docker containers
         env:
-          CONFIG_PATH: ${{ github.workspace }}/config/airports.json
           APP_ENV: testing
         run: |
           docker compose -f docker/docker-compose.yml up -d
@@ -890,9 +891,11 @@ jobs:
       - name: Setup test configuration
         run: |
           # Note: airports.json is NOT in repository - only exists on production host
-          # CI uses test fixtures (tests/Fixtures/airports.json.test) via CONFIG_PATH
-          # For Docker container, we need a valid config file mounted
-          # Use test fixture instead of example (example has invalid keys like _example_kpdx)
+          # CI uses the test fixture (tests/Fixtures/airports.json.test) for the
+          # Docker container: it is copied to config/airports.json below, which
+          # docker-compose.yml bind-mounts at /var/www/html/config/airports.json
+          # (the container CONFIG_PATH default). The example config carries
+          # placeholder keys, so the fixture is preferred.
           if [ ! -f config/airports.json ]; then
             cp tests/Fixtures/airports.json.test config/airports.json
             echo "✓ Created config/airports.json from test fixture for Docker setup"
@@ -1038,9 +1041,11 @@ jobs:
       - name: Setup test configuration
         run: |
           # Note: airports.json is NOT in repository - only exists on production host
-          # CI uses test fixtures (tests/Fixtures/airports.json.test) via CONFIG_PATH
-          # For Docker container, we need a valid config file mounted
-          # Use test fixture instead of example (example has invalid keys like _example_kpdx)
+          # CI uses the test fixture (tests/Fixtures/airports.json.test) for the
+          # Docker container: it is copied to config/airports.json below, which
+          # docker-compose.yml bind-mounts at /var/www/html/config/airports.json
+          # (the container CONFIG_PATH default). The example config carries
+          # placeholder keys, so the fixture is preferred.
           if [ ! -f config/airports.json ]; then
             cp tests/Fixtures/airports.json.test config/airports.json
             echo "✓ Created config/airports.json from test fixture for Docker setup"

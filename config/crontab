@@ -6,8 +6,10 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Disable mail output (send to /dev/null) - we use file-based logging
 MAILTO=""
 # Set environment variables for cron jobs (cron doesn't inherit container env by default)
-# CONFIG_PATH is critical for scripts to find airports.json
-CONFIG_PATH=/var/www/html/secrets/airports.json
+# CONFIG_PATH is critical for scripts to find airports.json. The value below is
+# a placeholder: docker-entrypoint.sh rewrites it at boot from the container's
+# resolved config path, so cron jobs and the web app always read the same file.
+CONFIG_PATH=/var/www/html/config/airports.json
 
 # Cron Heartbeat - Runs every minute
 # Logs a heartbeat message to confirm cron daemon is running and executing jobs

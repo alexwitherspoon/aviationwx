@@ -17,17 +17,60 @@ if [ ! -d "${SECRETS_DIR}" ]; then
     chown www-data:www-data "${SECRETS_DIR}" 2>/dev/null || true
 fi
 
-# For backward compatibility, check if airports.json exists in config directory
-# (fallback for environments that don't use CONFIG_PATH)
-# Prefer CONFIG_PATH when set (production docker-compose sets CONFIG_PATH=/var/www/html/config/airports.json)
+# Resolve the config path the same way the app does
+# (resolveAirportsConfigFilePath in lib/config.php), so the cron sync below
+# rewrites CONFIG_PATH to the file the web actually serves. The app checks
+# CONFIG_PATH, then the secrets mount, then the repo default; mirror that
+# order here. An explicitly set CONFIG_PATH is always honored: if it points
+# at something broken, the checks below fail loudly on it instead of
+# falling through to a different file the operator did not ask for.
 CONFIG_FILE="${CONFIG_DIR}/airports.json"
 if [ -n "${CONFIG_PATH:-}" ]; then
     CONFIG_FILE="${CONFIG_PATH}"
+elif [ -f "${SECRETS_DIR}/airports.json" ]; then
+    CONFIG_FILE="${SECRETS_DIR}/airports.json"
 fi
 
 # Handle airports.json fallback for local development
 # Production: airports.json is mounted from /home/aviationwx/airports.json (must exist)
 # Local: If airports.json doesn't exist, create it from fallback sources (example > test fixture)
+if [ -d "${CONFIG_FILE}" ]; then
+    # A bind mount whose host source does not exist gets created as a directory.
+    # That directory can never become a config file from inside the container,
+    # and every fallback copy below fails against it, so fail here with the fix.
+    echo "❌ ERROR: ${CONFIG_FILE} is a directory, not a file" >&2
+    echo "   This happens when a bind mount's host source did not exist at" >&2
+    echo "   'docker compose up' time: Docker created a directory there." >&2
+    echo "   Fix: remove the directory on the host first. For the default" >&2
+    echo "   self-host mount that is: sudo rm -rf config/airports.json" >&2
+    echo "   (Docker creates it root-owned, hence sudo). Then create the file:" >&2
+    echo "   from the repo root run 'make config-example', or place your own" >&2
+    echo "   airports.json at the mount source, and start the container again." >&2
+    exit 1
+fi
+
+# A FIFO, socket, or device file at CONFIG_FILE passes neither check above:
+# the fallback cp below would open the FIFO for writing and block forever,
+# since nothing inside the container ever reads it. Fail here instead.
+if [ -e "${CONFIG_FILE}" ] && [ ! -f "${CONFIG_FILE}" ]; then
+    echo "❌ ERROR: ${CONFIG_FILE} exists but is not a regular file" >&2
+    echo "   (FIFO, socket, or device). Replace it with a real" >&2
+    echo "   airports.json at the mount source, then start the container again." >&2
+    exit 1
+fi
+
+# A dangling symlink passes -e and -f (both follow the link and see nothing)
+# and every fallback cp below fails with a confusing "not writing through
+# dangling symlink" that the 2>/dev/null hides, leaving only the misleading
+# "read-only mount?" warning. Name the actual shape.
+if [ -L "${CONFIG_FILE}" ] && [ ! -e "${CONFIG_FILE}" ]; then
+    echo "❌ ERROR: ${CONFIG_FILE} is a dangling symlink" >&2
+    echo "   Its target does not exist. Point the mount at a real" >&2
+    echo "   airports.json, or remove the link, then start the container" >&2
+    echo "   again." >&2
+    exit 1
+fi
+
 if [ ! -f "${CONFIG_FILE}" ]; then
     echo "airports.json not found in config directory, checking for fallback sources..."
     
@@ -57,12 +100,17 @@ if [ ! -f "${CONFIG_FILE}" ]; then
         chown root:www-data "${CONFIG_FILE}" 2>/dev/null || true
         echo "✓ Created airports.json from fallback source"
     else
-        echo "⚠️  Warning: airports.json not found and could not create from fallback sources"
-        echo "  Expected locations:"
-        echo "    - ${CONFIG_FILE} (mounted or should be created)"
-        echo "    - ${EXAMPLE_FILE} (fallback)"
-        echo "    - ${TEST_FILE} (fallback)"
-        echo "  Container will continue, but application may fail without valid config"
+        echo "❌ ERROR: no usable airports.json configuration found" >&2
+        echo "   Looked for: ${CONFIG_FILE}" >&2
+        echo "   Fallback sources tried (neither could be copied into place):" >&2
+        echo "     - ${EXAMPLE_FILE} (image example config)" >&2
+        echo "     - ${TEST_FILE} (test fixture)" >&2
+        echo "   Refusing to start a site with no airports." >&2
+        echo "   Options:" >&2
+        echo "     - From the repo root: make config-example (mock mode)" >&2
+        echo "     - Or point CONFIG_PATH and the matching bind mount at" >&2
+        echo "       your own airports.json. See docs/LOCAL_SETUP.md." >&2
+        exit 1
     fi
 fi
 
@@ -70,7 +118,9 @@ fi
 # from the project .env (see docker-compose.yml); without this block the
 # values would sit unused in the container env. Baked defaults live in
 # custom.ini; later conf.d files win in the PHP scan, so this file overrides
-# them.
+# them. Written before the JSON gate below so the gate parses under the same
+# limits the app will use: a config that fits the baked memory default but not
+# a lowered override would pass the gate and then fail at request time.
 PHP_INI_OVERRIDES=/usr/local/etc/php/conf.d/env-overrides.ini
 
 # Normalize PHP ini size values (digits with optional K/M/G/T suffix, e.g.
@@ -109,6 +159,81 @@ if [ -n "${PHP_MEMORY_LIMIT:-}" ] || [ -n "${PHP_MAX_EXECUTION_TIME:-}" ] \
     [ -n "${PHP_MAX_EXECUTION_TIME:-}" ] && echo "max_execution_time = ${PHP_MAX_EXECUTION_TIME}" >> "${PHP_INI_OVERRIDES}"
     [ -n "${PHP_UPLOAD_MAX_FILESIZE:-}" ] && echo "upload_max_filesize = ${PHP_UPLOAD_MAX_FILESIZE}" >> "${PHP_INI_OVERRIDES}"
     [ -n "${PHP_POST_MAX_SIZE:-}" ] && echo "post_max_size = ${PHP_POST_MAX_SIZE}" >> "${PHP_INI_OVERRIDES}"
+fi
+
+# The file exists and is a regular file; now make sure it parses to a JSON
+# object. Use PHP's own parser (the same one the app runs in
+# lib/config.php), not jq: jq accepts a BOM-prefixed document and several
+# concatenated documents that PHP rejects, so a jq-only gate would pass a file
+# that fails at runtime. json_decode with assoc=false returns a stdClass only
+# for an object; arrays, scalars, and null come back as other types. The app
+# requires an object root, so reject those here, naming the file and the
+# reason, instead of letting them fail the load or a schema check later. The
+# decode depth is left at the parser default, which the runtime call uses too;
+# a hardcoded number here would be a second place to keep in sync.
+parse_rc=0
+parse_output=$(php -r '
+$raw = @file_get_contents($argv[1]);
+if ($raw === false) { exit(9); }
+if (trim($raw) === "") { exit(3); }
+try {
+    $decoded = json_decode($raw, associative: false, flags: JSON_THROW_ON_ERROR);
+} catch (JsonException $e) {
+    fwrite(STDERR, "parse error: " . $e->getMessage());
+    exit(1);
+}
+if (!($decoded instanceof stdClass)) { exit(2); }
+exit(0);
+' -- "${CONFIG_FILE}" 2>&1) || parse_rc=$?
+if [ "${parse_rc}" -ne 0 ]; then
+    case "${parse_rc}" in
+        3) echo "❌ ERROR: ${CONFIG_FILE} is empty or contains only whitespace" >&2 ;;
+        2) echo "❌ ERROR: ${CONFIG_FILE} is valid JSON, but not an object" >&2
+           echo "   The config root must be an object; an array, scalar, or null" >&2
+           echo "   cannot hold the airport config." >&2 ;;
+        1) echo "❌ ERROR: ${CONFIG_FILE} is not valid JSON" >&2
+           if [ -n "${parse_output}" ]; then
+               echo "   ${parse_output}" >&2
+           fi ;;
+        *) echo "❌ ERROR: the JSON check on ${CONFIG_FILE} failed" >&2
+           if [ -n "${parse_output}" ]; then
+               echo "   ${parse_output}" >&2
+           fi ;;
+    esac
+    echo "   Fix the file on the host, then start the container again." >&2
+    exit 1
+fi
+
+# cron.d files do not inherit the container environment. Sync the crontab's
+# CONFIG_PATH with the resolved config path so cron jobs read the same
+# airports.json the web app does. The baked crontab carried a hardcoded
+# secrets path that local and production mounts do not use.
+CRON_FILE="/etc/cron.d/aviationwx-cron"
+if [ -f "${CRON_FILE}" ]; then
+    if grep -q "^CONFIG_PATH=" "${CRON_FILE}"; then
+        # A failed sync leaves cron reading the baked placeholder while the web
+        # app reads CONFIG_FILE: split-brain config with a success banner. Fail
+        # loudly instead. (Under set -e a bare && chain would skip to the echo
+        # whenever awk or mv failed, since only the last command of a chain is
+        # checked.)
+        # Pass the path through the environment, not awk -v: -v interprets
+        # backslash escapes and would corrupt a config path containing them.
+        if SYNC_CONFIG_PATH="${CONFIG_FILE}" awk '
+            /^CONFIG_PATH=/ { print "CONFIG_PATH=" ENVIRON["SYNC_CONFIG_PATH"]; next }
+            { print }
+        ' "${CRON_FILE}" > "${CRON_FILE}.tmp" && mv "${CRON_FILE}.tmp" "${CRON_FILE}" && chmod 0644 "${CRON_FILE}"; then
+            echo "✓ Crontab CONFIG_PATH synced to ${CONFIG_FILE}"
+        else
+            rm -f "${CRON_FILE}.tmp"
+            echo "❌ ERROR: failed to sync CONFIG_PATH in ${CRON_FILE}" >&2
+            echo "   Cron jobs may read a different config than the web app." >&2
+            echo "   Refusing to start. Check that ${CRON_FILE} is writable." >&2
+            exit 1
+        fi
+    else
+        echo "⚠️  Warning: ${CRON_FILE} has no CONFIG_PATH= line to sync;" >&2
+        echo "   cron jobs will not see the resolved config path" >&2
+    fi
 fi
 
 # Secure airports.json permissions (prevents SFTP users from reading sensitive config)
