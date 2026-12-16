@@ -1,0 +1,158 @@
+name: Prune Old Image Versions
+run-name: "Prune image versions (${{ github.event_name }})"
+
+# Keep the GHCR package bounded. The publish workflow (build-image.yml,
+# #389) adds one version per build, and GHCR never garbage-collects them,
+# so the version list would grow forever. This job keeps the newest
+# KEEP_SHA sha- versions and deletes nothing else.
+#
+# The deletion rule is a whitelist: a version is deleted only when every
+# one of its tags matches sha-<full sha>. Everything else is protected:
+#   - edge, latest, and v* release tags (the release workflow owns latest
+#     and v*, #390)
+#   - any tag shape this workflow does not recognize
+#   - untagged versions, deliberately. Provenance is on by default for
+#     public repositories, and buildx pushes the attestation manifests
+#     as untagged children of the tagged image index. Deleting a child
+#     breaks pulls for every tag that still references it (the
+#     multi-platform version of this trap is
+#     actions/delete-package-versions#162). Untagged entries cost only
+#     their manifest in storage, since layers are shared with retained
+#     images, so list clutter is the price of not breaking pulls.
+on:
+  schedule:
+    # Mondays 09:45 UTC, after weekly-link-check (09:00) and clear of the
+    # other weekly jobs (probes Tue 10:15, wmm coefficients Wed 10:30).
+    - cron: '45 9 * * 1'
+  workflow_dispatch: {}
+
+# Two prune runs at once would race on the same version list: the loser's
+# DELETE lands on an already-deleted version and fails with 404 under
+# set -e. Serializing runs means the queued run re-lists state after the
+# first one finishes, so it simply finds less to delete.
+concurrency:
+  group: prune-images
+  cancel-in-progress: false
+
+permissions:
+  packages: write  # list and delete package versions; nothing else
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+  # Newest sha- versions to keep. At a few merges a week that is roughly
+  # two months of build history.
+  KEEP_SHA: '15'
+
+jobs:
+  prune:
+    name: Prune old sha- versions
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    steps:
+      # gh picks GITHUB_TOKEN up from the environment. The repo token
+      # carries Admin over packages its workflows publish, which covers
+      # listing and deleting versions.
+      - name: Prune old versions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! [[ "$KEEP_SHA" =~ ^[1-9][0-9]*$ ]]; then
+            echo "KEEP_SHA must be a positive integer, got: ${KEEP_SHA}" >&2
+            exit 1
+          fi
+
+          owner="${IMAGE_NAME%%/*}"
+          pkg="${IMAGE_NAME##*/}"
+          api="users/${owner}/packages/container/${pkg}/versions"
+
+          # One TSV row per version: id, created_at, comma-joined tags.
+          # Tags live in metadata.container.tags; .name is the manifest
+          # digest, not a tag. --paginate walks past the per-page cap.
+          # gh api exits non-zero on any error; a 404 means the package
+          # does not exist yet (no build has run), which is a clean no-op,
+          # not a failure.
+          if ! versions="$(gh api --paginate "$api" \
+              --jq '.[] | [.id, .created_at, ((.metadata.container.tags // []) | join(","))] | @tsv' 2>&1)"; then
+            if printf '%s' "$versions" | grep -q '(HTTP 404)'; then
+              echo "::notice::Package ${REGISTRY}/${IMAGE_NAME} does not exist yet; nothing to prune."
+              exit 0
+            fi
+            printf '%s\n' "$versions" >&2
+            exit 1
+          fi
+
+          # Partition into candidates (every tag is a full sha- tag) and
+          # protected (anything else: edge, latest, v*, unknown shapes,
+          # untagged). See the header for why untagged versions are
+          # protected rather than pruned.
+          candidates=()
+          protected=0
+          # A version pushed while --paginate is between page fetches can
+          # shift the page boundary and show up on two pages. Dedupe by id
+          # so each version is classified once: a double count would either
+          # double-DELETE (the second call 404s and set -e reddens a prune
+          # that actually succeeded) or eat a retention slot.
+          declare -A seen
+          while IFS=$'\t' read -r id created tags; do
+            [ -n "$id" ] || continue
+            if [ -n "${seen[$id]:-}" ]; then
+              continue
+            fi
+            seen[$id]=1
+            candidate=1
+            if [ -z "$tags" ]; then
+              candidate=0
+            else
+              IFS=',' read -ra version_tags <<< "$tags"
+              for tag in "${version_tags[@]}"; do
+                if [[ ! "$tag" =~ ^sha-[0-9a-f]{40}$ ]]; then
+                  candidate=0
+                  break
+                fi
+              done
+            fi
+            if [ "$candidate" -eq 1 ]; then
+              candidates+=("${id}"$'\t'"${created}"$'\t'"${tags}")
+            else
+              protected=$((protected + 1))
+            fi
+          done <<< "$versions"
+
+          # created_at is ISO-8601 UTC, so lexicographic order is
+          # chronological. Oldest first, then delete everything but the
+          # newest KEEP_SHA.
+          to_delete=()
+          if [ "${#candidates[@]}" -gt "$KEEP_SHA" ]; then
+            extra=$(( ${#candidates[@]} - KEEP_SHA ))
+            mapfile -t sorted < <(printf '%s\n' "${candidates[@]}" | sort -t $'\t' -k2,2 -s)
+            to_delete=("${sorted[@]:0:${extra}}")
+          fi
+
+          # One DELETE per version. gh api exits non-zero on any failure
+          # and set -e aborts the job, so a partial prune is loud, never
+          # silent.
+          deleted=0
+          for row in "${to_delete[@]}"; do
+            IFS=$'\t' read -r id created tags <<< "$row"
+            echo "Deleting version ${id} (created ${created}, tags ${tags})"
+            gh api -X DELETE "${api}/${id}"
+            deleted=$((deleted + 1))
+          done
+
+          # Report what was actually kept, not the configured target: a
+          # young or empty package retains fewer than KEEP_SHA, and a
+          # summary that claims "retained: 15" next to three kept versions
+          # is wrong. candidates minus deleted is the count that remains.
+          retained=$(( ${#candidates[@]} - deleted ))
+          {
+            echo "### Image version prune"
+            echo
+            echo "- package: \`${REGISTRY}/${IMAGE_NAME}\`"
+            echo "- sha- versions retained: ${retained} (target ${KEEP_SHA})"
+            echo "- protected versions (non-sha tags, or untagged): ${protected}"
+            echo "- deleted: ${deleted}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Pruned ${deleted} of ${#candidates[@]} candidate sha- versions (${protected} protected)"

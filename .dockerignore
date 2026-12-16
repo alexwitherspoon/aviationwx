@@ -55,6 +55,8 @@ partner-logos/
 
 # Docker compose files (not needed in build context, but Dockerfile is)
 docker/docker-compose*.yml
+# Root self-host entry point is operator-facing; keep it out of the image too.
+/docker-compose*.yml
 # Note: docker/*.conf, docker/*.sh, etc. are needed by Dockerfile, so don't exclude them
 
 # Build artifacts

@@ -1,0 +1,143 @@
+name: Build and Publish Image
+run-name: "Build and publish image (${{ github.sha }})"
+
+# Publish the production image to GHCR on every push to main so self-hosters
+# can pull a pinned, secret-free image instead of building from source.
+# Tag model (locked in #370):
+#   sha-<full-sha>  immutable identity for one build, what deploys pin to
+#   edge            dev tip, follows the newest main build for testing
+#   latest          moves only with releases (weekly release workflow, #390),
+#                   so it is deliberately NOT pushed here.
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch: {}
+
+# Builds queue rather than cancel: every push to main must yield a pullable
+# sha-<sha> image, so a newer commit neither aborts an older build mid-flight
+# nor cancels a queued one. queue: max holds up to 100 pending runs per group,
+# FIFO; overflow is cancelled. edge lands on the newest completed build.
+concurrency:
+  group: build-image-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+  packages: write  # push the image to GHCR
+  # 'actions' is deliberately absent: GHA cache access rides the runner's
+  # trigger trust and cache-mode (push is a trusted trigger), not the
+  # actions scope. Adding actions: read here would guard nothing.
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-push:
+    name: Build and push image
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # docker-container driver is required for GHA layer cache export
+      # (cache-to). The docker driver cannot export. QA builds with the
+      # same driver.
+      - name: Set up Docker Buildx
+        id: setup-buildx
+        continue-on-error: true
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker-container
+          driver-opts: image=moby/buildkit:buildx-stable-1
+
+      # The buildkit image pull is occasionally flaky on hosted runners. Clean
+      # up any half-created builder and pre-pull before retrying once. If the
+      # pre-pull fails, the job fails here, before the retry step runs.
+      - name: Clean up failed Buildx builder
+        if: steps.setup-buildx.outcome == 'failure'
+        run: |
+          # docker buildx ls has no -q flag. --format '{{.Name}}' prints one
+          # name per line (builders and their nodes). Best effort: rm fails
+          # harmlessly on node names, and the default builder stays.
+          docker buildx ls --format '{{.Name}}' 2>/dev/null | while read -r builder; do
+            if [ "$builder" != "default" ]; then
+              docker buildx rm -f "$builder" 2>/dev/null || true
+            fi
+          done
+          image="moby/buildkit:buildx-stable-1"
+          for attempt in 1 2 3 4 5; do
+            if docker pull "$image"; then
+              exit 0
+            fi
+            # No point sleeping after the final failed attempt; fail fast.
+            if [ "$attempt" -lt 5 ]; then
+              sleep $((attempt * 15))
+            fi
+          done
+          echo "Failed to re-pull $image before Buildx retry"
+          exit 1
+
+      - name: Set up Docker Buildx (retry)
+        id: setup-buildx-retry
+        if: steps.setup-buildx.outcome == 'failure'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker-container
+          driver-opts: image=moby/buildkit:buildx-stable-1
+
+      # If both attempts failed, the retry step itself failed the job before
+      # this point (it has no continue-on-error), so only two states are
+      # reachable here: first attempt succeeded, or first failed and the
+      # retry succeeded.
+      - name: Verify Docker Buildx is ready
+        run: |
+          if [ "${{ steps.setup-buildx.outcome }}" = "success" ]; then
+            echo "Buildx ready (first attempt)"
+          else
+            echo "Buildx ready (retry)"
+          fi
+          docker buildx version
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Compute the publish tags here so :edge only moves on a build of main.
+      # A manual dispatch from another branch still yields the pinned sha-
+      # image for testing, but never re-points edge at unreviewed code.
+      # Accepted wrinkle: rerunning a superseded main build re-points edge
+      # backwards at the older commit until the next push moves it forward.
+      # edge is a dev tip, reruns of old builds are rare, and a git tip
+      # check would add a fetch failure mode to every build, so this is
+      # left alone deliberately.
+      - name: Compute publish tags
+        id: tags
+        run: |
+          {
+            echo "tags<<EOF"
+            echo "${REGISTRY}/${IMAGE_NAME}:sha-${GITHUB_SHA}"
+            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+              echo "${REGISTRY}/${IMAGE_NAME}:edge"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # .dockerignore keeps config/airports.json and partner-logos/ out of the
+      # build context, so the published image carries no operator secrets.
+      - name: Build and push image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./docker/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
