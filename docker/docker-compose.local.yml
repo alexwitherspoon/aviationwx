@@ -4,7 +4,7 @@
 # It uses the built Docker image without source mounts.
 #
 # For local development with live code reloading, create docker-compose.override.yml
-# (gitignored) with source directory mounts and your secrets path.
+# (gitignored) with source directory mounts and your airports.json path.
 # See docker-compose.override.yml.example for a template.
 #
 # Usage:

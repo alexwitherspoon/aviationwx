@@ -35,11 +35,11 @@ compose would treat the running prod container as part of this project.
 
 ## Quick Start
 
-There are two setup paths depending on your access level:
+There are two setup paths, depending on whether you want mock data or real API keys:
 
 ### Option A: With Mock Data (Contributors)
 
-For developers without access to production secrets:
+For developers who want to work on the code without real API keys:
 
 ```bash
 # 1. Clone the repository
@@ -63,31 +63,29 @@ docker compose up
 The root compose runs the built image, so code changes need a rebuild. For
 live reload while editing, see the Makefile flows under Entry Points above.
 
-### Option B: With Production Config (Maintainers)
+### Option B: With Real API Keys
 
-For developers with access to the secrets repository:
+For developers who have real API keys and want live data instead of mock:
 
 ```bash
-# 1. Clone both repositories
+# 1. Clone the repository
 git clone https://github.com/alexwitherspoon/aviationwx.git
-git clone git@github.com:alexwitherspoon/aviationwx-secrets.git
-
 cd aviationwx
 
 # 2. Copy and configure the override file
 cp docker/docker-compose.override.yml.example docker/docker-compose.override.yml
 ```
 
-Edit `docker-compose.override.yml` to mount your secrets:
+Keep your real `airports.json` (and partner logos, if you have them) in a directory outside the repo, then edit `docker-compose.override.yml` to mount them:
 
 ```yaml
 services:
   web:
     volumes:
       # ... (keep existing source mounts) ...
-      # Add secrets mounts:
-      - /path/to/aviationwx-secrets/airports.json:/var/www/html/secrets/airports.json:ro
-      - /path/to/aviationwx-secrets/partner-logos:/var/www/html/partner-logos:ro
+      # Add your config mounts:
+      - /path/to/your/aviationwx-config/airports.json:/var/www/html/secrets/airports.json:ro
+      - /path/to/your/aviationwx-config/partner-logos:/var/www/html/partner-logos:ro
     environment:
       - CONFIG_PATH=/var/www/html/secrets/airports.json
 ```
@@ -97,7 +95,7 @@ services:
 make dev
 ```
 
-This setup uses real API keys, real webcam sources, and partner logos. Luminance metadata for contrast-aware partner tiles is written to the writable cache (`cache/partners/lum/`), not beside files on the read-only `partner-logos` mount.
+This setup uses your real API keys, real webcam sources, and partner logos. Luminance metadata for contrast-aware partner tiles is written to the writable cache (`cache/partners/lum/`), not beside files on the read-only `partner-logos` mount.
 
 ### Verify Your Setup
 
@@ -113,7 +111,7 @@ make config-check
 # Airports: 6 (kspb, kczk, kpfc, cust, 2id3...)
 ```
 
-Maintainers with production secrets can validate the ProFTPD upload daemon after containers are running:
+If your config includes push cameras, you can validate the ProFTPD upload daemon after containers are running:
 
 ```bash
 make up
@@ -148,7 +146,7 @@ make restart-env # Restart and recreate containers (picks up env var changes)
 make logs        # View logs (Ctrl+C to exit)
 make shell       # Open shell in container
 make test        # Test the application
-make validate-upload  # ProFTPD PASV/EPSV gate (maintainers; see TESTING.md)
+make validate-upload  # ProFTPD PASV/EPSV gate (see TESTING.md)
 make clean       # Remove containers and cleanup
 ```
 

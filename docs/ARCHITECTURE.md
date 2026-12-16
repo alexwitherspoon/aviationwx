@@ -276,9 +276,9 @@ Optional **station power** telemetry on airport pages for `limited_availability`
 **Configuration Resolution Order** (single implementation: `resolveAirportsConfigFilePath()` in `lib/config.php`; used by `loadConfig()`, `getConfigFilePath()`, and status checks):
 
 1. `CONFIG_PATH` when set and the path exists as a regular file (PHPUnit/bootstrap sets this to `tests/Fixtures/airports.json.test`)
-2. `/var/www/html/secrets/airports.json` (Docker production mount)
+2. `/var/www/html/secrets/airports.json` (in-container mount)
 3. `config/airports.json` (repository default)
-4. Non-production only: adjacent `aviationwx-secrets` path (local maintainer layout)
+4. Non-production only: `AIRPORTS_CONFIG_DIR/airports.json` (local dev override)
 5. `/var/www/html/airports.json` (host mount last resort)
 
 See [CONFIGURATION.md](CONFIGURATION.md) for the same list in the operator guide.

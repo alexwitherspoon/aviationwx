@@ -6,8 +6,8 @@
  * Standalone script to validate airport identifiers in airports.json against
  * OurAirports data (comprehensive, 40,000+ airports worldwide).
  * 
- * This script can be used in CI/CD pipelines (including the secrets repo) to
- * catch invalid airport codes before deployment.
+ * This script can be used in CI/CD pipelines to catch invalid airport codes
+ * before deployment.
  * 
  * Usage:
  *   php scripts/validate-icao-codes.php [path/to/airports.json]

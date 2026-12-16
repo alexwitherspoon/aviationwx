@@ -17,14 +17,14 @@ services:
     # - 2222 (SFTP)
     # - ftp_passive_min:ftp_passive_max from config.network_ports (default 49152-65535)
     volumes:
-      # Mount airports.json from user home directory (deployed by secrets repo GitHub Actions)
+      # Mount airports.json from the user home directory (placed there by your deploy pipeline)
       # PRODUCTION: This file MUST exist - application will fail if missing (no fallback to test files)
       # If the source file is missing, Docker does not fail the mount: it creates a
       # directory there instead, and the entrypoint then refuses to start. Get the
       # file in place before the first 'docker compose up'.
       - /home/aviationwx/airports.json:/var/www/html/config/airports.json:ro
-      # Mount partner-logos from user home directory (deployed by secrets repo GitHub Actions)
-      # These logos are kept private in the secrets repo and deployed alongside airports.json
+      # Mount partner-logos from the user home directory
+      # These logos are deployed alongside airports.json
       - /home/aviationwx/partner-logos:/var/www/html/partner-logos:ro
       - /tmp/aviationwx-cache:/var/www/html/cache
       # SFTP chroot directory - must be at /var/sftp/ inside container

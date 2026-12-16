@@ -2,14 +2,14 @@
 # Quick commands for local development and testing
 #
 # SETUP OPTIONS:
-#   With Secrets (maintainers):  Configure docker-compose.override.yml to mount secrets
-#   Without Secrets (contrib.):  make config-example
-#                                Mock mode auto-activates for development
+#   With real API keys:  Configure docker-compose.override.yml to mount your airports.json
+#   With mock data:      make config-example
+#                        Mock mode auto-activates for development
 #
 # See docs/LOCAL_SETUP.md and docs/TESTING.md for complete documentation.
 
 # docker-compose.override.yml is gitignored: it holds per-developer tweaks
-# (source mounts, secrets paths) and does not exist on a fresh clone. Include
+# (source mounts, config paths) and does not exist on a fresh clone. Include
 # it only when present, so `make up` works out of the box. Copy
 # docker/docker-compose.override.yml.example to it to customize.
 COMPOSE_OVERRIDE := $(if $(wildcard docker/docker-compose.override.yml),-f docker/docker-compose.override.yml,)

@@ -7,8 +7,8 @@
  * - Runtime schema rules (same as production loadConfig(): push webcams, airport keys, etc.)
  * - ICAO code validation against official airport list
  * 
- * This script is designed to be called from CI/CD workflows in both
- * the main repo and the secrets repo, ensuring consistent validation.
+ * This script is designed to be called from CI/CD workflows to validate
+ * airports.json before deployment.
  * 
  * Usage:
  *   php scripts/validate-airports-json.php [path/to/airports.json]
