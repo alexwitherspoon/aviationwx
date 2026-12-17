@@ -1,0 +1,187 @@
+name: Weekly CalVer Release
+run-name: "Weekly CalVer release (${{ github.event_name }})"
+
+# Cut a weekly CalVer release off main. Nothing here rebuilds anything:
+# build-image.yml (#389) already published sha-<full-sha> for every main
+# commit, so a release only re-points tags at that image and marks it with a
+# git tag and a GitHub Release. Tag model (locked in #370):
+#   sha-<full-sha>  immutable identity for one build, what deploys pin to
+#   edge            dev tip, moved by build-image.yml only
+#   stable          advanced by the deploy path, never moved by a release
+#   latest          newest tagged release, moved here (#390) and only here
+#   v<date>-<sha>   this release's image tag, matching its git tag
+#
+# The release target is main HEAD resolved through the API, not the trigger
+# ref, so a manual dispatch from another branch still releases main rather
+# than the branch's HEAD.
+on:
+  schedule:
+    # Thursdays 20:00 UTC, clear of the other weekly jobs (link-check Mon
+    # 09:00, prune Mon 09:45, probes Tue 10:15, wmm coefficients Wed 10:30).
+    - cron: '0 20 * * 4'
+  workflow_dispatch: {}
+
+# One release at a time, and a run is never cancelled mid-flight. Every step
+# below is idempotent, so a rerun after a partial failure picks up where it
+# left off instead of stranding half a release; this guard just keeps two
+# runs from racing each other.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # push the CalVer git tag and create the GitHub Release
+  packages: write   # re-tag the built image on GHCR
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  release:
+    name: Cut weekly CalVer release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    steps:
+      # Resolve main HEAD through the API rather than trusting GITHUB_SHA:
+      # scheduled runs get the default branch's last commit, but a manual
+      # dispatch runs on whatever branch triggered it, and the release must
+      # always cut from main. The 7-char short form feeds the tag; the full
+      # form is the sha- identity we re-point at.
+      - name: Resolve main and compute the release tag
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)"
+          if [ -z "$sha" ]; then
+            echo "::error::could not resolve main HEAD"
+            exit 1
+          fi
+          short="$(printf '%s' "$sha" | cut -c1-7)"
+          calver="$(date -u +%Y.%m.%d)"
+          tag="v${calver}-${short}"
+
+          {
+            echo "sha=${sha}"
+            echo "tag=${tag}"
+          } >> "$GITHUB_OUTPUT"
+          echo "main HEAD ${short} -> release ${tag}"
+
+      # Existence guard. The release re-points tags at the sha-<full-sha>
+      # image build-image.yml already published. If that image is missing the
+      # build failed or has not finished, and releasing is wrong; fail loudly
+      # instead of moving latest at some other tag. A transient GHCR blip
+      # should not lose the week, so the check retries a few times before it
+      # gives up; a genuinely missing image still fails the release.
+      - name: Verify the sha- image exists
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          source_image="${REGISTRY}/${IMAGE_NAME}:sha-${{ steps.plan.outputs.sha }}"
+          attempt=1
+          until docker buildx imagetools inspect "$source_image" >/dev/null; do
+            if [ "$attempt" -ge 3 ]; then
+              echo "::error::could not verify ${source_image} in ${REGISTRY} after ${attempt} attempts; the build for this commit may have failed or not run yet"
+              exit 1
+            fi
+            echo "Could not verify ${source_image} (attempt ${attempt}); retrying in 60s"
+            attempt=$((attempt + 1))
+            sleep 60
+          done
+          echo "Source image present: ${source_image}"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Re-tag, do not rebuild. imagetools create copies the manifest list the
+      # build already pushed, so the released image is byte-identical to the
+      # one build-image.yml published and QA tested. latest moves here and only
+      # here (build-image.yml reserves it); edge and stable are untouched.
+      # Rerunning this step is a no-op: the source is pinned to the sha, so the
+      # targets just re-point at the same manifest.
+      - name: Re-tag the image
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          source_image="${REGISTRY}/${IMAGE_NAME}:sha-${{ steps.plan.outputs.sha }}"
+          docker buildx imagetools create \
+            -t "${REGISTRY}/${IMAGE_NAME}:${{ steps.plan.outputs.tag }}" \
+            -t "${REGISTRY}/${IMAGE_NAME}:latest" \
+            "$source_image"
+          echo "Re-tagged ${source_image} as ${{ steps.plan.outputs.tag }} and latest"
+
+      # Mark the release in git. An annotated tag carries a message and a
+      # tagger, the shape git tooling and humans expect for a release. Created
+      # through the API so the job needs no checkout. Idempotent: if the ref
+      # already exists from a prior partial run, leave it alone instead of
+      # fighting the API over a duplicate.
+      - name: Create the git tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sha="${{ steps.plan.outputs.sha }}"
+          tag="${{ steps.plan.outputs.tag }}"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            echo "Git tag ${tag} already exists; leaving it in place."
+          else
+            tag_object="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" \
+              -f tag="${tag}" \
+              -f message="Release ${tag}" \
+              -f object="${sha}" \
+              -f type=commit \
+              --jq .sha)"
+            gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/${tag}" \
+              -f sha="${tag_object}"
+            echo "Created git tag ${tag} at ${sha}"
+          fi
+
+      # The GitHub Release is the human-facing marker; the image tag is the
+      # machine-facing one. Both point at the same SHA. --verify-tag refuses to
+      # build a Release for a tag that is not on the remote, so a missed tag
+      # step cannot make gh auto-create one from main's tip. Idempotent: if the
+      # Release already exists from a prior partial run, skip instead of
+      # failing on a duplicate.
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tag="${{ steps.plan.outputs.tag }}"
+          sha="${{ steps.plan.outputs.sha }}"
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" >/dev/null 2>&1; then
+            echo "GitHub Release ${tag} already exists; nothing to do."
+          else
+            # Backticks are literal markdown code spans in the Release notes.
+            # shellcheck disable=SC2016
+            notes="$(printf 'Weekly CalVer release cut from main.\n\n- Image: `%s/%s:%s` (also `:latest`)\n- Commit: %s\n' "$REGISTRY" "$IMAGE_NAME" "$tag" "$sha")"
+            gh release create "$tag" \
+              --title "$tag" \
+              --notes "$notes" \
+              --verify-tag
+            echo "Created GitHub Release ${tag}"
+          fi
+
+          {
+            echo "### Weekly CalVer release"
+            echo
+            echo "- tag: \`${tag}\`"
+            echo "- image: \`${REGISTRY}/${IMAGE_NAME}:${tag}\` and \`:latest\`"
+            echo "- commit: ${sha}"
+          } >> "$GITHUB_STEP_SUMMARY"
