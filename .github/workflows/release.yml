@@ -7,7 +7,7 @@ run-name: "Weekly CalVer release (${{ github.event_name }})"
 # git tag and a GitHub Release. Tag model (locked in #370):
 #   sha-<full-sha>  immutable identity for one build, what deploys pin to
 #   edge            dev tip, moved by build-image.yml only
-#   stable          advanced by the deploy path, never moved by a release
+#   stable          reserved. no workflow moves it today
 #   latest          newest tagged release, moved here (#390) and only here
 #   v<date>-<sha>   this release's image tag, matching its git tag
 #
@@ -108,7 +108,8 @@ jobs:
       # Re-tag, do not rebuild. imagetools create copies the manifest list the
       # build already pushed, so the released image is byte-identical to the
       # one build-image.yml published and QA tested. latest moves here and only
-      # here (build-image.yml reserves it); edge and stable are untouched.
+      # here (build-image.yml reserves it); edge belongs to build-image.yml,
+      # stable is not in use.
       # Rerunning this step is a no-op: the source is pinned to the sha, so the
       # targets just re-point at the same manifest.
       - name: Re-tag the image
