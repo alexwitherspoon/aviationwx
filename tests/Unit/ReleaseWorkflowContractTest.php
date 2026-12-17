@@ -14,7 +14,7 @@
  *      releases and must never emit it (guarded there); this workflow is the
  *      one that moves it, alongside the v<date>-<sha> tag. edge and stable
  *      are never touched: edge is the dev tip owned by build-image.yml, and
- *      stable is advanced by the deploy path, not by a release.
+ *      stable is reserved and not in use.
  *   2. The release cuts from main HEAD resolved through the API, not the
  *      trigger ref, so a manual dispatch from another branch cannot release
  *      unreviewed code. The source image is the sha- identity build-image.yml
@@ -120,11 +120,11 @@ class ReleaseWorkflowContractTest extends TestCase
     /**
      * The tag model is the product. latest tracks the newest tagged release
      * and moves here and only here; the v<date>-<sha> tag names this
-     * release. edge is the dev tip owned by build-image.yml and stable is
-     * advanced by the deploy path, so a release that re-pointed either would
-     * corrupt tags something else depends on. The guards anchor on the -t
-     * targets, not the bare tag names, because the header comment names edge
-     * and stable while explaining that they are untouched.
+     * release. edge is the dev tip owned by build-image.yml, and stable is
+     * reserved and not in use, so a release that re-pointed either would
+     * corrupt a tag another path owns or may come to own. The guards anchor
+     * on the -t targets, not the bare tag names, because the header comment
+     * names edge and stable while explaining that they are untouched.
      */
     public function testWorkflow_MovesLatestAndCalVerNeverEdgeOrStable(): void
     {
@@ -157,7 +157,7 @@ class ReleaseWorkflowContractTest extends TestCase
         $this->assertDoesNotMatchRegularExpression(
             '/-t[^\n]*:stable\b/',
             $workflow,
-            'the release workflow must never move stable; the deploy path owns it'
+            'the release workflow must never move stable; stable is reserved'
         );
     }
 
