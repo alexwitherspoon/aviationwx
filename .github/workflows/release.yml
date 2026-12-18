@@ -19,8 +19,7 @@ on:
     # Mondays 20:30 UTC = 12:30 PM PST. Literal PST (UTC-8) with no
     # daylight-saving handling, so during PDT it fires at 1:30 PM local.
     # Off the hour on purpose: GitHub can delay or drop :00 scheduled runs
-    # under load. Clear of the other weekly jobs (all UTC): link-check Mon
-    # 09:00, prune Mon 09:45, probes Tue 10:15, wmm coefficients Wed 10:30.
+    # under load.
     - cron: '30 20 * * 1'
   workflow_dispatch: {}
 
