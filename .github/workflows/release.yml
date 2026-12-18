@@ -154,11 +154,13 @@ jobs:
           fi
 
       # The GitHub Release is the human-facing marker; the image tag is the
-      # machine-facing one. Both point at the same SHA. --verify-tag refuses to
-      # build a Release for a tag that is not on the remote, so a missed tag
-      # step cannot make gh auto-create one from main's tip. Idempotent: if the
-      # Release already exists from a prior partial run, skip instead of
-      # failing on a duplicate.
+      # machine-facing one. Both point at the same SHA. The Release is created
+      # through the releases API rather than gh release create, which shells
+      # out to git; this job has no checkout by design. The git tag step above
+      # guarantees the tag exists, so the Release attaches to it.
+      # target_commitish is ignored when the tag exists and would place it at
+      # this SHA if it ever did not. Idempotent: if the Release already exists
+      # from a prior partial run, skip instead of failing on a duplicate.
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -174,10 +176,11 @@ jobs:
             # Backticks are literal markdown code spans in the Release notes.
             # shellcheck disable=SC2016
             notes="$(printf 'Weekly CalVer release cut from main.\n\n- Image: `%s/%s:%s` (also `:latest`)\n- Commit: %s\n' "$REGISTRY" "$IMAGE_NAME" "$tag" "$sha")"
-            gh release create "$tag" \
-              --title "$tag" \
-              --notes "$notes" \
-              --verify-tag
+            gh api "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="${tag}" \
+              -f name="${tag}" \
+              -f body="${notes}" \
+              -f target_commitish="${sha}"
             echo "Created GitHub Release ${tag}"
           fi
 
