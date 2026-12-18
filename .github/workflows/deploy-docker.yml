@@ -1,12 +1,9 @@
 name: Deploy to Production
-run-name: "Deploy ${{ github.event.workflow_run.head_sha || github.sha }} to Production"
+run-name: "Deploy ${{ github.event.inputs.deploy_sha || github.sha }} to Production"
 
 on:
-  workflow_run:
-    workflows: ["Quality Assurance Tests"]
-    types:
-      - completed
-    branches: [ "main" ]
+  # The auto-deploy that ran on QA completion was removed. This workflow now
+  # runs only on manual dispatch.
   workflow_dispatch:
     inputs:
       skip_prerequisites:
