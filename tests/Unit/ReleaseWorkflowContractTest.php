@@ -368,6 +368,25 @@ class ReleaseWorkflowContractTest extends TestCase
             'the Release step must guard creation with the release-exists probe'
         );
 
+        // The Release is created through the releases API. gh release create
+        // shells out to git while resolving the tag, and a job with no
+        // checkout cannot satisfy it. Pin the API field so a revert to the
+        // CLI fails here instead of on a runner.
+        $this->assertMatchesRegularExpression(
+            '/tag_name="\$\{tag\}"/',
+            $workflow,
+            'the Release must be created through the releases API, not gh release create'
+        );
+
+        // The notes body carries the image and commit markers into the
+        // Release. A create that drops the field still succeeds, with empty
+        // notes, so it gets its own pin.
+        $this->assertMatchesRegularExpression(
+            '/body="\$\{notes\}"/',
+            $workflow,
+            'the Release must carry its notes body through the API'
+        );
+
         // The git tag is annotated, created through the API as a tag object
         // (type=commit) plus a ref. No local git, no checkout.
         $this->assertMatchesRegularExpression(
