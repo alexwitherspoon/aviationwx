@@ -16,11 +16,11 @@ run-name: "Weekly CalVer release (${{ github.event_name }})"
 # than the branch's HEAD.
 on:
   schedule:
-    # Tuesdays 17:00 UTC = 9:00 AM PST. Literal PST (UTC-8) with no
-    # daylight-saving handling, so during PDT it fires at 10:00 AM local.
-    # Clear of the other weekly jobs (all UTC): link-check Mon 09:00,
-    # prune Mon 09:45, probes Tue 10:15, wmm coefficients Wed 10:30.
-    - cron: '0 17 * * 2'
+    # Mondays 20:30 UTC = 12:30 PM PST. Literal PST (UTC-8) with no
+    # daylight-saving handling, so during PDT it fires at 1:30 PM local.
+    # Off the hour on purpose: GitHub can delay or drop :00 scheduled runs
+    # under load.
+    - cron: '30 20 * * 1'
   workflow_dispatch: {}
 
 # One release at a time, and a run is never cancelled mid-flight. Every step
