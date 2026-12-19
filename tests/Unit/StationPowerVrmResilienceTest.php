@@ -130,11 +130,16 @@ final class StationPowerVrmResilienceTest extends TestCase
         recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'test failure');
         recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'test failure');
 
-        $result = VrmStationPowerProvider::fetchWithHistory(
-            ['installation_id' => 12345, 'access_token' => self::TOKEN]
-        );
+        try {
+            VrmStationPowerProvider::fetchWithHistory(
+                ['installation_id' => 12345, 'access_token' => self::TOKEN]
+            );
+            $this->fail('Open breaker must throw StationPowerVrmThrottledException, not return null');
+        } catch (StationPowerVrmThrottledException $e) {
+            // Expected: the provider signals the open breaker by throwing, so
+            // the worker exits 2 (skip) instead of counting a fetch failure.
+        }
 
-        $this->assertNull($result);
         $this->assertSame(0, $this->httpCalls, 'Open breaker must block before any HTTP call');
         $this->assertTrue(StationPowerRegistry::credentialBreakerOpen([
             'provider' => 'vrm',
@@ -372,9 +377,11 @@ final class StationPowerVrmResilienceTest extends TestCase
 
         $configFile = $this->writeExit2FixtureConfig();
 
-        // Exit 2 is only reachable from the breaker pre-check: the airport is
-        // listed (expectFailures false), so a fetch failure would exit 1, and
-        // a missing airport would exit 1 too.
+        // Breaker gating produces the exit 2: the worker pre-check fires before
+        // any fetch (the provider's in-fetch entry check would throw the same
+        // skip if it were ever reached). The airport is listed (expectFailures
+        // false), so a real fetch failure would exit 1, and a missing airport
+        // exits 1 too.
         $this->assertSame(2, $this->runStationPowerWorker('vrm9x', $configFile));
 
         // Control: an airport without station_power skips the fetch entirely
@@ -391,12 +398,17 @@ final class StationPowerVrmResilienceTest extends TestCase
         // Start from a clean log file.
         file_put_contents(AVIATIONWX_LOG_FILE, '');
 
-        // Scenario A: open breaker skip (logs fingerprint prefix only).
+        // Scenario A: open breaker skip (logs fingerprint prefix only). The
+        // provider now throws on an open breaker; the log is what matters here.
         recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'test failure');
         recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'test failure');
-        VrmStationPowerProvider::fetchWithHistory(
-            ['installation_id' => 12345, 'access_token' => self::TOKEN]
-        );
+        try {
+            VrmStationPowerProvider::fetchWithHistory(
+                ['installation_id' => 12345, 'access_token' => self::TOKEN]
+            );
+        } catch (StationPowerVrmThrottledException $e) {
+            // Expected: the breaker path logs the fingerprint prefix.
+        }
 
         // Scenario B: bucket exhaustion skip. The fetch now throws the throttle
         // exception; the log is what matters here, not the return value.
@@ -439,7 +451,8 @@ final class StationPowerVrmResilienceTest extends TestCase
     /**
      * Minimal two-airport fixture for the worker exit-code test. vrm9x has a
      * VRM station_power block; vrm9y does not. Both are enabled and listed so
-     * the only exit-2 path is the breaker pre-check.
+     * the only exit-2 path is breaker gating (worker pre-check; the provider's
+     * in-fetch entry check throws the same skip if ever reached).
      */
     private function writeExit2FixtureConfig(): string
     {

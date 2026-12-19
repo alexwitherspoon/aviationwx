@@ -75,14 +75,10 @@ function processAirportStationPower(string $airportId, string $invocationId, boo
 
     $airportTz = isset($airport['timezone']) && is_string($airport['timezone']) ? $airport['timezone'] : null;
     $result = StationPowerRegistry::fetchWithHistory($stationPower, $airportTz);
-    if ($result === null && StationPowerRegistry::credentialBreakerOpen($stationPower)) {
-        // The credential breaker can open between this worker's pre-check and
-        // the provider's in-fetch check: a sibling worker recording the second
-        // consecutive failure trips the shared breaker inside that window, and
-        // the provider returns null. That is a skip, not an upstream failure,
-        // so signal it like the throttle path does and let the worker exit 2.
-        throw new StationPowerVrmThrottledException('VRM credential breaker opened mid-fetch');
-    }
+    // A null here is a genuine failure: the provider's two skip signals (open
+    // breaker, empty bucket) throw StationPowerVrmThrottledException instead,
+    // which the catch below maps to exit 2. Stats failures, decode failures,
+    // and missing config return null, and those are real failures.
     if ($result === null || !isset($result['canonical']) || !is_array($result['canonical'])) {
         $level = $expectFailures ? 'info' : 'warning';
         aviationwx_log($level, 'station_power fetch: upstream failed; retaining prior cache if any', [

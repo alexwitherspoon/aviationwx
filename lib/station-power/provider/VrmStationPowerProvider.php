@@ -202,14 +202,15 @@ final class VrmStationPowerProvider
      * 48h window is deliberately wider than retention: a missed worker run self-heals
      * from the next run's window. Do not narrow it.
      *
-     * A local rate-limit throttle is not a hard failure: when the shared bucket
-     * stays empty within budget the stats call is skipped and this throws, so the
-     * worker can exit 2 (skip) instead of logging an upstream failure.
+     * A local throttle decision is not a hard failure: when the shared bucket
+     * stays empty within budget, or the credential breaker is open, the stats
+     * call is skipped and this throws, so the worker can exit 2 (skip) instead
+     * of logging an upstream failure.
      *
      * @param array<string,mixed> $vrmConfig Keys: installation_id (int), access_token (string)
      * @param string|null $airportTimezone PHP timezone id for local-calendar-day energy (e.g. America/Boise); UTC if null/invalid
      * @return array{canonical: array<string,mixed>, history_buckets: array<int,array<string,mixed>>}|null
-     * @throws StationPowerVrmThrottledException when the shared rate-limit bucket stays empty within budget
+     * @throws StationPowerVrmThrottledException when the credential breaker is open or the shared rate-limit bucket stays empty within budget
      */
     public static function fetchWithHistory(array $vrmConfig, ?string $airportTimezone = null): ?array
     {
@@ -225,9 +226,10 @@ final class VrmStationPowerProvider
         $fingerprint = self::vrmCredentialFingerprint($token);
 
         // Credential breaker: a hot or failing token pauses every site on the
-        // account together. Checked before any HTTP call. The worker pre-checks
-        // and re-checks after a null result, so a breaker that opens between
-        // the two checks still exits 2 (skip) instead of a fetch failure.
+        // account together. Checked before any HTTP call. An open breaker is a
+        // provider signal, so the provider says so by throwing instead of
+        // returning null: the worker exits 2 (skip) rather than counting a
+        // fetch failure. No request went out.
         $breaker = checkCircuitBreakerBase(self::vrmSharedBreakerKey($token), CACHE_BACKOFF_FILE);
         if ($breaker['skip']) {
             aviationwx_log('warning', 'station_power vrm: credential circuit open, skipping fetch', [
@@ -235,7 +237,7 @@ final class VrmStationPowerProvider
                 'credential_fingerprint_prefix' => substr($fingerprint, 0, 8),
                 'breaker_backoff_remaining' => (int) $breaker['backoff_remaining'],
             ], 'app');
-            return null;
+            throw new StationPowerVrmThrottledException('VRM credential breaker open before stats fetch');
         }
 
         $end = self::alignToBucketGrid(time());
