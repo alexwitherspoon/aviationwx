@@ -1,6 +1,7 @@
 <?php
 /**
- * VRM API provider: fetches stats and BatterySummary, returns canonical station-power field arrays.
+ * VRM API provider: fetches stats and BatterySummary, returns canonical station-power field arrays
+ * plus rolling ring history buckets.
  *
  * Canonical energy fields are watt-hours. VRM /overallstats mixes Wh (solar_yield, consumption) with
  * kWh (Pc, Pb), so this provider normalizes everything to Wh on ingest.
@@ -42,6 +43,36 @@ final class VrmStationPowerProvider
      * Canonical cache always stores watts for all power fields.
      */
     private const KW_TO_W = 1000.0;
+
+    /**
+     * Stats bucket grid: 15 minutes. Query windows and ring buckets both align to
+     * this boundary, so every bucket ts a worker run can produce is a multiple of
+     * the grid regardless of when the run happens.
+     */
+    private const STATS_BUCKET_GRID_SECONDS = 900;
+
+    /**
+     * VRM attribute code to ring bucket field. One stats call collects all nine;
+     * a series that is absent or `false` (site without that hardware, e.g. Pc, Pb,
+     * or cRelay1) simply leaves its field null.
+     *
+     * Pc and Pb arrive in kW and convert to watts, same as the canonical snapshot.
+     * bp and PVP already arrive in watts (probed 2026-12-18: bp equals
+     * -consumption exactly at night; PVP tracks solar_yield during the day), so
+     * they are stored as reported. consumption and solar_yield are stored as
+     * reported too.
+     */
+    private const HISTORY_ATTRIBUTE_FIELDS = [
+        'bv' => 'bv',
+        'bs' => 'bs',
+        'bp' => 'bp',
+        'PVP' => 'pvp',
+        'Pc' => 'pc',
+        'Pb' => 'pb',
+        'consumption' => 'consumption',
+        'solar_yield' => 'solar_yield',
+        'cRelay1' => 'relay',
+    ];
 
     /** Default BatterySummary meta keys for voltage and TTG in widget `records.data`. */
     private const META_VOLTAGE = 47;
@@ -112,11 +143,32 @@ final class VrmStationPowerProvider
     /**
      * Fetch from VRM and return canonical array, or null on hard failure (caller retains prior cache).
      *
+     * Snapshot-only view; delegates to fetchWithHistory and drops the ring buckets.
+     *
      * @param array<string,mixed> $vrmConfig Keys: installation_id (int), access_token (string)
      * @param string|null $airportTimezone PHP timezone id for local-calendar-day energy (e.g. America/Boise); UTC if null/invalid
      * @return array<string,mixed>|null
      */
     public static function fetchCanonical(array $vrmConfig, ?string $airportTimezone = null): ?array
+    {
+        $result = self::fetchWithHistory($vrmConfig, $airportTimezone);
+        return $result === null ? null : $result['canonical'];
+    }
+
+    /**
+     * Fetch from VRM and return the canonical snapshot plus rolling ring history buckets,
+     * or null on hard failure (caller retains prior cache and prior ring).
+     *
+     * One stats call feeds both: the 15-minute response carries all nine ring attributes,
+     * grid-aligned so every bucket ts is a multiple of STATS_BUCKET_GRID_SECONDS. The
+     * 48h window is deliberately wider than retention: a missed worker run self-heals
+     * from the next run's window. Do not narrow it.
+     *
+     * @param array<string,mixed> $vrmConfig Keys: installation_id (int), access_token (string)
+     * @param string|null $airportTimezone PHP timezone id for local-calendar-day energy (e.g. America/Boise); UTC if null/invalid
+     * @return array{canonical: array<string,mixed>, history_buckets: array<int,array<string,mixed>>}|null
+     */
+    public static function fetchWithHistory(array $vrmConfig, ?string $airportTimezone = null): ?array
     {
         $id = isset($vrmConfig['installation_id']) ? (int) $vrmConfig['installation_id'] : 0;
         $token = isset($vrmConfig['access_token']) && is_string($vrmConfig['access_token'])
@@ -127,7 +179,7 @@ final class VrmStationPowerProvider
             return null;
         }
 
-        $end = time();
+        $end = self::alignToBucketGrid(time());
         $start = $end - self::STATS_WINDOW_SECONDS;
         $statsUrl = self::buildStatsUrl($id, $start, $end, self::STATS_INTERVAL_15MIN);
         [$code, $body] = self::httpGet($statsUrl, $token);
@@ -239,7 +291,14 @@ final class VrmStationPowerProvider
                 : null;
         }
 
-        return $merged;
+        $statsRecords = isset($statsJson['records']) && is_array($statsJson['records'])
+            ? $statsJson['records']
+            : [];
+
+        return [
+            'canonical' => $merged,
+            'history_buckets' => self::normalizeHistoryBuckets($statsRecords),
+        ];
     }
 
     /**
@@ -528,6 +587,182 @@ final class VrmStationPowerProvider
             return null;
         }
         return (float) $v;
+    }
+
+    /**
+     * Floor a Unix timestamp to the stats bucket grid. Query windows use this so every
+     * bucket ts a run can produce is grid-aligned regardless of when the worker runs.
+     *
+     * @param int $timestamp Unix seconds
+     * @return int Aligned Unix seconds, less than or equal to the input
+     */
+    public static function alignToBucketGrid(int $timestamp): int
+    {
+        return (int) (floor($timestamp / self::STATS_BUCKET_GRID_SECONDS) * self::STATS_BUCKET_GRID_SECONDS);
+    }
+
+    /**
+     * Normalize one 15-minute stats response's records into ring history buckets.
+     *
+     * Observed VRM row shapes: `[ts_ms, avg, min, max]` (four elements) and `[ts_ms, value]`
+     * (two elements, value is avg, no min/max). Four-element order is empirical, not the
+     * order the lastRowPrimaryValue docblock claims: real rows satisfy min <= avg <= max
+     * only in this arrangement (e.g. a sag bucket reading [ts, 24.50375, 9.81, 26.63]).
+     * Series may be `false` on sites without that hardware; those fields stay null.
+     *
+     * Bucket ts is floored to the stats grid, so rows from different attributes merge on
+     * the same key. Attributes with fewer rows simply leave their field null; a bucket is
+     * never zero-filled. Unexpected row lengths other than four are treated as
+     * single-value rows; malformed rows are skipped.
+     *
+     * @param array<string,mixed> $records records.* from the 15-minute stats response
+     * @return array<int,array<string,mixed>> Buckets sorted by ts ascending, each with keys
+     *         ts, bv, bs, bp, pvp, pc, pb, consumption, solar_yield, relay; every attribute
+     *         field is {avg, min, max} (floats or nulls) or null when the attribute reported
+     *         nothing in that window
+     */
+    public static function normalizeHistoryBuckets(array $records): array
+    {
+        /** @var array<int,array<string,array{avg: float|null, min: float|null, max: float|null}>> $byTs */
+        $byTs = [];
+
+        foreach (self::HISTORY_ATTRIBUTE_FIELDS as $attr => $field) {
+            $rows = $records[$attr] ?? null;
+            if (!is_array($rows)) {
+                // Absent or false series: field stays null everywhere.
+                continue;
+            }
+
+            // Pc and Pb arrive in kW; the ring stores watts like the canonical snapshot.
+            $convertKw = $field === 'pc' || $field === 'pb';
+
+            foreach ($rows as $row) {
+                if (!is_array($row) || count($row) < 2) {
+                    continue;
+                }
+                if (!isset($row[0]) || !is_numeric($row[0])) {
+                    continue;
+                }
+
+                $ts = self::alignToBucketGrid((int) ((float) $row[0] / 1000));
+                $avg = self::historyRowValue($row[1], $convertKw);
+                $min = count($row) >= 4 ? self::historyRowValue($row[2], $convertKw) : null;
+                $max = count($row) >= 4 ? self::historyRowValue($row[3], $convertKw) : null;
+
+                // A row that reported nothing numeric is no data for this field,
+                // same as an absent series. Never fabricate or zero-fill.
+                if ($avg === null && $min === null && $max === null) {
+                    continue;
+                }
+
+                $incoming = ['avg' => $avg, 'min' => $min, 'max' => $max];
+                $byTs[$ts][$field] = self::mergeHistoryBucketStats(
+                    $byTs[$ts][$field] ?? null,
+                    $incoming
+                );
+            }
+        }
+
+        if ($byTs === []) {
+            return [];
+        }
+
+        ksort($byTs, SORT_NUMERIC);
+
+        $fieldOrder = array_values(self::HISTORY_ATTRIBUTE_FIELDS);
+        $buckets = [];
+        foreach ($byTs as $ts => $fields) {
+            $bucket = ['ts' => $ts];
+            foreach ($fieldOrder as $field) {
+                $bucket[$field] = $fields[$field] ?? null;
+            }
+            $buckets[] = $bucket;
+        }
+
+        return $buckets;
+    }
+
+    /**
+     * One numeric stat from a row element. JSON `false`, null, and non-numeric values are
+     * null; kW values convert to watts when the attribute arrives in kW.
+     *
+     * @param mixed $v Raw row element
+     * @param bool $convertKw True when the attribute arrives in kW and the ring stores watts
+     * @return float|null
+     */
+    private static function historyRowValue($v, bool $convertKw): ?float
+    {
+        if ($v === false || $v === null || !is_numeric($v)) {
+            return null;
+        }
+        $f = (float) $v;
+        return $convertKw ? $f * self::KW_TO_W : $f;
+    }
+
+    /**
+     * Merge a new row's stats into an existing bucket field's stats.
+     *
+     * Grid-aligned queries return at most one row per bucket, so this merge only fires on
+     * unexpected duplicate rows: min takes the lower value, max the higher, avg averages
+     * the available samples. Nulls never overwrite values.
+     *
+     * @param array{avg: float|null, min: float|null, max: float|null}|null $existing
+     * @param array{avg: float|null, min: float|null, max: float|null} $incoming
+     * @return array{avg: float|null, min: float|null, max: float|null}
+     */
+    private static function mergeHistoryBucketStats(?array $existing, array $incoming): array
+    {
+        if ($existing === null) {
+            return $incoming;
+        }
+
+        return [
+            'avg' => self::averageOptionalFloats($existing['avg'], $incoming['avg']),
+            'min' => self::lowerOptionalFloat($existing['min'], $incoming['min']),
+            'max' => self::higherOptionalFloat($existing['max'], $incoming['max']),
+        ];
+    }
+
+    /**
+     * Mean of the non-null inputs, or null when both are null.
+     */
+    private static function averageOptionalFloats(?float $a, ?float $b): ?float
+    {
+        if ($a === null) {
+            return $b;
+        }
+        if ($b === null) {
+            return $a;
+        }
+        return ($a + $b) / 2;
+    }
+
+    /**
+     * Lower of the non-null inputs, or null when both are null.
+     */
+    private static function lowerOptionalFloat(?float $a, ?float $b): ?float
+    {
+        if ($a === null) {
+            return $b;
+        }
+        if ($b === null) {
+            return $a;
+        }
+        return min($a, $b);
+    }
+
+    /**
+     * Higher of the non-null inputs, or null when both are null.
+     */
+    private static function higherOptionalFloat(?float $a, ?float $b): ?float
+    {
+        if ($a === null) {
+            return $b;
+        }
+        if ($b === null) {
+            return $a;
+        }
+        return max($a, $b);
     }
 
     /**
@@ -892,7 +1127,7 @@ final class VrmStationPowerProvider
             'end' => (string) $end,
         ];
         $q = http_build_query($parts, '', '&', PHP_QUERY_RFC3986);
-        foreach (['bs', 'consumption', 'solar_yield', 'Pc', 'Pb'] as $code) {
+        foreach (array_keys(self::HISTORY_ATTRIBUTE_FIELDS) as $code) {
             $q .= '&attributeCodes%5B%5D=' . rawurlencode($code);
         }
         return $base . '?' . $q;

@@ -1,6 +1,7 @@
 <?php
 /**
- * Station power fetcher (scheduler worker). Writes canonical cache per airport.
+ * Station power fetcher (scheduler worker). Writes canonical cache and rolling
+ * history ring per airport.
  *
  * The scheduler runs this with --worker; you can run the same command manually for an immediate
  * refresh instead of waiting for the next scheduler cycle.
@@ -20,6 +21,7 @@ require_once __DIR__ . '/../lib/logger.php';
 require_once __DIR__ . '/../lib/cache-paths.php';
 require_once __DIR__ . '/../lib/station-power/StationPowerRegistry.php';
 require_once __DIR__ . '/../lib/station-power/station-power-cache.php';
+require_once __DIR__ . '/../lib/station-power/history.php';
 
 $isWorkerMode = false;
 $workerAirportId = null;
@@ -27,7 +29,8 @@ $workerAirportId = null;
 if (PHP_SAPI === 'cli' && isset($argv) && is_array($argv)) {
     if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
         fwrite(STDOUT, "Usage: php fetch-station-power.php --worker <airport_id>\n\n");
-        fwrite(STDOUT, "Fetches station power for one airport and writes cache/station-power/<airport_id>.json.\n");
+        fwrite(STDOUT, "Fetches station power for one airport and writes cache/station-power/<airport_id>.json\n");
+        fwrite(STDOUT, "plus the rolling history ring in cache/station-power-history/<airport_id>.json.\n");
         fwrite(STDOUT, "Same command the scheduler uses; run anytime for a manual refresh.\n");
         fwrite(STDOUT, "Requires station_power in config and limited_availability for that airport.\n");
         exit(0);
@@ -69,8 +72,8 @@ function processAirportStationPower(string $airportId, string $invocationId, boo
     }
 
     $airportTz = isset($airport['timezone']) && is_string($airport['timezone']) ? $airport['timezone'] : null;
-    $canonical = StationPowerRegistry::fetchCanonical($stationPower, $airportTz);
-    if ($canonical === null) {
+    $result = StationPowerRegistry::fetchWithHistory($stationPower, $airportTz);
+    if ($result === null || !isset($result['canonical']) || !is_array($result['canonical'])) {
         $level = $expectFailures ? 'info' : 'warning';
         aviationwx_log($level, 'station_power fetch: upstream failed; retaining prior cache if any', [
             'invocation_id' => $invocationId,
@@ -78,6 +81,8 @@ function processAirportStationPower(string $airportId, string $invocationId, boo
         ], 'app');
         return false;
     }
+
+    $canonical = $result['canonical'];
 
     if (!saveStationPowerCache($airportId, $canonical)) {
         $level = $expectFailures ? 'info' : 'error';
@@ -88,9 +93,31 @@ function processAirportStationPower(string $airportId, string $invocationId, boo
         return false;
     }
 
+    $historyBuckets = isset($result['history_buckets']) && is_array($result['history_buckets'])
+        ? $result['history_buckets']
+        : [];
+
+    // An empty bucket list means the stats response carried nothing normalizable;
+    // skip the write rather than bump updated_at with no data. The next run's
+    // 48h window covers any gap.
+    if ($historyBuckets !== []) {
+        // Registry guarantees a non-empty provider ('vrm') when buckets come back.
+        $provider = (string) ($result['provider'] ?? '');
+        if (!upsertStationPowerHistory($airportId, $provider, $historyBuckets)) {
+            $level = $expectFailures ? 'info' : 'error';
+            aviationwx_log($level, 'station_power fetch: failed to write history ring', [
+                'invocation_id' => $invocationId,
+                'airport' => $airportId,
+                'buckets' => count($historyBuckets),
+            ], 'app');
+            return false;
+        }
+    }
+
     aviationwx_log('info', 'station_power fetch: success', [
         'invocation_id' => $invocationId,
         'airport' => $airportId,
+        'history_buckets' => count($historyBuckets),
     ], 'app');
 
     return true;

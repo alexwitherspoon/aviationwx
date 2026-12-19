@@ -357,4 +357,66 @@ class StationPowerHistoryTest extends TestCase
         $this->assertIsObject($decoded->buckets, 'buckets must be a JSON object on disk');
         $this->assertObjectHasProperty((string) $grid, $decoded->buckets);
     }
+
+    /**
+     * Overlapping windows heal in place: a shifted later window (simulating a
+     * late run) refreshes the overlapping ts keys, earlier-window-only buckets
+     * survive, no duplicates, no holes. This is the missed-run self-heal the
+     * 48h provider window exists for.
+     */
+    public function testUpsertStationPowerHistory_OverlappingWindows_RefreshInPlace(): void
+    {
+        $grid = (int) (floor(time() / 900) * 900);
+
+        // First window: 9 buckets, ts grid-8*900 .. grid.
+        $windowA = [];
+        for ($i = 8; $i >= 0; $i--) {
+            $windowA[] = $this->makeBucket($grid - $i * 900);
+        }
+
+        // Later run, shifted: 3 buckets with different values.
+        $windowB = [];
+        foreach ([4, 3, 2] as $i) {
+            $bucket = $this->makeBucket($grid - $i * 900);
+            $bucket['bv'] = ['avg' => 27.5, 'min' => null, 'max' => null];
+            $windowB[] = $bucket;
+        }
+
+        $this->assertTrue(upsertStationPowerHistory($this->testAirportId, 'vrm', $windowA));
+        $this->assertTrue(upsertStationPowerHistory($this->testAirportId, 'vrm', $windowB));
+
+        $history = loadStationPowerHistory($this->testAirportId);
+
+        // 9 unique ts keys: the union of both windows, no duplicates.
+        $this->assertCount(9, $history['buckets']);
+        $keys = array_keys($history['buckets']);
+        $this->assertSame($keys, array_values(array_unique($keys)));
+
+        // Overlapping keys refreshed with the later window's values.
+        $this->assertSame(27.5, $history['buckets'][(string) ($grid - 4 * 900)]['bv']['avg']);
+
+        // Earlier-window-only bucket survives untouched.
+        $this->assertSame(26.9, $history['buckets'][(string) ($grid - 8 * 900)]['bv']['avg']);
+    }
+
+    /**
+     * A ring that cannot be saved must report failure, never a silent success.
+     * A directory placed at the ring file path makes the atomic rename fail.
+     */
+    public function testUpsertStationPowerHistory_UnwritableTarget_ReturnsFalse(): void
+    {
+        $file = getStationPowerHistoryCachePath($this->testAirportId);
+        $dir = dirname($file);
+        if (!is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+        $this->assertTrue(mkdir($file, 0755), 'Test setup: ring path must be blocked by a directory');
+
+        $this->assertFalse(
+            upsertStationPowerHistory($this->testAirportId, 'vrm', [$this->makeBucket((int) (floor(time() / 900) * 900))]),
+            'Write failure must surface so the worker can fail the run'
+        );
+
+        rmdir($file);
+    }
 }
