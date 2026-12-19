@@ -169,22 +169,69 @@ final class ReleaseNotesCollectorTest extends TestCase
         }
     }
 
-    public function testQuoting_PreservesTrickyTitlesVerbatim(): void
+    public function testQuoting_EscapesMarkdownMetacharactersInTitles(): void
     {
         $output = $this->runCollector('quoting.md')['stdout'];
 
-        $this->assertCount(7, $this->bullets($output));
+        $this->assertCount(8, $this->bullets($output));
 
-        // Special characters must survive the bash round trip unchanged:
-        // double quotes, apostrophes, backslash, backtick, brackets, parens,
-        // colons, percent, and ampersand.
+        // Markdown metacharacters in a PR title must render as literal text,
+        // not markup: a raw [ can forge a link and a raw < can open an HTML
+        // tag. The collector escapes backslash first, then [ ] < >, so the
+        // escapes themselves are never re-escaped. Quotes, apostrophes,
+        // backticks, parens, colons, percent, and ampersand are not GFM
+        // metacharacters in this position and pass through untouched.
         $this->assertStringContainsString('feat: handle "quoted" title', $output);
         $this->assertStringContainsString("fix: it's an apostrophe", $output);
-        $this->assertStringContainsString('fix: backslash \\ and back tick `', $output);
-        $this->assertStringContainsString('feat: bracket [and] paren (and)', $output);
+        $this->assertStringContainsString('fix: backslash \\\\ and back tick `', $output);
+        $this->assertStringContainsString('feat: bracket \\[and\\] paren (and)', $output);
         $this->assertStringContainsString('fix: mention of by @someone in the title', $output);
         $this->assertStringContainsString('docs: colon: in the title', $output);
         $this->assertStringContainsString('fix: percent 100% and ampersand &', $output);
+        $this->assertStringContainsString('fix: sanitize \\<user\\> input in station notes', $output);
+    }
+
+    public function testClassifierGuards_NegatedBreakingAndDependencyInjectionRouteCorrectly(): void
+    {
+        $output = $this->runCollector('classifier-guards.md')['stdout'];
+
+        // Negated forms describe a change that is NOT breaking. The real
+        // "feat!:" marker still lands in Breaking Changes, but "non-breaking"
+        // and "no breaking" must not be dragged in by the phrase match.
+        $breaking = implode("\n", $this->bulletsInSection($output, 'Breaking Changes'));
+        $this->assertStringContainsString('feat!: drop the legacy v1 config block', $breaking);
+        $this->assertStringNotContainsString('non-breaking tweak', $breaking);
+        $this->assertStringNotContainsString('no breaking change', $breaking);
+
+        // Dependency injection is everyday engineering, not a security fix.
+        // Only known injection vectors (sql, command, shell, ldap, xxe) count.
+        $security = implode("\n", $this->bulletsInSection($output, 'Security'));
+        $this->assertStringContainsString('Sanitize SQL injection vector', $security);
+        $this->assertStringContainsString('Block command injection', $security);
+        $this->assertStringContainsString('LDAP injection guard', $security);
+        $this->assertStringNotContainsString('dependency injection', $security);
+
+        // The negated titles route to their conventional type bucket, and the
+        // unmatched "Wire ..." title falls through to Changed.
+        $this->assertStringContainsString(
+            'feat: non-breaking tweak to the parser',
+            implode("\n", $this->bulletsInSection($output, 'Added'))
+        );
+        $this->assertStringContainsString(
+            'fix: no breaking change to the METAR path',
+            implode("\n", $this->bulletsInSection($output, 'Fixed'))
+        );
+        $this->assertStringContainsString(
+            'fix: dependency injection cleanup in the bridge',
+            implode("\n", $this->bulletsInSection($output, 'Fixed'))
+        );
+        $this->assertStringContainsString(
+            'Wire dependency injection through the cache layer',
+            implode("\n", $this->bulletsInSection($output, 'Changed'))
+        );
+
+        // Every input URL survives.
+        $this->assertCount(8, $this->uniquePullUrls($output));
     }
 
     public function testAttributionBotAuthorsAndEmptyTitle_AreNeverDropped(): void
@@ -317,6 +364,7 @@ final class ReleaseNotesCollectorTest extends TestCase
             'classification.md',
             'dedupe.md',
             'quoting.md',
+            'classifier-guards.md',
             'malformed.md',
             'attribution.md',
             'widened-forms.md',

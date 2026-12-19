@@ -536,10 +536,31 @@ class ReleaseWorkflowContractTest extends TestCase
         // The OpenRouter call is fail-open. A network blip, an API error, or a
         // non-200 must not kill the release: the response capture is wrapped
         // so a failure ships pass 1, and pipefail is never relaxed around it.
+        // The request body rides in a file, never in argv: jq --arg and
+        // curl -d pass the payload through execve, and a long changelog can
+        // exceed the argument size limit and kill the step instead of
+        // shipping pass 1. jq --rawfile reads the prompt into the request and
+        // curl -d @file sends it; a failed setup skips the LLM pass through
+        // the llm_request_ok gate.
         $this->assertMatchesRegularExpression(
-            '/curl -fsS[\s\S]*?-d "\$request" 2>\/dev\/null \|\| true\)/',
+            '/curl -fsS[\s\S]*?-d @\"\$request_file\" 2>\/dev\/null \|\| true\)/',
             $workflow,
             'the OpenRouter call must be wrapped so a failure ships pass 1'
+        );
+        $this->assertMatchesRegularExpression(
+            '/--rawfile input \"\$prompt_file\"/',
+            $workflow,
+            'the prompt must be read into the request body with jq --rawfile'
+        );
+        $this->assertDoesNotMatchRegularExpression(
+            '/--arg input\b/',
+            $workflow,
+            'the prompt must never ride in a jq argv variable'
+        );
+        $this->assertMatchesRegularExpression(
+            '/if \[ "\$llm_request_ok" -eq 1 \]; then/',
+            $workflow,
+            'a failed request setup must skip the LLM pass, not run it half-built'
         );
         $this->assertDoesNotMatchRegularExpression(
             '/set \+e\b|set \+o pipefail/',
@@ -559,6 +580,40 @@ class ReleaseWorkflowContractTest extends TestCase
             '/if \[ "\$integrity_ok" -eq 1 \]; then/',
             $workflow,
             'the LLM output must be adopted only when the integrity check passes'
+        );
+
+        // The link-set comparison cannot see a URL that renders differently
+        // or raw HTML that swallows content, so shape guards sit inside the
+        // integrity block and fail closed: a URL running straight into a
+        // quote or angle bracket (GFM accepts both inside a bare link
+        // destination), a raw HTML opener including an unclosed comment, and
+        // an unclosed code fence. Each must exist; the battery below proves
+        // each is load-bearing.
+        $this->assertMatchesRegularExpression(
+            '/grep -qE \'https\?:\/\/\[\^\[:space:\]"<>\)\]\+\["<>\]/',
+            $workflow,
+            'the quote/angle-terminated URL shape guard must exist'
+        );
+        $this->assertMatchesRegularExpression(
+            '/grep -qE \'<\[A-Za-z\/!\]\'/',
+            $workflow,
+            'the raw HTML opener shape guard must exist'
+        );
+        $this->assertMatchesRegularExpression(
+            '/\[ \$\(\( \$\{fence_count:-0\} % 2 \)\) -ne 0 \]/',
+            $workflow,
+            'the unclosed code fence guard must exist'
+        );
+
+        // The previous release tag resolves from the full, paginated release
+        // list, filtered with local jq on the merged document. gh's own --jq
+        // would filter each page separately, missing a stable release hidden
+        // behind a page of drafts or prereleases, so the listing must be
+        // paginated and the filter local.
+        $this->assertMatchesRegularExpression(
+            '/gh api --paginate "repos\/\$\{GITHUB_REPOSITORY\}\/releases/',
+            $workflow,
+            'the release listing must be paginated so previous_tag sees past the first page'
         );
     }
 
@@ -614,9 +669,9 @@ class ReleaseWorkflowContractTest extends TestCase
             ],
             [
                 'label' => 'the OpenRouter call must be wrapped fail-open',
-                'target' => '-d "$request" 2>/dev/null || true',
-                'replacement' => '-d "$request" 2>/dev/null',
-                'regex' => '/curl -fsS[\s\S]*?-d "\$request" 2>\/dev\/null \|\| true\)/',
+                'target' => '-d @"$request_file" 2>/dev/null || true',
+                'replacement' => '-d @"$request_file" 2>/dev/null',
+                'regex' => '/curl -fsS[\s\S]*?-d @\"\$request_file\" 2>\/dev\/null \|\| true\)/',
                 'mustMatchBefore' => true,
                 'mustMatchAfter' => false,
             ],
@@ -633,6 +688,46 @@ class ReleaseWorkflowContractTest extends TestCase
                 'target' => 'if [ "$integrity_ok" -eq 1 ]; then',
                 'replacement' => 'if [ "$integrity_ok" -eq 0 ]; then',
                 'regex' => '/if \[ "\$integrity_ok" -eq 1 \]; then/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'the quote/angle-terminated URL guard must exist',
+                'target' => 'grep -qE \'https?://[^[:space:]"<>)]+["<>]\' <<<"$llm_text"',
+                'replacement' => 'grep -qE \'https?://impossible\' <<<"$llm_text"',
+                'regex' => '/grep -qE \'https\?:\/\/\[\^\[:space:\]"<>\)\]\+\["<>\]/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'the raw HTML opener guard must exist',
+                'target' => 'grep -qE \'<[A-Za-z/!]\' <<<"$llm_text"',
+                'replacement' => 'grep -qE \'<impossible\' <<<"$llm_text"',
+                'regex' => '/grep -qE \'<\[A-Za-z\/!\]\'/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'the unclosed code fence guard must exist',
+                'target' => '[ $(( ${fence_count:-0} % 2 )) -ne 0 ]',
+                'replacement' => '[ 0 -eq 0 ]',
+                'regex' => '/\[ \$\(\( \$\{fence_count:-0\} % 2 \)\) -ne 0 \]/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'the prompt must stay out of jq argv',
+                'target' => '--rawfile input "$prompt_file"',
+                'replacement' => '--arg input "$prompt"',
+                'regex' => '/--arg input\b/',
+                'mustMatchBefore' => false,
+                'mustMatchAfter' => true,
+            ],
+            [
+                'label' => 'the release listing must be paginated',
+                'target' => 'gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100"',
+                'replacement' => 'gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100"',
+                'regex' => '/gh api --paginate "repos\/\$\{GITHUB_REPOSITORY\}\/releases/',
                 'mustMatchBefore' => true,
                 'mustMatchAfter' => false,
             ],

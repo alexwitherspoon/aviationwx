@@ -60,8 +60,12 @@ classify_title() {
   # conventional "!" marker (feat!:, fix(scope)!:) directly before the colon.
   # The type token may carry digits, hyphens, or underscores (feat2!:) and a
   # scope may sit after a space (feat (api)!:); both are real titles, and
-  # both are breaking.
-  if [[ "$lower" == breaking* || "$lower" == *"breaking change"* ]]; then
+  # both are breaking. Negated forms ("non-breaking", "no breaking change")
+  # describe changes that are not breaking, so they are stripped before the
+  # phrase match; a real "feat!:" still breaks via the marker check.
+  local neg="${lower//non-breaking/}"
+  neg="${neg//no breaking/}"
+  if [[ "$neg" == breaking* || "$neg" == *"breaking change"* ]]; then
     printf 'Breaking Changes'
     return
   fi
@@ -73,11 +77,14 @@ classify_title() {
   # Security: a security:/sec: prefix, or an explicit vulnerability marker.
   # Kept tight on purpose. A title that only mentions "security" as a feature
   # (security headers, security review) is a feature, not a security fix, and
-  # belongs in its type bucket instead.
+  # belongs in its type bucket instead. Same for injection: the bare word
+  # picks up everyday engineering titles ("dependency injection"), so only
+  # known injection vectors count.
   if [[ "$lower" =~ ^(security|sec)(\([^\)]*\))?!?: ]] \
     || [[ "$lower" == *"cve-"* || "$lower" == *"vulnerab"* \
-        || "$lower" == *"xss"* || "$lower" == *"injection"* \
-        || "$lower" == *"csrf"* || "$lower" == *"smuggling"* ]]; then
+        || "$lower" == *"xss"* || "$lower" == *"csrf"* \
+        || "$lower" == *"smuggling"* ]] \
+    || [[ "$lower" =~ (sql|command|shell|ldap|xxe)[[:space:]_-]*injection ]]; then
     printf 'Security'
     return
   fi
@@ -118,6 +125,15 @@ classify_title() {
 # integrity check verifies every pass-1 URL survives into the final body.
 render_bullet() {
   local title="$1" url="$2"
+  # Markdown metacharacters in a PR title must render as literal text, not as
+  # markup: [ and ] can forge a link, < and > can open an HTML tag. Escape
+  # backslashes first so the escapes added here are not re-escaped. URLs come
+  # from the anchored PR_RE pattern and cannot carry these characters.
+  title="${title//\\/\\\\}"
+  title="${title//\[/\\[}"
+  title="${title//\]/\\]}"
+  title="${title//</\\<}"
+  title="${title//>/\\>}"
   local prnum="${url##*/}"
   if [[ "$prnum" =~ ^[0-9]+$ ]]; then
     printf -- '- %s ([#%s](%s))\n' "$title" "$prnum" "$url"
