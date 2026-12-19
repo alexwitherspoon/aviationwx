@@ -70,8 +70,10 @@ function loadStationPowerHistory(string $airportId): array
  *
  * Writes a pid-suffixed temp file with LOCK_EX, then renames it into place,
  * mirroring saveStationPowerCache: readers see either the old or the new
- * file, never a partial. One writer per site is guaranteed by ProcessPool
- * per-airport job dedup.
+ * file, never a partial. ProcessPool dedup keeps one scheduled writer per
+ * site, but a manual refresh can overlap it. The read-modify-write is not
+ * locked, so a racing writer can drop buckets; the next run refetches them
+ * from the 48h window.
  *
  * @param string $airportId Airport ID
  * @param array $history Ring data to save
