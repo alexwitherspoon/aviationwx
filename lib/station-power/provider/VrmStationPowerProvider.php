@@ -879,6 +879,12 @@ final class VrmStationPowerProvider
             if ($valuesAreKw) {
                 $pW *= self::KW_TO_W;
             }
+            // Skip non-finite rows: 1e400 parses numeric but casts to INF, and a
+            // near-max value scaled by kW_TO_W can overflow. INF is not
+            // json_encode-able and would fail the cache write, so it is no data.
+            if (!is_finite($pW)) {
+                continue;
+            }
             $sum += $pW * $bucketHours;
             $any = true;
         }
@@ -922,6 +928,15 @@ final class VrmStationPowerProvider
             $loadWh = (float) $totals['consumption'];
         }
 
+        // Non-finite totals (1e400 parses numeric but casts to INF) are not
+        // json_encode-able and would fail the cache write. Treat as no data.
+        if ($solarWh !== null && !is_finite($solarWh)) {
+            $solarWh = null;
+        }
+        if ($loadWh !== null && !is_finite($loadWh)) {
+            $loadWh = null;
+        }
+
         return [$solarWh, $loadWh];
     }
 
@@ -946,7 +961,14 @@ final class VrmStationPowerProvider
         if (!is_numeric($v)) {
             return null;
         }
-        return (float) $v;
+        $f = (float) $v;
+        // Same non-finite defense as the ring: a value like 1e400 parses as
+        // numeric but casts to float INF, which is not json_encode-able and
+        // would fail the whole cache write. Non-finite is no data.
+        if (!is_finite($f)) {
+            return null;
+        }
+        return $f;
     }
 
     /**
@@ -1142,7 +1164,13 @@ final class VrmStationPowerProvider
         if ($kw === null) {
             return null;
         }
-        return $kw * self::KW_TO_W;
+        $w = $kw * self::KW_TO_W;
+        // The kW-to-W multiply can push a near-max finite input to INF. INF is
+        // not json_encode-able and would fail the cache write, so it is no data.
+        if (!is_finite($w)) {
+            return null;
+        }
+        return $w;
     }
 
     /**
@@ -1325,7 +1353,10 @@ final class VrmStationPowerProvider
         if ($candidates === []) {
             return null;
         }
-        return max($candidates);
+        // Drop non-finite candidates: a malformed widget reading (1e400 casts to
+        // INF) is not json_encode-able and would fail the cache write.
+        $finite = array_filter($candidates, 'is_finite');
+        return $finite === [] ? null : max($finite);
     }
 
     /**
@@ -1410,12 +1441,16 @@ final class VrmStationPowerProvider
     {
         foreach (['rawValue', 'value'] as $k) {
             if (isset($row[$k]) && is_numeric($row[$k])) {
-                return (float) $row[$k];
+                $f = (float) $row[$k];
+                // Non-finite is no data: 1e400 parses numeric but casts to INF,
+                // which is not json_encode-able and would fail the cache write.
+                return is_finite($f) ? $f : null;
             }
         }
         $fv = $row['formattedValue'] ?? null;
         if (is_string($fv) && $fv !== '' && preg_match('/([\d.]+)/', $fv, $m)) {
-            return (float) $m[1];
+            $f = (float) $m[1];
+            return is_finite($f) ? $f : null;
         }
         return null;
     }

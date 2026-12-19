@@ -144,6 +144,53 @@ final class StationPowerVrmNormalizeTest extends TestCase
         $this->assertSame(0.0, $canonical['solar_pb_watts']);
     }
 
+    public function testNonFiniteStatsValuesBecomeNullNotUnencodableCache(): void
+    {
+        // 1e400 json_decodes to float INF. INF passes is_numeric but is not
+        // json_encode-able, so one bad reading would fail saveStationPowerCache
+        // for the whole airport. Every canonical reader treats non-finite as
+        // null, same as the ring guard: no data, never zero, never a broken
+        // cache file.
+        $stats = json_decode(
+            '{"success": true, "records": {'
+            . '"bs": [[1700000000000, 1e400, 1e400, 1e400]],'
+            . '"consumption": [[1700000000000, 1e400, 1e400, 1e400]],'
+            . '"solar_yield": [[1700000000000, 1e400, 1e400, 1e400]],'
+            . '"Pc": [[1700000000000, 1e400, 1e400, 1e400]],'
+            . '"Pb": [[1700000000000, 1e400, 1e400, 1e400]]'
+            . '}}',
+            true
+        );
+
+        $canonical = VrmStationPowerProvider::normalizeFromStatsResponse($stats, null, 1);
+
+        $this->assertNull($canonical['battery_soc_percent']);
+        $this->assertNull($canonical['load_watts']);
+        $this->assertNull($canonical['solar_total_watts']);
+        $this->assertNull($canonical['solar_pc_watts']);
+        $this->assertNull($canonical['solar_pb_watts']);
+        // The real proof: the canonical row must stay encodable, or the cache
+        // write fails for every field at once.
+        $this->assertIsString(json_encode($canonical));
+    }
+
+    public function testNonFiniteWidgetVoltageBecomesNull(): void
+    {
+        // Same INF defense on the widget voltage path: a 1e400 reading is no
+        // data, not a failed cache write.
+        $stats = ['success' => true, 'records' => ['bs' => [[1700000000000, 90.0, 90.0, 90.0]]]];
+        $widget = json_decode(
+            '{"success": true, "records": {"data": {"47": {"value": 1e400, "formattedValue": "52.10 V", "unit": "V"}}}}',
+            true
+        );
+
+        $canonical = VrmStationPowerProvider::normalizeFromStatsResponse($stats, $widget, 1);
+
+        $this->assertSame(90.0, $canonical['battery_soc_percent']);
+        $this->assertNull($canonical['battery_volts']);
+        $this->assertIsString(json_encode($canonical));
+    }
+
     public function testNormalizeWithBatterySummaryWidgetFallbackMetaIds(): void
     {
         $stats = ['success' => true, 'records' => ['bs' => [[1700000000000, 90.0, 90.0, 90.0]]]];
