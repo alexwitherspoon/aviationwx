@@ -235,9 +235,14 @@ function recordCircuitBreakerFailureBase(
  * 
  * @param string $key Unique identifier
  * @param string $backoffFile Path to backoff.json file
+ * @param int|null $maxFailuresBeforeReset Optional guard: the failure count the
+ *   caller last observed for this key. When set and the count under the lock is
+ *   higher, a failure newer than that observation was recorded while the caller
+ *   was working (a different worker's failure), so the backoff is left intact
+ *   instead of cleared. When null, the reset is unconditional.
  * @return void
  */
-function recordCircuitBreakerSuccessBase($key, $backoffFile) {
+function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailuresBeforeReset = null) {
     $cacheDir = dirname($backoffFile);
     if (!file_exists($cacheDir)) {
         if (!@mkdir($cacheDir, 0755, true)) {
@@ -283,7 +288,20 @@ function recordCircuitBreakerSuccessBase($key, $backoffFile) {
         }
         return; // No previous state to reset
     }
-    
+
+    // Guarded reset: a higher failure count than the caller last observed means
+    // another worker recorded a failure while this caller was in flight. That
+    // backoff is newer than anything this success can vouch for, so leave it
+    // alone. The check and the reset below happen under the same lock.
+    if ($maxFailuresBeforeReset !== null
+        && (int) ($backoffData[$key]['failures'] ?? 0) > (int) $maxFailuresBeforeReset) {
+        if (isset($fp) && $fp !== false) {
+            @flock($fp, LOCK_UN);
+            @fclose($fp);
+        }
+        return;
+    }
+
     // Reset on success - clear HTTP code and failure reason tracking
     $backoffData[$key] = [
         'failures' => 0,

@@ -121,6 +121,16 @@ final class VrmStationPowerProvider
     private const BATTERY_BANK_VOLTS_SUSPECT_MAX = 10.0;
 
     /**
+     * Credential-breaker failures this fetch has recorded so far. Reset when a
+     * fetch starts, read when it records success, so the success record can tell
+     * its own 429s (safe to clear) from a different worker's failure recorded
+     * mid-flight (must survive). One worker process handles one fetch, so a
+     * static counter is fetch-scoped in practice; it is reset before any request
+     * goes out and only ever read on the success path.
+     */
+    private static int $credentialFailuresThisFetch = 0;
+
+    /**
      * Normalize decoded stats JSON (+ optional widget JSON) into canonical station-power fields.
      *
      * @param array<string,mixed>|null $statsJson Decoded /stats response
@@ -230,6 +240,12 @@ final class VrmStationPowerProvider
         // returning null: the worker exits 2 (skip) rather than counting a
         // fetch failure. No request went out.
         $breaker = checkCircuitBreakerBase(self::vrmSharedBreakerKey($token), CACHE_BACKOFF_FILE);
+        // Baseline for the guarded success reset at the end of the fetch: the
+        // failure count now, plus whatever this fetch records itself, is the
+        // most a successful fetch may clear. A higher count means another
+        // worker's failure landed mid-flight and must survive.
+        $startFailures = (int) ($breaker['failures'] ?? 0);
+        self::$credentialFailuresThisFetch = 0;
         if ($breaker['skip']) {
             aviationwx_log('warning', 'station_power vrm: credential circuit open, skipping fetch', [
                 'installation_id' => $id,
@@ -364,7 +380,7 @@ final class VrmStationPowerProvider
             ? $statsJson['records']
             : [];
 
-        self::recordVrmCredentialSuccess($token);
+        self::recordVrmCredentialSuccess($token, $startFailures);
 
         return [
             'canonical' => $merged,
@@ -417,6 +433,9 @@ final class VrmStationPowerProvider
 
     private static function recordVrmCredentialFailure(string $token, ?int $httpCode, array $headers, string $reason): void
     {
+        // Counted so the guarded success reset at the end of the fetch knows
+        // which failures are this fetch's own and may be cleared.
+        self::$credentialFailuresThisFetch++;
         recordCircuitBreakerFailureBase(
             self::vrmSharedBreakerKey($token),
             CACHE_BACKOFF_FILE,
@@ -427,9 +446,21 @@ final class VrmStationPowerProvider
         );
     }
 
-    private static function recordVrmCredentialSuccess(string $token): void
+    /**
+     * Record credential success with a guarded reset.
+     *
+     * $startFailures is the breaker failure count captured when the fetch began.
+     * The reset only clears failures up to $startFailures plus the ones this
+     * fetch recorded itself; a higher current count means another worker's
+     * failure landed mid-flight and must survive.
+     */
+    private static function recordVrmCredentialSuccess(string $token, int $startFailures): void
     {
-        recordCircuitBreakerSuccessBase(self::vrmSharedBreakerKey($token), CACHE_BACKOFF_FILE);
+        recordCircuitBreakerSuccessBase(
+            self::vrmSharedBreakerKey($token),
+            CACHE_BACKOFF_FILE,
+            $startFailures + self::$credentialFailuresThisFetch
+        );
     }
 
     /**
