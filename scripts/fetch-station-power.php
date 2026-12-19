@@ -45,8 +45,9 @@ if (PHP_SAPI === 'cli' && isset($argv) && is_array($argv)) {
  * Fetch station power for one airport and write cache on success.
  *
  * @return bool True on success or intentional skip
- * @throws StationPowerVrmThrottledException local rate-limit skip decision:
- *   shared bucket empty within budget, or credential breaker opened mid-fetch
+ * @throws StationPowerVrmThrottledException local skip decision:
+ *   shared bucket empty within budget, or credential breaker open at the
+ *   provider's entry check
  */
 function processAirportStationPower(string $airportId, string $invocationId, bool $expectFailures = false): bool
 {

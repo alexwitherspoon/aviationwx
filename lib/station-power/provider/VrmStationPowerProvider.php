@@ -26,10 +26,9 @@ require_once __DIR__ . '/../../upstream-rate-limit.php';
 require_once __DIR__ . '/../../worker-timeout.php';
 
 /**
- * Thrown when a local rate-limit decision skips the stats fetch before any
- * request goes out: the shared VRM bucket stays empty within budget, or the
- * credential breaker opens between the worker pre-check and the provider's
- * in-fetch check.
+ * Thrown when a local skip decision stops the stats fetch before any request
+ * goes out: the shared VRM bucket stays empty within budget, or the credential
+ * breaker is open at the provider's entry check.
  *
  * These are skip decisions, not upstream failures: no request went out and no
  * breaker failure is recorded. The worker catches this and exits 2 (skip)
