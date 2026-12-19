@@ -1053,6 +1053,12 @@ final class VrmStationPowerProvider
             return null;
         }
         $f = (float) $v;
+        // A value like 1e400 parses as numeric but casts to float INF. INF is
+        // not json_encode-able, so one malformed row would fail the whole ring
+        // write. Treat non-finite as no data, never zero-fill.
+        if (!is_finite($f)) {
+            return null;
+        }
         return $convertKw ? $f * self::KW_TO_W : $f;
     }
 

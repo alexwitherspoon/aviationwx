@@ -108,6 +108,27 @@ final class StationPowerVrmHistoryTest extends TestCase
         $this->assertNotNull($buckets[0]['bs']);
     }
 
+    public function testNonFiniteValuesTreatedAsNoData(): void
+    {
+        // A stats value of 1e400 json_decodes to float INF. INF passes
+        // is_numeric but json_encode cannot encode it, which would fail the
+        // whole ring write for every bucket, not just the bad row. Non-finite
+        // values are no data, same as false or null.
+        $records = json_decode(
+            '{"bs": [[1700000100000, 1e400, 1e400, 1e400]],'
+            . ' "bv": [[1700000100000, 26.0, 25.0, 27.0]]}',
+            true
+        );
+
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+
+        $this->assertCount(1, $buckets);
+        $this->assertNull($buckets[0]['bs'], 'INF values must become no data, not a failed ring write');
+        $this->assertSame(['avg' => 26.0, 'min' => 25.0, 'max' => 27.0], $buckets[0]['bv']);
+        // The surviving bucket set must stay json_encode-able.
+        $this->assertNotFalse(json_encode($buckets));
+    }
+
     public function testKwAttributesConvertAndWattAttributesPassThrough(): void
     {
         $records = [
