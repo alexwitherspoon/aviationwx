@@ -132,6 +132,10 @@ if ($isWorkerMode) {
     }
 
     $config = loadConfig(false);
+    // Only unlisted airports make failures expected. Maintenance is deliberately
+    // excluded: station power keeps fetching during maintenance (a UI banner
+    // only), so a maintenance-window failure is still a real failure. fetch-weather
+    // treats maintenance differently; the asymmetry is intentional.
     $expectFailures = false;
     if ($config && isset($config['airports'][$workerAirportId]) && is_array($config['airports'][$workerAirportId])) {
         $expectFailures = isAirportUnlisted($config['airports'][$workerAirportId]);
