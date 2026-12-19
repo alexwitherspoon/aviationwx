@@ -137,6 +137,23 @@ if ($isWorkerMode) {
         $expectFailures = isAirportUnlisted($config['airports'][$workerAirportId]);
     }
 
+    // Credential breaker pre-check: exit 2 (skip, non-failure for the pool)
+    // before any HTTP call while the shared VRM token breaker is open. One
+    // token serves every site on the account, so an open breaker pauses all
+    // of them together.
+    if ($config
+        && isset($config['airports'][$workerAirportId])
+        && is_array($config['airports'][$workerAirportId])
+        && isset($config['airports'][$workerAirportId]['station_power'])
+        && is_array($config['airports'][$workerAirportId]['station_power'])
+        && StationPowerRegistry::credentialBreakerOpen($config['airports'][$workerAirportId]['station_power'])
+    ) {
+        aviationwx_log('info', 'station_power fetch: VRM credential breaker open; skipping', [
+            'airport' => $workerAirportId,
+        ], 'app');
+        exit(2);
+    }
+
     require_once __DIR__ . '/../lib/worker-timeout.php';
     initWorkerTimeout(null, "station_power_{$workerAirportId}");
 

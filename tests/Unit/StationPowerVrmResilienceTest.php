@@ -1,0 +1,500 @@
+<?php
+/**
+ * Unit tests: resilience at the VRM credential boundary.
+ *
+ * One VRM access_token serves every site on the account, so the shared token
+ * bucket, the credential breaker, and the 429 budget math all key on the
+ * token fingerprint. HTTP is faked via $GLOBALS['stationPowerTestVrmHttpGetHandler'];
+ * one fake clock ($GLOBALS['stationPowerTestNow']) drives both bucket refill
+ * and budget deadlines, and the skip-sleep seam advances it so wait loops
+ * terminate deterministically. Worker budget math is pinned by setting the
+ * worker timeout globals directly.
+ *
+ * @covers VrmStationPowerProvider::fetchWithHistory
+ * @covers VrmStationPowerProvider::isCredentialBreakerOpen
+ * @covers VrmStationPowerProvider::vrm429RetryBudgetFits
+ * @covers StationPowerRegistry::credentialBreakerOpen
+ */
+
+declare(strict_types=1);
+
+use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/../../lib/station-power/StationPowerRegistry.php';
+
+final class StationPowerVrmResilienceTest extends TestCase
+{
+    /** Obviously fake credential; the real one never reaches a test. */
+    private const TOKEN = 'spw-test-token-never-real-0123456789';
+
+    /** Pinned fake clock origin; skipped sleeps advance it. */
+    private const PINNED_NOW = 1700000000.0;
+
+    /** Provider-private fingerprint constants, mirrored here so the test
+     *  fails loudly if the provider's coordination keys drift. */
+    private const FINGERPRINT_PROVIDER = 'station_power';
+    private const FINGERPRINT_SCOPE = 'vrm_access_token';
+    private const BREAKER_KEY_PREFIX = 'global_station_power_vrm_';
+
+    private ?string $testRoot = null;
+    private ?string $backoffBackup = null;
+    private string $fingerprint = '';
+    private string $breakerKey = '';
+    private int $httpCalls = 0;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->testRoot = sys_get_temp_dir() . '/spw-vrm-resilience-' . bin2hex(random_bytes(4));
+        mkdir($this->testRoot, 0755, true);
+        $GLOBALS['upstreamRateLimitTestRoot'] = $this->testRoot;
+
+        $GLOBALS['stationPowerTestNow'] = self::PINNED_NOW;
+        $GLOBALS['stationPowerTestSkipSleep'] = true;
+        $GLOBALS['stationPowerTestSleepAccumulatedSeconds'] = 0;
+
+        // Default handler: every URL answers 200 with an empty JSON object.
+        // Tests that need different behavior overwrite this and keep counting.
+        $this->httpCalls = 0;
+        $GLOBALS['stationPowerTestVrmHttpGetHandler'] = function (string $url, string $token): array {
+            $this->httpCalls++;
+
+            return ['http_code' => 200, 'body' => '{}', 'headers' => []];
+        };
+
+        // Worker timeout globals: unset means "no worker budget" (manual run).
+        $GLOBALS['_aviationwx_worker_start_time'] = null;
+        $GLOBALS['_aviationwx_worker_timeout'] = null;
+
+        // Breaker state isolation: back up and clear the shared backoff file.
+        if (is_file(CACHE_BACKOFF_FILE)) {
+            $this->backoffBackup = (string) file_get_contents(CACHE_BACKOFF_FILE);
+            @unlink(CACHE_BACKOFF_FILE);
+        }
+
+        $this->fingerprint = upstreamRateFingerprintForScope(
+            self::FINGERPRINT_PROVIDER,
+            self::FINGERPRINT_SCOPE,
+            ['access_token' => self::TOKEN],
+            ['access_token']
+        );
+        $this->breakerKey = self::BREAKER_KEY_PREFIX . $this->fingerprint;
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->backoffBackup !== null) {
+            file_put_contents(CACHE_BACKOFF_FILE, $this->backoffBackup);
+            $this->backoffBackup = null;
+        } elseif (is_file(CACHE_BACKOFF_FILE)) {
+            @unlink(CACHE_BACKOFF_FILE);
+        }
+
+        unset(
+            $GLOBALS['upstreamRateLimitTestRoot'],
+            $GLOBALS['stationPowerTestNow'],
+            $GLOBALS['stationPowerTestSkipSleep'],
+            $GLOBALS['stationPowerTestSleepAccumulatedSeconds'],
+            $GLOBALS['stationPowerTestVrmHttpGetHandler']
+        );
+        $GLOBALS['_aviationwx_worker_start_time'] = null;
+        $GLOBALS['_aviationwx_worker_timeout'] = null;
+
+        if ($this->testRoot !== null && is_dir($this->testRoot)) {
+            $files = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($this->testRoot, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($files as $file) {
+                if ($file->isDir()) {
+                    rmdir($file->getPathname());
+                } else {
+                    unlink($file->getPathname());
+                }
+            }
+            rmdir($this->testRoot);
+            $this->testRoot = null;
+        }
+
+        parent::tearDown();
+    }
+
+    // ------------------------------------------------------------------
+    // Credential breaker gating
+    // ------------------------------------------------------------------
+
+    public function testOpenCredentialBreakerBlocksFetchBeforeAnyHttpRequest(): void
+    {
+        // Two transient failures open the shared breaker (threshold 2).
+        recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'test failure');
+        recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'test failure');
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN]
+        );
+
+        $this->assertNull($result);
+        $this->assertSame(0, $this->httpCalls, 'Open breaker must block before any HTTP call');
+        $this->assertTrue(StationPowerRegistry::credentialBreakerOpen([
+            'provider' => 'vrm',
+            'config' => ['installation_id' => 12345, 'access_token' => self::TOKEN],
+        ]));
+    }
+
+    public function testCredentialBreakerOpenSeamOnlyAppliesToConfiguredVrmCredentials(): void
+    {
+        $this->assertFalse(StationPowerRegistry::credentialBreakerOpen([
+            'provider' => 'some_other_provider',
+            'config' => ['access_token' => self::TOKEN],
+        ]), 'Non-VRM providers do not coordinate on this breaker');
+
+        $this->assertFalse(StationPowerRegistry::credentialBreakerOpen([
+            'provider' => 'vrm',
+            'config' => ['access_token' => ''],
+        ]), 'Missing token reports closed; the fetch fails on its own validation');
+
+        $this->assertFalse(StationPowerRegistry::credentialBreakerOpen([]), 'Missing station_power block reports closed');
+    }
+
+    public function testPerSiteStatsFailureDoesNotRecordCredentialBreakerFailure(): void
+    {
+        // A single site's 500 must not open the shared credential breaker for
+        // every site on the account.
+        $GLOBALS['stationPowerTestVrmHttpGetHandler'] = function (string $url, string $token): array {
+            $this->httpCalls++;
+            if (strpos($url, '/stats') !== false) {
+                return ['http_code' => 500, 'body' => 'oops', 'headers' => []];
+            }
+
+            return ['http_code' => 200, 'body' => '{}', 'headers' => []];
+        };
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN]
+        );
+
+        $this->assertNull($result);
+        $this->assertSame(1, $this->httpCalls);
+        $this->assertNull(
+            $this->breakerState(),
+            'Per-site failures must not touch the shared credential breaker'
+        );
+        $this->assertFalse(StationPowerRegistry::credentialBreakerOpen([
+            'provider' => 'vrm',
+            'config' => ['access_token' => self::TOKEN],
+        ]));
+    }
+
+    public function testSuccessRecordsBreakerSuccessAndClearsState(): void
+    {
+        // One pre-existing failure (below threshold, breaker closed), then a
+        // fully successful fetch: success recording must reset the entry.
+        recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'prior blip');
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN]
+        );
+
+        $this->assertNotNull($result);
+        $state = $this->breakerState();
+        $this->assertNotNull($state);
+        $this->assertSame(0, (int) ($state[$this->breakerKey]['failures'] ?? -1));
+        $this->assertSame(0, (int) ($state[$this->breakerKey]['next_allowed_time'] ?? -1));
+    }
+
+    // ------------------------------------------------------------------
+    // 429 budget math
+    // ------------------------------------------------------------------
+
+    public function testVrm429RetryBudgetFitsPureMathBothWays(): void
+    {
+        // No worker timeout configured (manual run): capped at the retry maximum.
+        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS, 0));
+        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS + 1, 0));
+
+        // Worker with ~100s left: reserve 5 + 4 remaining calls x CURL_TIMEOUT
+        // leaves 55s for the retry wait. The wall clock can tick a second
+        // between setup and the assertion, so pin both sides of the boundary
+        // with one second of slack instead of the exact edge.
+        $GLOBALS['_aviationwx_worker_start_time'] = time();
+        $GLOBALS['_aviationwx_worker_timeout'] = 100;
+        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(54, 4), 'One second below the boundary must fit');
+        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(56, 4), 'Above the boundary must not fit');
+        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(1, 4));
+
+        // Same worker, no calls left after this one: budget grows by 40s.
+        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(94, 0));
+        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(96, 0));
+
+        // Worker almost out of time: even a 1s retry overruns.
+        $GLOBALS['_aviationwx_worker_timeout'] = 40;
+        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(1, 4));
+    }
+
+    public function test429SkipsRetryWhenBudgetDoesNotFitAndRecordsOneFailure(): void
+    {
+        // 40s worker: remaining 40 - reserve 5 - 4 calls x CURL_TIMEOUT = -5.
+        // A 3s retry wait cannot fit, so the 429 is recorded and the fetch fails.
+        $GLOBALS['_aviationwx_worker_start_time'] = time();
+        $GLOBALS['_aviationwx_worker_timeout'] = 40;
+
+        $GLOBALS['stationPowerTestVrmHttpGetHandler'] = function (string $url, string $token): array {
+            $this->httpCalls++;
+
+            return ['http_code' => 429, 'body' => 'slow down', 'headers' => ['retry-after' => '3']];
+        };
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN]
+        );
+
+        $this->assertNull($result);
+        $this->assertSame(1, $this->httpCalls, 'Budget-tight 429 must not retry');
+        $this->assertSame(0, $GLOBALS['stationPowerTestSleepAccumulatedSeconds']);
+
+        $state = $this->breakerState();
+        $this->assertNotNull($state, '429 failure must be recorded against the credential breaker');
+        $this->assertSame(1, (int) ($state[$this->breakerKey]['failures'] ?? 0));
+    }
+
+    public function test429RetriesWhenBudgetFitsAndSuccessClearsBreaker(): void
+    {
+        // No worker timeout: the 1s Retry-After fits the capped budget.
+        $calls = 0;
+        $GLOBALS['stationPowerTestVrmHttpGetHandler'] = function (string $url, string $token) use (&$calls): array {
+            $this->httpCalls++;
+            $calls++;
+
+            if ($calls === 1) {
+                return ['http_code' => 429, 'body' => 'slow down', 'headers' => ['retry-after' => '1']];
+            }
+
+            return ['http_code' => 200, 'body' => '{}', 'headers' => []];
+        };
+
+        // Pre-existing failure keeps the breaker closed but present; success
+        // recording must clear it.
+        recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'prior blip');
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN]
+        );
+
+        $this->assertNotNull($result);
+        // stats 429, stats retry 200, widget, overallstats, diagnostics, hourly.
+        $this->assertSame(6, $this->httpCalls);
+        // The 1s Retry-After wait happened, plus one 2s bucket refill poll.
+        $this->assertGreaterThanOrEqual(3, $GLOBALS['stationPowerTestSleepAccumulatedSeconds']);
+
+        $state = $this->breakerState();
+        $this->assertNotNull($state);
+        $this->assertSame(0, (int) ($state[$this->breakerKey]['failures'] ?? -1));
+    }
+
+    // ------------------------------------------------------------------
+    // Shared token bucket
+    // ------------------------------------------------------------------
+
+    public function testEmptyBucketWithNoWaitBudgetMakesNoRequestAndNoFailure(): void
+    {
+        // Drain the shared bucket at the pinned clock: burst 1 means the
+        // first take succeeds and the second is refused.
+        $this->assertTrue(
+            upstreamRateTryTake($this->fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::PINNED_NOW),
+            'Fresh bucket must allow the burst token'
+        );
+        $this->assertFalse(
+            upstreamRateTryTake($this->fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::PINNED_NOW),
+            'Bucket must be empty after the burst token'
+        );
+
+        // Worker almost out of time: the stats budget (40 - 5 - 40) cannot
+        // wait for a refill, so the request is skipped locally.
+        $GLOBALS['_aviationwx_worker_start_time'] = time();
+        $GLOBALS['_aviationwx_worker_timeout'] = 40;
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN]
+        );
+
+        $this->assertNull($result, 'Skipped fetch returns null');
+        $this->assertSame(0, $this->httpCalls, 'Empty bucket with no wait budget must not send a request');
+        $this->assertSame(0, $GLOBALS['stationPowerTestSleepAccumulatedSeconds'], 'No wait budget means no polling');
+        // A local throttle decision is not a credential failure: nothing recorded.
+        $this->assertNull($this->breakerState());
+        $this->assertFalse(StationPowerRegistry::credentialBreakerOpen([
+            'provider' => 'vrm',
+            'config' => ['access_token' => self::TOKEN],
+        ]));
+    }
+
+    public function testSixConcurrentWorkersCollectivelyRespectSharedBucket(): void
+    {
+        // Six workers, one token, one file-backed bucket at 30 rpm burst 1.
+        // Each fetch makes five calls (stats, widget, overallstats,
+        // diagnostics, hourly), 30 in total. Only the first can fire
+        // instantly; the rest must wait for refills on the shared clock.
+        // Without the shared bucket, all 30 would fire with zero wait.
+        $results = [];
+        for ($worker = 0; $worker < 6; $worker++) {
+            $results[] = VrmStationPowerProvider::fetchWithHistory(
+                ['installation_id' => 12345, 'access_token' => self::TOKEN]
+            );
+        }
+
+        foreach ($results as $i => $result) {
+            $this->assertNotNull($result, "Worker {$i} must complete within budget");
+        }
+        $this->assertSame(30, $this->httpCalls, 'All 30 calls eventually go out, none dropped');
+
+        // 29 of 30 calls wait for a refill: 29 x 2s on the fake clock.
+        $slept = (int) $GLOBALS['stationPowerTestSleepAccumulatedSeconds'];
+        $this->assertGreaterThanOrEqual(56, $slept, 'Workers must wait for the shared bucket, not fire instantly');
+        $this->assertLessThanOrEqual(60, $slept);
+    }
+
+    // ------------------------------------------------------------------
+    // Worker exit-2 seam (subprocess)
+    // ------------------------------------------------------------------
+
+    public function testWorkerExits2WhenCredentialBreakerOpenBeforeAnyFetch(): void
+    {
+        // Open the breaker for the fixture token.
+        recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'test failure');
+        recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'test failure');
+
+        $configFile = $this->writeExit2FixtureConfig();
+
+        // Exit 2 is only reachable from the breaker pre-check: the airport is
+        // listed (expectFailures false), so a fetch failure would exit 1, and
+        // a missing airport would exit 1 too.
+        $this->assertSame(2, $this->runStationPowerWorker('vrm9x', $configFile));
+
+        // Control: an airport without station_power skips the fetch entirely
+        // and exits 0, proving exit 2 above came from the breaker branch.
+        $this->assertSame(0, $this->runStationPowerWorker('vrm9y', $configFile));
+    }
+
+    // ------------------------------------------------------------------
+    // Secret hygiene
+    // ------------------------------------------------------------------
+
+    public function testRawTokenNeverAppearsInLogs(): void
+    {
+        // Start from a clean log file.
+        file_put_contents(AVIATIONWX_LOG_FILE, '');
+
+        // Scenario A: open breaker skip (logs fingerprint prefix only).
+        recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'test failure');
+        recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', null, 'test failure');
+        VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN]
+        );
+
+        // Scenario B: bucket exhaustion skip.
+        @unlink(CACHE_BACKOFF_FILE);
+        upstreamRateTryTake($this->fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::PINNED_NOW);
+        upstreamRateTryTake($this->fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::PINNED_NOW);
+        $GLOBALS['_aviationwx_worker_start_time'] = time();
+        $GLOBALS['_aviationwx_worker_timeout'] = 40;
+        VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN]
+        );
+
+        $log = (string) file_get_contents(AVIATIONWX_LOG_FILE);
+        $this->assertStringNotContainsString(self::TOKEN, $log, 'Raw token must never reach the log');
+        $this->assertStringContainsString(substr($this->fingerprint, 0, 8), $log, 'Fingerprint prefix should identify the credential');
+    }
+
+    // ------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------
+
+    /**
+     * @return array<string, mixed>|null Decoded backoff file, or null when absent
+     */
+    private function breakerState(): ?array
+    {
+        if (!is_file(CACHE_BACKOFF_FILE)) {
+            return null;
+        }
+        clearstatcache(true, CACHE_BACKOFF_FILE);
+        $decoded = json_decode((string) file_get_contents(CACHE_BACKOFF_FILE), true);
+
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    /**
+     * Minimal two-airport fixture for the worker exit-code test. vrm9x has a
+     * VRM station_power block; vrm9y does not. Both are enabled and listed so
+     * the only exit-2 path is the breaker pre-check.
+     */
+    private function writeExit2FixtureConfig(): string
+    {
+        $config = [
+            'airports' => [
+                'vrm9x' => [
+                    'name' => 'VRM Resilience Test Site',
+                    'enabled' => true,
+                    'limited_availability' => true,
+                    'station_power' => [
+                        'provider' => 'vrm',
+                        'config' => [
+                            'installation_id' => 999999,
+                            'access_token' => self::TOKEN,
+                        ],
+                    ],
+                ],
+                'vrm9y' => [
+                    'name' => 'VRM Resilience Control Site',
+                    'enabled' => true,
+                    'limited_availability' => true,
+                ],
+            ],
+        ];
+
+        $path = $this->testRoot . '/airports-exit2.json';
+        file_put_contents($path, json_encode($config, JSON_PRETTY_PRINT));
+
+        return $path;
+    }
+
+    /**
+     * Run the station power worker as a subprocess against the fixture
+     * config and return its exit code.
+     */
+    private function runStationPowerWorker(string $airportId, string $configFile): int
+    {
+        $script = dirname(__DIR__, 2) . '/scripts/fetch-station-power.php';
+        $cmd = sprintf(
+            '%s %s --worker %s',
+            escapeshellarg(PHP_BINARY),
+            escapeshellarg($script),
+            escapeshellarg($airportId)
+        );
+
+        $env = [
+            'PATH' => getenv('PATH') !== false ? (string) getenv('PATH') : '/usr/local/bin:/usr/bin:/bin',
+            'HOME' => getenv('HOME') !== false ? (string) getenv('HOME') : '/tmp',
+            'CONFIG_PATH' => $configFile,
+            'APP_ENV' => 'testing',
+        ];
+
+        $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        $proc = proc_open($cmd, $descriptors, $pipes, null, $env);
+        $this->assertIsResource($proc, 'Worker subprocess must start');
+
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $status = proc_close($proc);
+
+        $this->assertIsString($stdout);
+        $this->assertIsString($stderr);
+
+        return $status;
+    }
+}

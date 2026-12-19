@@ -8,12 +8,22 @@
  *
  * Airport page copy lives outside this module. Hour-based time-to-go strings parse to a whole-hour integer
  * string when the text includes an hours unit.
+ *
+ * Resilience: one VRM access_token is shared by every site on the account, so outbound calls
+ * coordinate through a shared token bucket keyed on the token fingerprint and one credential
+ * breaker (global_station_power_vrm_*). 429 responses get a single budget-aware in-flight
+ * retry; the raw token never appears in logs, breaker keys, or bucket paths.
  */
 
 declare(strict_types=1);
 
 require_once __DIR__ . '/../../constants.php';
 require_once __DIR__ . '/../../logger.php';
+require_once __DIR__ . '/../../cache-paths.php';
+require_once __DIR__ . '/../../weather-backoff-headers.php';
+require_once __DIR__ . '/../../circuit-breaker.php';
+require_once __DIR__ . '/../../upstream-rate-limit.php';
+require_once __DIR__ . '/../../worker-timeout.php';
 
 /**
  * VRM REST API (v2) integration for station power metrics.
@@ -32,8 +42,21 @@ final class VrmStationPowerProvider
      */
     private const STATS_INTERVAL_HOURLY = 'hours';
 
-    /** Minimum gap between stats GET and BatterySummary GET (Node-RED convention). */
-    private const MIN_REQUEST_SPACING_SECONDS = 5;
+    /**
+     * Shared-bucket and breaker keys. One VRM access_token serves every site on
+     * the account, so all coordination keys on the token fingerprint, never the
+     * installation id. The scope prefix keeps bucket paths clear of weather
+     * credential buckets. Raw token never appears in logs or file names.
+     */
+    private const RATE_LIMIT_FINGERPRINT_PROVIDER = 'station_power';
+    private const RATE_LIMIT_FINGERPRINT_SCOPE = 'vrm_access_token';
+    private const BREAKER_KEY_PREFIX = 'global_station_power_vrm_';
+
+    /** Poll gap when waiting on an empty shared bucket (30 RPM refills 0.5/s). */
+    private const SHARED_TOKEN_POLL_SECONDS = 2.0;
+
+    /** Seconds held back from the worker deadline so SIGALRM cannot fire mid-wait. */
+    private const SHARED_TOKEN_WAIT_RESERVE_SECONDS = 5;
 
     /** Stats query window must stay within API max for 15mins interval (31 days). */
     private const STATS_WINDOW_SECONDS = 172800; // 48 hours; enough for latest bucket and local day
@@ -179,11 +202,38 @@ final class VrmStationPowerProvider
             return null;
         }
 
+        $fingerprint = self::vrmCredentialFingerprint($token);
+
+        // Credential breaker: a hot or failing token pauses every site on the
+        // account together. Checked before any HTTP call; the worker script
+        // pre-checks too so it can exit 2 (skip) instead of a fetch failure.
+        $breaker = checkCircuitBreakerBase(self::vrmSharedBreakerKey($token), CACHE_BACKOFF_FILE);
+        if ($breaker['skip']) {
+            aviationwx_log('warning', 'station_power vrm: credential circuit open, skipping fetch', [
+                'installation_id' => $id,
+                'credential_fingerprint_prefix' => substr($fingerprint, 0, 8),
+                'breaker_backoff_remaining' => (int) $breaker['backoff_remaining'],
+            ], 'app');
+            return null;
+        }
+
         $end = self::alignToBucketGrid(time());
         $start = $end - self::STATS_WINDOW_SECONDS;
         $statsUrl = self::buildStatsUrl($id, $start, $end, self::STATS_INTERVAL_15MIN);
-        [$code, $body] = self::httpGet($statsUrl, $token);
+
+        // Stats hard-fails the fetch, so the 429 retry budget reserves all four
+        // calls that can follow it (widget, overallstats, conditional
+        // diagnostics, hourly).
+        [$code, $body, , $attempted] = self::httpGetRateLimited($statsUrl, $token, 'stats', 4);
+        if (!$attempted) {
+            // Shared bucket exhausted within budget: no request went out and no
+            // breaker failure is recorded. This is a local throttle decision.
+            return null;
+        }
         if ($code !== HTTP_STATUS_OK || $body === null || $body === '') {
+            // 429 failures are already recorded against the credential breaker
+            // inside httpGetRateLimited. Per-site failures (5xx, network, bad
+            // iid) must not open the shared credential breaker, so they log only.
             aviationwx_log('warning', 'station_power vrm: stats request failed', [
                 'http_code' => $code,
                 'installation_id' => $id,
@@ -196,12 +246,10 @@ final class VrmStationPowerProvider
             return null;
         }
 
-        sleep(self::MIN_REQUEST_SPACING_SECONDS);
-
         $widgetUrl = self::API_BASE . '/installations/' . $id . '/widgets/BatterySummary';
-        [$wCode, $wBody] = self::httpGet($widgetUrl, $token);
+        [$wCode, $wBody, , $wAttempted] = self::httpGetRateLimited($widgetUrl, $token, 'BatterySummary widget', 3);
         $widgetJson = null;
-        if ($wCode === HTTP_STATUS_OK && $wBody !== null && $wBody !== '') {
+        if ($wAttempted && $wCode === HTTP_STATUS_OK && $wBody !== null && $wBody !== '') {
             $decoded = json_decode($wBody, true);
             if (is_array($decoded)) {
                 $widgetJson = $decoded;
@@ -212,17 +260,15 @@ final class VrmStationPowerProvider
             }
         } else {
             aviationwx_log('warning', 'station_power vrm: BatterySummary widget request failed', [
-                'http_code' => $wCode,
+                'http_code' => $wAttempted ? $wCode : 'no-request',
                 'installation_id' => $id,
             ], 'app');
         }
 
-        sleep(self::MIN_REQUEST_SPACING_SECONDS);
-
         $overallUrl = self::buildOverallstatsUrl($id);
-        [$oCode, $oBody] = self::httpGet($overallUrl, $token);
+        [$oCode, $oBody, , $oAttempted] = self::httpGetRateLimited($overallUrl, $token, 'overallstats', 2);
         $overallJson = null;
-        if ($oCode === HTTP_STATUS_OK && $oBody !== null && $oBody !== '') {
+        if ($oAttempted && $oCode === HTTP_STATUS_OK && $oBody !== null && $oBody !== '') {
             $decodedOverall = json_decode($oBody, true);
             $overallJson = is_array($decodedOverall) ? $decodedOverall : null;
         }
@@ -240,11 +286,11 @@ final class VrmStationPowerProvider
             || $bvCanon === null || !is_numeric($bvCanon)
             || $suspectBankVolts;
         if ($needsDiagnostics) {
-            sleep(self::MIN_REQUEST_SPACING_SECONDS);
+            // Diagnostics degrades gracefully; one call (hourly) remains after it.
             $diagUrl = self::buildDiagnosticsUrl($id);
-            [$dCode, $dBody] = self::httpGet($diagUrl, $token);
+            [$dCode, $dBody, , $dAttempted] = self::httpGetRateLimited($diagUrl, $token, 'diagnostics', 1);
             $diagJson = null;
-            if ($dCode === HTTP_STATUS_OK && $dBody !== null && $dBody !== '') {
+            if ($dAttempted && $dCode === HTTP_STATUS_OK && $dBody !== null && $dBody !== '') {
                 $decodedDiag = json_decode($dBody, true);
                 if (is_array($decodedDiag)) {
                     $diagJson = $decodedDiag;
@@ -255,19 +301,17 @@ final class VrmStationPowerProvider
                 }
             } else {
                 aviationwx_log('warning', 'station_power vrm: diagnostics request failed', [
-                    'http_code' => $dCode,
+                    'http_code' => $dAttempted ? $dCode : 'no-request',
                     'installation_id' => $id,
                 ], 'app');
             }
             $canonical = self::mergeDiagnosticsBatteryFields($canonical, $diagJson);
         }
 
-        sleep(self::MIN_REQUEST_SPACING_SECONDS);
-
         $hourlyUrl = self::buildStatsUrl($id, $start, $end, self::STATS_INTERVAL_HOURLY);
-        [$hCode, $hBody] = self::httpGet($hourlyUrl, $token);
+        [$hCode, $hBody, , $hAttempted] = self::httpGetRateLimited($hourlyUrl, $token, 'hourly stats', 0);
         $hourlyJson = null;
-        if ($hCode === HTTP_STATUS_OK && $hBody !== null && $hBody !== '') {
+        if ($hAttempted && $hCode === HTTP_STATUS_OK && $hBody !== null && $hBody !== '') {
             $decodedHourly = json_decode($hBody, true);
             if (is_array($decodedHourly)) {
                 $hourlyJson = $decodedHourly;
@@ -278,7 +322,7 @@ final class VrmStationPowerProvider
             }
         } else {
             aviationwx_log('warning', 'station_power vrm: hourly stats request failed', [
-                'http_code' => $hCode,
+                'http_code' => $hAttempted ? $hCode : 'no-request',
                 'installation_id' => $id,
             ], 'app');
         }
@@ -295,10 +339,294 @@ final class VrmStationPowerProvider
             ? $statsJson['records']
             : [];
 
+        self::recordVrmCredentialSuccess($token);
+
         return [
             'canonical' => $merged,
             'history_buckets' => self::normalizeHistoryBuckets($statsRecords),
         ];
+    }
+
+    // ------------------------------------------------------------------
+    // Resilience at the credential boundary
+    //
+    // One VRM access_token serves every site on the account, so all
+    // coordination keys on the token fingerprint: a shared token bucket
+    // (cross-process, file-backed) and one credential breaker. The raw
+    // token never reaches logs, breaker keys, or bucket paths.
+    // ------------------------------------------------------------------
+
+    /**
+     * Fingerprint for the shared VRM credential bucket and breaker.
+     *
+     * Scoped fingerprint under its own canonical prefix, so bucket paths
+     * never collide with weather credential buckets.
+     */
+    private static function vrmCredentialFingerprint(string $token): string
+    {
+        return upstreamRateFingerprintForScope(
+            self::RATE_LIMIT_FINGERPRINT_PROVIDER,
+            self::RATE_LIMIT_FINGERPRINT_SCOPE,
+            ['access_token' => $token],
+            ['access_token']
+        );
+    }
+
+    private static function vrmSharedBreakerKey(string $token): string
+    {
+        return self::BREAKER_KEY_PREFIX . self::vrmCredentialFingerprint($token);
+    }
+
+    /**
+     * Whether the shared VRM credential breaker is open.
+     *
+     * Public so the worker script can exit 2 (skip) before any HTTP call;
+     * fetchWithHistory checks the same state as defense in depth.
+     */
+    public static function isCredentialBreakerOpen(string $token): bool
+    {
+        $breaker = checkCircuitBreakerBase(self::vrmSharedBreakerKey($token), CACHE_BACKOFF_FILE);
+
+        return !empty($breaker['skip']);
+    }
+
+    private static function recordVrmCredentialFailure(string $token, ?int $httpCode, array $headers, string $reason): void
+    {
+        recordCircuitBreakerFailureBase(
+            self::vrmSharedBreakerKey($token),
+            CACHE_BACKOFF_FILE,
+            'transient',
+            $httpCode,
+            $reason,
+            $headers === [] ? null : $headers
+        );
+    }
+
+    private static function recordVrmCredentialSuccess(string $token): void
+    {
+        recordCircuitBreakerSuccessBase(self::vrmSharedBreakerKey($token), CACHE_BACKOFF_FILE);
+    }
+
+    /**
+     * One rate-limited VRM GET with a budget-aware 429 retry.
+     *
+     * $callsRemaining is how many calls can still follow this one in the
+     * worst case; the 429 retry only proceeds when the wait plus those
+     * calls plus reserve fit inside the remaining worker budget.
+     *
+     * @return array{int, string|null, array<string, string>, bool} code, body,
+     *   lowercase headers, attempted. attempted=false means the shared bucket
+     *   stayed empty within budget and no request went out (no breaker failure
+     *   recorded; this is a local throttle decision).
+     */
+    private static function httpGetRateLimited(string $url, string $token, string $label, int $callsRemaining): array
+    {
+        if (!self::acquireSharedVrmToken($token, $label, $callsRemaining)) {
+            return [0, null, [], false];
+        }
+
+        [$code, $body, $headers] = self::performVrmHttpGet($url, $token);
+
+        if ($code === HTTP_STATUS_TOO_MANY_REQUESTS) {
+            $wait = self::vrm429RetryWaitSeconds($headers);
+            if (self::vrm429RetryBudgetFits($wait, $callsRemaining)) {
+                self::vrmSleep($wait);
+                // The retry is a real outbound request; take another token so
+                // it cannot sneak past the shared bucket.
+                if (self::acquireSharedVrmToken($token, $label . ' retry', $callsRemaining)) {
+                    [$retryCode, $retryBody, $retryHeaders] = self::performVrmHttpGet($url, $token);
+                    if ($retryCode !== HTTP_STATUS_TOO_MANY_REQUESTS) {
+                        return [$retryCode, $retryBody, $retryHeaders, true];
+                    }
+                    $code = $retryCode;
+                    $body = $retryBody;
+                    $headers = $retryHeaders;
+                }
+            }
+            // Retry did not fit, or the retry was also rate limited: record
+            // one credential failure so the shared breaker backs off every
+            // site on the account.
+            self::recordVrmCredentialFailure($token, $code, $headers, $label . ' rate limited');
+        }
+
+        return [$code, $body, $headers, true];
+    }
+
+    /**
+     * Acquire one token from the shared credential bucket, waiting only as
+     * long as the worker budget allows. Returns false when the bucket stays
+     * empty within budget; the caller must not send the request.
+     */
+    private static function acquireSharedVrmToken(string $token, string $label, int $callsRemaining): bool
+    {
+        $fingerprint = self::vrmCredentialFingerprint($token);
+
+        if (upstreamRateTryTake($fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::vrmNow())) {
+            return true;
+        }
+
+        $budget = self::vrmWaitBudgetSeconds($callsRemaining);
+        if ($budget <= 0.0) {
+            aviationwx_log('warning', 'station_power vrm: shared token bucket empty, skipping request', [
+                'label' => $label,
+                'calls_remaining' => $callsRemaining,
+                'credential_fingerprint_prefix' => substr($fingerprint, 0, 8),
+            ], 'app');
+
+            return false;
+        }
+
+        $deadline = self::vrmNow() + $budget;
+        while (true) {
+            $remaining = $deadline - self::vrmNow();
+            if ($remaining <= 0.0) {
+                aviationwx_log('warning', 'station_power vrm: shared token bucket still empty after wait, skipping request', [
+                    'label' => $label,
+                    'waited_seconds' => $budget,
+                    'credential_fingerprint_prefix' => substr($fingerprint, 0, 8),
+                ], 'app');
+
+                return false;
+            }
+            self::vrmSleep((int) ceil(min(self::SHARED_TOKEN_POLL_SECONDS, $remaining)));
+            if (upstreamRateTryTake($fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::vrmNow())) {
+                return true;
+            }
+        }
+    }
+
+    /**
+     * Seconds we may wait on an empty shared bucket.
+     *
+     * With a worker timeout: remaining time minus the reserve and the worst
+     * case for the calls that can still follow. Without one (manual run,
+     * tests): the absolute cap.
+     */
+    private static function vrmWaitBudgetSeconds(int $callsRemaining): float
+    {
+        $remaining = getWorkerTimeRemaining();
+        if ($remaining === PHP_INT_MAX) {
+            return (float) STATION_POWER_VRM_TOKEN_WAIT_MAX_SECONDS;
+        }
+
+        $budget = (float) $remaining - self::SHARED_TOKEN_WAIT_RESERVE_SECONDS - $callsRemaining * CURL_TIMEOUT;
+
+        return max(0.0, $budget);
+    }
+
+    /**
+     * 429 retry wait: upstream hint when present, breaker default otherwise,
+     * capped at the in-flight retry maximum.
+     */
+    private static function vrm429RetryWaitSeconds(array $headers): int
+    {
+        $hint = weatherBackoffOverrideSeconds(HTTP_STATUS_TOO_MANY_REQUESTS, $headers);
+        if ($hint !== null) {
+            return min($hint, STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS);
+        }
+
+        return BACKOFF_BASE_RATE_LIMIT;
+    }
+
+    /**
+     * Whether a 429 in-flight retry fits the remaining worker budget:
+     * wait plus the calls that can still follow (at CURL_TIMEOUT each) plus
+     * the SIGALRM reserve must fit inside getWorkerTimeRemaining(). Without
+     * a configured worker timeout, the wait is capped at the retry maximum.
+     *
+     * Public pure function: the budget math is load bearing (a retry that
+     * overruns the worker dies on SIGALRM mid-request), so tests pin it
+     * directly by setting the worker timeout globals.
+     */
+    public static function vrm429RetryBudgetFits(int $waitSeconds, int $callsRemaining): bool
+    {
+        $remaining = getWorkerTimeRemaining();
+        if ($remaining === PHP_INT_MAX) {
+            return $waitSeconds <= STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS;
+        }
+
+        $budget = $remaining - self::SHARED_TOKEN_WAIT_RESERVE_SECONDS - $callsRemaining * CURL_TIMEOUT;
+
+        return $waitSeconds <= $budget;
+    }
+
+    /**
+     * Monotonic clock for bucket waits. Tests pin $GLOBALS['stationPowerTestNow'];
+     * with $GLOBALS['stationPowerTestSkipSleep'] the skipped sleep seconds keep
+     * the clock advancing so wait loops terminate deterministically.
+     */
+    private static function vrmNow(): float
+    {
+        if (isset($GLOBALS['stationPowerTestNow']) && is_numeric($GLOBALS['stationPowerTestNow'])) {
+            return (float) $GLOBALS['stationPowerTestNow'];
+        }
+
+        return microtime(true) + (float) ($GLOBALS['stationPowerTestSleepAccumulatedSeconds'] ?? 0);
+    }
+
+    private static function vrmSleep(int $seconds): void
+    {
+        if ($seconds <= 0) {
+            return;
+        }
+
+        if (!empty($GLOBALS['stationPowerTestSkipSleep'])) {
+            $GLOBALS['stationPowerTestSleepAccumulatedSeconds'] = (int) ($GLOBALS['stationPowerTestSleepAccumulatedSeconds'] ?? 0) + $seconds;
+            if (isset($GLOBALS['stationPowerTestNow'])) {
+                $GLOBALS['stationPowerTestNow'] = (float) $GLOBALS['stationPowerTestNow'] + $seconds;
+            }
+
+            return;
+        }
+
+        sleep($seconds);
+    }
+
+    /**
+     * One VRM GET with response header capture (HEADERFUNCTION collects into
+     * lowercase-keyed headers for breaker backoff hints). Overridable in
+     * tests via $GLOBALS['stationPowerTestVrmHttpGetHandler'].
+     *
+     * @return array{int, string|null, array<string, string>} code, body, headers
+     */
+    private static function performVrmHttpGet(string $url, string $token): array
+    {
+        if (isset($GLOBALS['stationPowerTestVrmHttpGetHandler']) && is_callable($GLOBALS['stationPowerTestVrmHttpGetHandler'])) {
+            $result = ($GLOBALS['stationPowerTestVrmHttpGetHandler'])($url, $token);
+            if (!is_array($result)) {
+                return [0, null, []];
+            }
+
+            return [
+                (int) ($result['http_code'] ?? 0),
+                isset($result['body']) && $result['body'] !== false ? (string) $result['body'] : null,
+                is_array($result['headers'] ?? null) ? $result['headers'] : [],
+            ];
+        }
+
+        $headers = [];
+        $ch = curl_init();
+        curl_setopt_array($ch, [
+            CURLOPT_URL => $url,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => CURL_CONNECT_TIMEOUT,
+            CURLOPT_TIMEOUT => CURL_TIMEOUT,
+            CURLOPT_HTTPHEADER => [
+                'Accept: application/json',
+                'X-Authorization: Token ' . $token,
+            ],
+            CURLOPT_HEADERFUNCTION => static function ($ch, $line) use (&$headers): int {
+                return circuitBreakerCollectCurlHeaderLine($headers, $line);
+            },
+        ]);
+        $body = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        if ($body === false) {
+            $body = null;
+        }
+        curl_close($ch);
+
+        return [$code, $body, $headers];
     }
 
     /**
@@ -1153,30 +1481,5 @@ final class VrmStationPowerProvider
     {
         $base = self::API_BASE . '/installations/' . $installationId . '/diagnostics';
         return $base . '?' . http_build_query(['count' => '500'], '', '&', PHP_QUERY_RFC3986);
-    }
-
-    /**
-     * @return array{0:int,1:string|null} HTTP status code and body
-     */
-    private static function httpGet(string $url, string $token): array
-    {
-        $ch = curl_init();
-        curl_setopt_array($ch, [
-            CURLOPT_URL => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => CURL_CONNECT_TIMEOUT,
-            CURLOPT_TIMEOUT => CURL_TIMEOUT,
-            CURLOPT_HTTPHEADER => [
-                'Accept: application/json',
-                'X-Authorization: Token ' . $token,
-            ],
-        ]);
-        $body = curl_exec($ch);
-        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        if ($body === false) {
-            $body = null;
-        }
-        curl_close($ch);
-        return [$code, $body];
     }
 }

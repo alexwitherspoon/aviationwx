@@ -71,4 +71,34 @@ final class StationPowerRegistry
 
         return null;
     }
+
+    /**
+     * Whether the shared credential breaker for this station_power block is
+     * open. Only VRM coordinates on a credential today; other providers and
+     * missing credentials report closed so the fetch proceeds (or fails on
+     * its own config validation).
+     *
+     * @param array<string,mixed> $stationPower Airport `station_power` object (provider + config)
+     */
+    public static function credentialBreakerOpen(array $stationPower): bool
+    {
+        $provider = isset($stationPower['provider']) && is_string($stationPower['provider'])
+            ? $stationPower['provider']
+            : '';
+        if ($provider !== self::PROVIDER_VRM) {
+            return false;
+        }
+
+        $config = isset($stationPower['config']) && is_array($stationPower['config'])
+            ? $stationPower['config']
+            : [];
+        $token = isset($config['access_token']) && is_string($config['access_token'])
+            ? $config['access_token']
+            : '';
+        if ($token === '') {
+            return false;
+        }
+
+        return VrmStationPowerProvider::isCredentialBreakerOpen($token);
+    }
 }
