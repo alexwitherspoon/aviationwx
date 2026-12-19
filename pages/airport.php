@@ -163,9 +163,11 @@ $ogImage = null; // Will be set to first webcam if available
 
 // Get first webcam image for Open Graph. Social crawlers fetch og:image
 // without any dashboard context, and the subdomain endpoint serves the
-// dashboard only, so point them at the Public API at a social-friendly size.
+// dashboard only, so point them at the Public API. Use the largest
+// precomputed variant under the size cap: precomputed files cost no CPU
+// at fetch time, unlike on-the-fly transforms.
 if (isset($airport['webcams']) && count($airport['webcams']) > 0) {
-    $ogImage = publicApiV1Url('/airports/' . rawurlencode($airportId) . '/webcams/0/image', true, ['width' => 1200]);
+    $ogImage = buildSocialCardImageUrl($airportId, 0) ?? getDefaultSocialCardImageUrl();
 } else {
     $ogImage = getDefaultSocialCardImageUrl();
 }

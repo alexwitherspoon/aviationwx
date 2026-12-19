@@ -41,7 +41,7 @@ function getWebcamMetadata(string $airportId, int $camIndex): ?array {
     }
     
     $originalFile = getWebcamOriginalPath($airportId, $camIndex);
-    if (!file_exists($originalFile)) {
+    if ($originalFile === null || !file_exists($originalFile)) {
         return null;
     }
     

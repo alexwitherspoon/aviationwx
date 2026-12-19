@@ -335,8 +335,9 @@ function generateAirportSchema($airport, $airportId) {
         $images = [];
         foreach ($airport['webcams'] as $index => $cam) {
             // Public API image URL: the subdomain endpoint serves the
-            // dashboard only, and crawlers read the schema without it
-            $webcamUrl = publicApiV1Url('/airports/' . rawurlencode($airportId) . '/webcams/' . $index . '/image', true, ['width' => 1200]);
+            // dashboard only, and crawlers read the schema without it.
+            // Precomputed variant under the size cap, no transform at fetch time.
+            $webcamUrl = buildSocialCardImageUrl($airportId, $index) ?? getDefaultSocialCardImageUrl();
             $images[] = $webcamUrl;
         }
         if (!empty($images)) {
@@ -786,5 +787,138 @@ function getDefaultSocialCardImageUrl(): string
     return file_exists($aboutPhotoWebp)
         ? $baseUrl . '/public/images/about-photo.webp'
         : $baseUrl . '/public/images/about-photo.jpg';
+}
+
+/**
+ * Pick the social-card variant height whose longest edge stays under $maxEdge.
+ *
+ * Social crawlers want one bounded image, not a custom-size transform. The
+ * largest variant that keeps the long edge under the cap is the sharpest
+ * choice that stays cheap to serve. When source dimensions are unknown, the
+ * largest candidate wins; when nothing fits under the cap, the smallest
+ * candidate wins. The original is never an option.
+ *
+ * @param array $candidateHeights Variant heights in any order
+ * @param int|null $sourceWidth Source image width, null when unknown
+ * @param int|null $sourceHeight Source image height, null when unknown
+ * @param int $maxEdge Longest allowed edge in pixels
+ * @return int|null Chosen height, or null when no positive candidates remain
+ */
+function pickSocialCardVariantHeight(array $candidateHeights, ?int $sourceWidth, ?int $sourceHeight, int $maxEdge): ?int
+{
+    $heights = [];
+    foreach ($candidateHeights as $height) {
+        if (is_numeric($height)) {
+            $height = (int)$height;
+            if ($height > 0) {
+                $heights[$height] = true;
+            }
+        }
+    }
+    if ($heights === []) {
+        return null;
+    }
+
+    $heights = array_keys($heights);
+    rsort($heights);
+
+    $dimensionsKnown = $sourceWidth !== null && $sourceHeight !== null
+        && $sourceWidth > 0 && $sourceHeight > 0;
+
+    foreach ($heights as $height) {
+        if (!$dimensionsKnown) {
+            return $height;
+        }
+        // Same width derivation the embed srcset uses
+        $width = (int)round(($height * $sourceWidth) / $sourceHeight);
+        if (max($height, $width) < $maxEdge) {
+            return $height;
+        }
+    }
+
+    // Nothing fits under the cap: take the smallest variant, never the original
+    return min($heights);
+}
+
+/**
+ * Build the Open Graph / social card image URL for a webcam.
+ *
+ * Points at the largest precomputed variant whose long edge stays under the
+ * cap, so social crawlers get a bounded image without triggering an
+ * on-the-fly transform. Candidates come from the latest variant manifest
+ * when one exists, otherwise the configured variant heights. Returns null
+ * when nothing usable is found, including a manifest that lists no
+ * variants; callers fall back to the brand image.
+ *
+ * @param string $airportId Airport identifier
+ * @param int $camIndex Camera index (0-based)
+ * @param int $maxEdge Longest allowed edge in pixels
+ * @return string|null Absolute URL, or null when no variant can be resolved
+ */
+function buildSocialCardImageUrl(string $airportId, int $camIndex, int $maxEdge = 1600): ?string
+{
+    // Loaded lazily: most pages include seo.php for meta tags and never
+    // touch webcam storage.
+    require_once __DIR__ . '/webcam-variant-manifest.php';
+
+    $candidateHeights = [];
+    $sourceWidth = null;
+    $sourceHeight = null;
+
+    $manifest = getLatestVariantManifest($airportId, $camIndex);
+    if ($manifest !== null) {
+        $sourceDimensions = $manifest['source_dimensions'] ?? [];
+        if (isset($sourceDimensions['width']) && is_numeric($sourceDimensions['width'])
+            && (int)$sourceDimensions['width'] > 0) {
+            $sourceWidth = (int)$sourceDimensions['width'];
+        }
+        if (isset($sourceDimensions['height']) && is_numeric($sourceDimensions['height'])
+            && (int)$sourceDimensions['height'] > 0) {
+            $sourceHeight = (int)$sourceDimensions['height'];
+        }
+        $variants = $manifest['variants'] ?? [];
+        if (is_array($variants)) {
+            foreach ($variants as $height => $formats) {
+                // The image endpoint defaults to fmt=jpg and 400s when the
+                // requested size has no file in that format, so only
+                // heights the manifest lists as jpg are safe candidates.
+                if (is_array($formats) && in_array('jpg', $formats, true)) {
+                    $candidateHeights[] = $height;
+                }
+            }
+        }
+
+        if ($candidateHeights === []) {
+            // The manifest is authoritative: empty variants means the
+            // pipeline wrote no variant files, so any size= URL would
+            // 400. Let the caller fall back to the brand image instead
+            // of guessing a configured height.
+            return null;
+        }
+    } else {
+        $candidateHeights = getVariantHeights($airportId, $camIndex);
+        $metadata = getWebcamMetadata($airportId, $camIndex);
+        if (is_array($metadata)) {
+            if (isset($metadata['width']) && is_numeric($metadata['width'])
+                && (int)$metadata['width'] > 0) {
+                $sourceWidth = (int)$metadata['width'];
+            }
+            if (isset($metadata['height']) && is_numeric($metadata['height'])
+                && (int)$metadata['height'] > 0) {
+                $sourceHeight = (int)$metadata['height'];
+            }
+        }
+    }
+
+    $chosen = pickSocialCardVariantHeight($candidateHeights, $sourceWidth, $sourceHeight, $maxEdge);
+    if ($chosen === null) {
+        return null;
+    }
+
+    return publicApiV1Url(
+        '/airports/' . rawurlencode($airportId) . '/webcams/' . $camIndex . '/image',
+        true,
+        ['size' => $chosen]
+    );
 }
 
