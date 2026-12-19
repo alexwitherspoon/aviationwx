@@ -213,19 +213,19 @@ final class StationPowerVrmResilienceTest extends TestCase
         $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS, 0));
         $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS + 1, 0));
 
-        // Worker with ~100s left: reserve 5 + 4 remaining calls x CURL_TIMEOUT
-        // leaves 55s for the retry wait. The wall clock can tick a second
-        // between setup and the assertion, so pin both sides of the boundary
-        // with one second of slack instead of the exact edge.
+        // Worker with ~100s left: reserve 5 + the retry call and 4 follow-on
+        // calls x CURL_TIMEOUT leaves 45s for the retry wait. The wall clock can
+        // tick a second between setup and the assertion, so pin both sides of the
+        // boundary with one second of slack instead of the exact edge.
         $GLOBALS['_aviationwx_worker_start_time'] = time();
         $GLOBALS['_aviationwx_worker_timeout'] = 100;
-        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(54, 4), 'One second below the boundary must fit');
-        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(56, 4), 'Above the boundary must not fit');
+        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(44, 4), 'One second below the boundary must fit');
+        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(46, 4), 'Above the boundary must not fit');
         $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(1, 4));
 
-        // Same worker, no calls left after this one: budget grows by 40s.
-        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(94, 0));
-        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(96, 0));
+        // Same worker, no calls left after the retry: budget grows by 40s.
+        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(84, 0));
+        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(86, 0));
 
         // Worker almost out of time: even a 1s retry overruns.
         $GLOBALS['_aviationwx_worker_timeout'] = 40;
@@ -234,8 +234,9 @@ final class StationPowerVrmResilienceTest extends TestCase
 
     public function test429SkipsRetryWhenBudgetDoesNotFitAndRecordsOneFailure(): void
     {
-        // 40s worker: remaining 40 - reserve 5 - 4 calls x CURL_TIMEOUT = -5.
-        // A 3s retry wait cannot fit, so the 429 is recorded and the fetch fails.
+        // 40s worker: remaining 40 - reserve 5 - retry call and 4 follow-on
+        // calls x CURL_TIMEOUT = -15. A 3s retry wait cannot fit, so the 429 is
+        // recorded and the fetch fails.
         $GLOBALS['_aviationwx_worker_start_time'] = time();
         $GLOBALS['_aviationwx_worker_timeout'] = 40;
 
@@ -309,7 +310,7 @@ final class StationPowerVrmResilienceTest extends TestCase
             'Bucket must be empty after the burst token'
         );
 
-        // Worker almost out of time: the stats budget (40 - 5 - 40) cannot
+        // Worker almost out of time: the stats budget (40 - 5 - 50) cannot
         // wait for a refill, so the request is skipped locally.
         $GLOBALS['_aviationwx_worker_start_time'] = time();
         $GLOBALS['_aviationwx_worker_timeout'] = 40;
