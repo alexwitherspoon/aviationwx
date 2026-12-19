@@ -42,14 +42,33 @@ class CircuitBreakerAdvancedTest extends TestCase
     
     private function cleanupBackoffState()
     {
+        $this->cleanupBackoffKey($this->testAirportId . '_weather_' . $this->testSourceType);
+    }
+
+    private function cleanupBackoffKey($key)
+    {
         if (file_exists($this->backoffFile)) {
             $backoffData = json_decode(file_get_contents($this->backoffFile), true) ?: [];
-            $key = $this->testAirportId . '_weather_' . $this->testSourceType;
             if (isset($backoffData[$key])) {
                 unset($backoffData[$key]);
                 file_put_contents($this->backoffFile, json_encode($backoffData, JSON_PRETTY_PRINT), LOCK_EX);
             }
         }
+    }
+
+    // Move an at-threshold entry past its backoff window. The stored failure
+    // count stays, which is the state a real expiry leaves behind.
+    private function expireBackoff($key)
+    {
+        $backoffData = json_decode(file_get_contents($this->backoffFile), true) ?: [];
+        $backoffData[$key]['next_allowed_time'] = time() - 1;
+        file_put_contents($this->backoffFile, json_encode($backoffData, JSON_PRETTY_PRINT), LOCK_EX);
+    }
+
+    private function readBackoffState($key)
+    {
+        $backoffData = json_decode(file_get_contents($this->backoffFile), true) ?: [];
+        return $backoffData[$key] ?? [];
     }
     
     /**
@@ -248,6 +267,87 @@ class CircuitBreakerAdvancedTest extends TestCase
         $resultAfter = checkWeatherCircuitBreaker($this->testAirportId, $this->testSourceType);
         $this->assertEquals(0, $resultAfter['failures'], 'Failures should be reset to 0');
         $this->assertFalse($resultAfter['skip'], 'Circuit should not be open');
+    }
+
+    /**
+     * A guarded success reset must be able to close a breaker whose backoff has
+     * already expired.
+     *
+     * Regression for the expired-path baseline. checkCircuitBreakerBase used to
+     * report failures => 0 once the backoff expired while the stored count stayed
+     * at N. A successful fetch captured that 0 as its baseline, so the guarded
+     * reset compared N against 0 and refused to clear the entry forever. The next
+     * single 429 then reopened a breaker that a clean fetch should have closed,
+     * and the count ratcheted upward every cycle.
+     */
+    public function testGuardedReset_ClearsExpiredBreakerOnCleanSuccess()
+    {
+        $key = 'test_guarded_reset_expired';
+        $this->cleanupBackoffKey($key);
+
+        try {
+            $threshold = CIRCUIT_BREAKER_FAILURE_THRESHOLD;
+            for ($i = 0; $i < $threshold; $i++) {
+                recordCircuitBreakerFailureBase($key, $this->backoffFile, 'transient', 503, "seed {$i}");
+            }
+            $this->expireBackoff($key);
+
+            // The check must report the real stored count, not 0, so a caller can
+            // use it as a reset baseline. This is the regression assertion.
+            $check = checkCircuitBreakerBase($key, $this->backoffFile);
+            $this->assertFalse($check['skip'], 'An expired breaker should not skip');
+            $this->assertSame(
+                $threshold,
+                $check['failures'],
+                'An expired check must report the stored failure count, not 0'
+            );
+
+            // A clean fetch with no own failures resets using the observed baseline.
+            recordCircuitBreakerSuccessBase($key, $this->backoffFile, (int) $check['failures']);
+
+            $state = $this->readBackoffState($key);
+            $this->assertSame(0, (int) ($state['failures'] ?? -1), 'A clean success after expiry must clear the count');
+            $this->assertSame(0, (int) ($state['next_allowed_time'] ?? -1), 'A clean success after expiry must clear the backoff');
+        } finally {
+            $this->cleanupBackoffKey($key);
+        }
+    }
+
+    /**
+     * The guarded reset only clears failures the caller has vouched for. A count
+     * higher than the observed baseline means another worker recorded a failure
+     * mid-flight, and that newer backoff must survive the reset.
+     */
+    public function testGuardedReset_PreservesNewerFailureRecordedMidFlight()
+    {
+        $key = 'test_guarded_reset_midflight';
+        $this->cleanupBackoffKey($key);
+
+        try {
+            $threshold = CIRCUIT_BREAKER_FAILURE_THRESHOLD;
+            for ($i = 0; $i < $threshold + 1; $i++) {
+                recordCircuitBreakerFailureBase($key, $this->backoffFile, 'transient', 503, "seed {$i}");
+            }
+            $this->expireBackoff($key);
+
+            // Baseline below the stored count: a newer failure landed after the
+            // observation, so the reset must leave the entry alone.
+            recordCircuitBreakerSuccessBase($key, $this->backoffFile, $threshold - 1);
+            $state = $this->readBackoffState($key);
+            $this->assertSame(
+                $threshold + 1,
+                (int) ($state['failures'] ?? -1),
+                'A newer failure must survive the guarded reset'
+            );
+
+            // Baseline equal to the stored count vouches for all of it, so the
+            // reset clears the entry.
+            recordCircuitBreakerSuccessBase($key, $this->backoffFile, $threshold + 1);
+            $state = $this->readBackoffState($key);
+            $this->assertSame(0, (int) ($state['failures'] ?? -1), 'A reset at the observed count clears the entry');
+        } finally {
+            $this->cleanupBackoffKey($key);
+        }
     }
 }
 

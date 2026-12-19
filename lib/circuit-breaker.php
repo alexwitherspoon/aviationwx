@@ -65,8 +65,10 @@ function checkCircuitBreakerBase($key, $backoffFile) {
         ];
     }
     
-    // Backoff expired - entry will be cleaned up lazily on next write
-    return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => 0, 'last_failure_reason' => null];
+    // Backoff expired - entry will be cleaned up lazily on next write. Report
+    // the stored count, not 0: a guarded success reset takes this as its
+    // baseline, and a 0 baseline would make it refuse to clear the entry.
+    return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => $failures, 'last_failure_reason' => null];
 }
 
 /**
