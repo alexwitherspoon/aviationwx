@@ -539,19 +539,307 @@ class SeoUtilsTest extends TestCase
         $this->assertIsArray($schema['image']);
         $this->assertCount(2, $schema['image']);
         
-        // JSON-LD image URLs point at the Public API, never the
-        // dashboard subdomain webcam endpoint
+        // JSON-LD image URLs point at the Public API precomputed variants,
+        // never the dashboard subdomain webcam endpoint and never an
+        // on-the-fly custom-size transform. With no manifest or metadata
+        // for the fixture airport, the configured variant heights apply
+        // and the largest candidate wins.
         $this->assertSame(
-            publicApiV1Url('/airports/test/webcams/0/image', true, ['width' => 1200]),
+            publicApiV1Url('/airports/test/webcams/0/image', true, ['size' => 1080]),
             $schema['image'][0]
         );
         $this->assertSame(
-            publicApiV1Url('/airports/test/webcams/1/image', true, ['width' => 1200]),
+            publicApiV1Url('/airports/test/webcams/1/image', true, ['size' => 1080]),
             $schema['image'][1]
         );
         foreach ($schema['image'] as $imageUrl) {
             $this->assertStringNotContainsString('webcam.php', $imageUrl);
+            $this->assertStringNotContainsString('width=', $imageUrl);
         }
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - fixture airport resolves a precomputed variant
+     */
+    public function testBuildSocialCardImageUrl_FixtureAirport()
+    {
+        // No manifest or original on disk for the fixture airport, so the
+        // configured heights apply and the largest candidate wins with
+        // unknown source dimensions.
+        $url = buildSocialCardImageUrl('test', 0);
+        $this->assertIsString($url);
+        $this->assertStringContainsString('/airports/test/webcams/0/image', $url);
+        $this->assertStringContainsString('size=1080', $url);
+        $this->assertStringNotContainsString('width=', $url);
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - no manifest filters configured
+     * heights to what the generator could produce for this source
+     */
+    public function testBuildSocialCardImageUrl_NoManifest_FiltersHeightsAboveSource()
+    {
+        // Seed a private camera with a 640x480 original and no variant
+        // manifest. The generator only writes variants at or below the
+        // source height, so 1080 and 720 are not eligible and 360 is the
+        // only pick: the URL must point at size=360, never a dead size.
+        // Private airport id on purpose: other tests in the suite mutate
+        // the shared cache tree, and this fixture must not depend on
+        // bootstrap-seeded state surviving to this point.
+        $airportId = 'seoog_unit';
+        seedMockWebcamData([$airportId], 1);
+
+        try {
+            $url = buildSocialCardImageUrl($airportId, 0);
+            $this->assertIsString($url);
+            $this->assertStringContainsString('/airports/' . $airportId . '/webcams/0/image', $url);
+            $this->assertStringContainsString('size=360', $url);
+        } finally {
+            $base = CACHE_WEBCAMS_DIR . '/' . $airportId;
+            if (is_dir($base)) {
+                $it = new \RecursiveIteratorIterator(
+                    new \RecursiveDirectoryIterator($base, \FilesystemIterator::SKIP_DOTS),
+                    \RecursiveIteratorIterator::CHILD_FIRST
+                );
+                foreach ($it as $file) {
+                    $path = $file->getPathname();
+                    if (is_link($path) || !$file->isDir()) {
+                        @unlink($path);
+                    } else {
+                        @rmdir($path);
+                    }
+                }
+                @rmdir($base);
+            }
+            @apcu_delete("webcam_meta_{$airportId}_0");
+            @apcu_delete("webcam_variant_manifest_scan:{$airportId}:0");
+        }
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - manifest drives selection when present
+     */
+    public function testBuildSocialCardImageUrl_WithManifest()
+    {
+        if (!function_exists('apcu_store')) {
+            $this->markTestSkipped('APCu not available to inject a variant manifest');
+        }
+
+        $latestKey = 'webcam_variant_manifest_latest:test:0';
+        $manifest = [
+            'timestamp' => 1700000000,
+            'source_dimensions' => ['width' => 1920, 'height' => 1080],
+            'original' => ['format' => 'jpg', 'exists' => true],
+            'variants' => [
+                1080 => ['jpg'],
+                720 => ['jpg'],
+            ],
+        ];
+
+        try {
+            apcu_store($latestKey, ['timestamp' => 1700000000, 'manifest' => $manifest], 86400);
+            $url = buildSocialCardImageUrl('test', 0);
+            // 1920x1080 source: the 1080 variant is over the cap, 720
+            // (1280 wide) is the largest that fits
+            $this->assertSame(
+                publicApiV1Url('/airports/test/webcams/0/image', true, ['size' => 720]),
+                $url
+            );
+        } finally {
+            apcu_delete($latestKey);
+        }
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - empty manifest resolves to null
+     */
+    public function testBuildSocialCardImageUrl_EmptyManifest()
+    {
+        if (!function_exists('apcu_store')) {
+            $this->markTestSkipped('APCu not available to inject a variant manifest');
+        }
+
+        $latestKey = 'webcam_variant_manifest_latest:test:0';
+        // The shape storeVariantManifest() writes when every generation
+        // fails: a manifest exists but lists no variant files.
+        $manifest = [
+            'timestamp' => 1700000000,
+            'source_dimensions' => ['width' => 1920, 'height' => 1080],
+            'original' => ['format' => 'jpg', 'exists' => true],
+            'variants' => [],
+            'total_files' => 1,
+        ];
+
+        try {
+            apcu_store($latestKey, ['timestamp' => 1700000000, 'manifest' => $manifest], 86400);
+            // The manifest is authoritative: guessing a configured height
+            // would produce a size= URL that 400s, so resolve to null and
+            // let the caller fall back to the brand image.
+            $this->assertNull(buildSocialCardImageUrl('test', 0));
+        } finally {
+            apcu_delete($latestKey);
+        }
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - heights without a jpg variant are skipped
+     */
+    public function testBuildSocialCardImageUrl_SkipsNonJpgVariants()
+    {
+        if (!function_exists('apcu_store')) {
+            $this->markTestSkipped('APCu not available to inject a variant manifest');
+        }
+
+        $latestKey = 'webcam_variant_manifest_latest:test:0';
+        $manifest = [
+            'timestamp' => 1700000000,
+            'source_dimensions' => ['width' => 1920, 'height' => 1080],
+            'original' => ['format' => 'jpg', 'exists' => true],
+            'variants' => [
+                1080 => ['webp'],
+                720 => ['jpg', 'webp'],
+            ],
+        ];
+
+        try {
+            apcu_store($latestKey, ['timestamp' => 1700000000, 'manifest' => $manifest], 86400);
+            // 1080 exists only as webp: the endpoint defaults to fmt=jpg and
+            // would 400 on size=1080, so it is not a candidate. 720 (1280
+            // wide) is the largest jpg height that fits under the cap.
+            $this->assertSame(
+                publicApiV1Url('/airports/test/webcams/0/image', true, ['size' => 720]),
+                buildSocialCardImageUrl('test', 0)
+            );
+        } finally {
+            apcu_delete($latestKey);
+        }
+    }
+
+    /**
+     * Test pickSocialCardVariantHeight() - landscape source, cap excludes the largest
+     */
+    public function testPickSocialCardVariantHeight_LandscapeSource()
+    {
+        // 1920x1080: the 1080 variant renders 1920 wide (over cap),
+        // 720 renders 1280 (under), so 720 is the pick
+        $this->assertSame(720, pickSocialCardVariantHeight([1080, 720, 360], 1920, 1080, 1600));
+    }
+
+    /**
+     * Test pickSocialCardVariantHeight() - portrait source keeps the largest
+     */
+    public function testPickSocialCardVariantHeight_PortraitSource()
+    {
+        // 1080x1920: even the 1080 variant stays 1080 on its long edge
+        $this->assertSame(1080, pickSocialCardVariantHeight([1080, 720, 360], 1080, 1920, 1600));
+    }
+
+    /**
+     * Test pickSocialCardVariantHeight() - upscaling past the cap is rejected
+     */
+    public function testPickSocialCardVariantHeight_UpscaleOverCap()
+    {
+        // 1280x720 source: a 1080 variant would upscale to 1920 wide
+        // (over cap), 720 renders 1280 (under)
+        $this->assertSame(720, pickSocialCardVariantHeight([1080, 720, 360], 1280, 720, 1600));
+    }
+
+    /**
+     * Test pickSocialCardVariantHeight() - ultrawide source falls to the smallest fitting variant
+     */
+    public function testPickSocialCardVariantHeight_UltrawideSource()
+    {
+        // 4000x1000: 1080 renders 4320 wide, 720 renders 2880, both over
+        // cap; 360 renders 1440 and fits
+        $this->assertSame(360, pickSocialCardVariantHeight([1080, 720, 360], 4000, 1000, 1600));
+    }
+
+    /**
+     * Test pickSocialCardVariantHeight() - nothing fits, smallest variant wins
+     */
+    public function testPickSocialCardVariantHeight_NothingFits()
+    {
+        // 8000x1000: even 360 renders 2880 wide; fall back to the smallest
+        $this->assertSame(360, pickSocialCardVariantHeight([1080, 720, 360], 8000, 1000, 1600));
+    }
+
+    /**
+     * Test pickSocialCardVariantHeight() - a variant rendering exactly at the cap is excluded
+     */
+    public function testPickSocialCardVariantHeight_ExactCapExcluded()
+    {
+        // 1600x900 source: a 900 variant renders 1600 wide, exactly at the
+        // cap, so the strict comparison excludes it and 720 (1280 wide) wins.
+        $this->assertSame(720, pickSocialCardVariantHeight([900, 720, 360], 1600, 900, 1600));
+    }
+
+    /**
+     * Test pickSocialCardVariantHeight() - unknown dimensions take the largest candidate
+     */
+    public function testPickSocialCardVariantHeight_UnknownDimensions()
+    {
+        $this->assertSame(1080, pickSocialCardVariantHeight([1080, 720, 360], null, null, 1600));
+        // A zero dimension counts as unknown
+        $this->assertSame(720, pickSocialCardVariantHeight([360, 720], 1920, 0, 1600));
+    }
+
+    /**
+     * Test pickSocialCardVariantHeight() - unsorted and duplicate candidates
+     */
+    public function testPickSocialCardVariantHeight_UnsortedDuplicates()
+    {
+        $this->assertSame(720, pickSocialCardVariantHeight([360, 1080, 720, 720], 1920, 1080, 1600));
+    }
+
+    /**
+     * Test pickSocialCardVariantHeight() - no usable candidates
+     */
+    public function testPickSocialCardVariantHeight_NoCandidates()
+    {
+        $this->assertNull(pickSocialCardVariantHeight([], 1920, 1080, 1600));
+        $this->assertNull(pickSocialCardVariantHeight(['abc', 0, -5], 1920, 1080, 1600));
+    }
+
+    /**
+     * Test filterGeneratableVariantHeights() - drops heights above the source
+     */
+    public function testFilterGeneratableVariantHeights_DropsHeightsAboveSource()
+    {
+        // The generator rule: a 480p source only ever yields the 360 variant
+        $this->assertSame([360], filterGeneratableVariantHeights([1080, 720, 360], 480));
+    }
+
+    /**
+     * Test filterGeneratableVariantHeights() - boundary height is kept
+     */
+    public function testFilterGeneratableVariantHeights_KeepsBoundaryHeight()
+    {
+        // Mirrors the generator's <= comparison: exact matches stay eligible
+        $this->assertSame([360], filterGeneratableVariantHeights([1080, 720, 360], 360));
+    }
+
+    /**
+     * Test filterGeneratableVariantHeights() - tall source keeps everything
+     */
+    public function testFilterGeneratableVariantHeights_TallSourceKeepsAll()
+    {
+        $this->assertSame([1080, 720, 360], filterGeneratableVariantHeights([1080, 720, 360], 1080));
+    }
+
+    /**
+     * Test filterGeneratableVariantHeights() - unknown source keeps candidates
+     */
+    public function testFilterGeneratableVariantHeights_UnknownSourceKeepsAll()
+    {
+        $this->assertSame([1080, 720, 360], filterGeneratableVariantHeights([1080, 720, 360], null));
+    }
+
+    /**
+     * Test filterGeneratableVariantHeights() - nothing eligible yields empty
+     */
+    public function testFilterGeneratableVariantHeights_NothingEligible()
+    {
+        $this->assertSame([], filterGeneratableVariantHeights([1080, 720, 360], 200));
     }
 
     /**

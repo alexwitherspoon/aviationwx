@@ -106,4 +106,57 @@ class WebcamVariantManifestTest extends TestCase
         $this->assertSame(1, $counts['total']);
         $this->assertSame(0, $counts['available']);
     }
+
+    /**
+     * The disk-scan fallback caches its result briefly: the CLI-written
+     * latest pointer is invisible to FPM, so request paths rely on this
+     * cache to avoid a directory scan per call. A second call must return
+     * the cached manifest even when the file on disk changed.
+     */
+    public function testGetLatestVariantManifest_ScanResultCachedWithinTtl(): void
+    {
+        if (!function_exists('apcu_store')) {
+            $this->markTestSkipped('APCu not available to observe the scan cache');
+        }
+
+        $camIndex = 0;
+        $ts = 1704240000;
+        $scanKey = 'webcam_variant_manifest_scan:' . $this->airportId . ':' . $camIndex;
+        $frameKey = 'webcam_variant_manifest:' . $this->airportId . ':' . $camIndex . ':' . $ts;
+        @apcu_delete($scanKey);
+        @apcu_delete($frameKey);
+
+        $framesDir = getWebcamFramesDir($this->airportId, $camIndex, $ts);
+        ensureCacheDir($framesDir);
+        // A frame file makes the timestamp discoverable by the directory scan
+        file_put_contents($framesDir . '/' . $ts . '_original.jpg', 'x');
+        $manifestPath = $framesDir . '/' . $ts . '_manifest.json';
+        $manifestA = [
+            'timestamp' => $ts,
+            'source_dimensions' => ['width' => 1920, 'height' => 1080],
+            'original' => ['format' => 'jpg', 'exists' => true],
+            'variants' => [720 => ['jpg']],
+            'total_files' => 2,
+        ];
+        file_put_contents($manifestPath, json_encode($manifestA));
+
+        try {
+            $first = getLatestVariantManifest($this->airportId, $camIndex);
+            $this->assertIsArray($first);
+            $this->assertArrayHasKey(720, $first['variants']);
+
+            // Overwrite on disk; the cached scan result must still win
+            $manifestB = $manifestA;
+            $manifestB['variants'] = [360 => ['jpg']];
+            file_put_contents($manifestPath, json_encode($manifestB));
+
+            $second = getLatestVariantManifest($this->airportId, $camIndex);
+            $this->assertIsArray($second);
+            $this->assertArrayHasKey(720, $second['variants']);
+            $this->assertArrayNotHasKey(360, $second['variants']);
+        } finally {
+            @apcu_delete($scanKey);
+            @apcu_delete($frameKey);
+        }
+    }
 }
