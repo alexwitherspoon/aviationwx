@@ -190,4 +190,7 @@ if ($isWorkerMode) {
 
 fwrite(STDERR, "Usage: php fetch-station-power.php --worker <airport_id>\n");
 fwrite(STDERR, "Try --help for more. (Manual refresh uses the same --worker invocation as the scheduler.)\n");
-exit(2);
+// Usage errors are failures, not skips: exit 2 is reserved for the pool's skip
+// classification (breaker open, throttle, expected failure). Matches the
+// invalid-airport-ID path above.
+exit(1);

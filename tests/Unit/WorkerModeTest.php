@@ -135,9 +135,11 @@ class WorkerModeTest extends TestCase
     }
 
     /**
-     * fetch-station-power.php without --worker exits 2 with usage (manual refresh uses --worker like the scheduler).
+     * fetch-station-power.php without --worker exits 1 with usage. Exit 2 is
+     * this script's skip code (breaker open, throttle, expected failure); a
+     * bad invocation is a failure, matching the invalid-airport-ID path.
      */
-    public function testFetchStationPower_NoWorkerArgs_Exit2(): void
+    public function testFetchStationPower_NoWorkerArgs_Exit1(): void
     {
         $script = __DIR__ . '/../../scripts/fetch-station-power.php';
         if (!file_exists($script)) {
@@ -146,7 +148,7 @@ class WorkerModeTest extends TestCase
         }
         $cmd = sprintf('php %s 2>&1', escapeshellarg($script));
         exec($cmd, $output, $exitCode);
-        $this->assertSame(2, $exitCode, 'No --worker should exit 2');
+        $this->assertSame(1, $exitCode, 'No --worker should exit 1');
         $outputStr = implode("\n", $output);
         $this->assertStringContainsString('--worker', $outputStr);
     }
