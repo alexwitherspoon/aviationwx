@@ -5502,6 +5502,41 @@ class ConfigValidationTest extends TestCase
     }
 
     /**
+     * Runtime loading (the path loadConfig actually takes) also rejects a zero
+     * or non-integer station_power_history_retention_hours, not just the
+     * offline validator. A 0 would make the prune cutoff "now" and wipe the
+     * whole ring on the next history write.
+     */
+    public function testPublicApiStationPowerHistoryRetentionHours_RuntimeValidation_Invalid()
+    {
+        $config = $this->createMinimalConfig();
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 0];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Zero station_power_history_retention_hours should fail runtime validation');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => '24'];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'String station_power_history_retention_hours should fail runtime validation');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+    }
+
+    /**
+     * Runtime loading accepts a positive integer retention window
+     */
+    public function testPublicApiStationPowerHistoryRetentionHours_RuntimeValidation_Valid()
+    {
+        $config = $this->createMinimalConfig();
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 48];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertStringNotContainsString(
+            'station_power_history_retention_hours',
+            implode(' ', $result['errors']),
+            'Valid station_power_history_retention_hours should pass runtime validation: ' . implode(', ', $result['errors'])
+        );
+    }
+
+    /**
      * Test public_api.canonical_base_url validation - Valid HTTPS URL
      */
     public function testPublicApiCanonicalBaseUrl_Valid()

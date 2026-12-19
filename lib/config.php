@@ -2445,6 +2445,21 @@ function validateRuntimeConfigSchema(array $config): array {
         $errors = array_merge($errors, $uploadResult['errors']);
     }
 
+    // config.public_api.station_power_history_retention_hours is consumed on
+    // every history write: a 0 makes the prune cutoff "now" and wipes the
+    // ring on the next save. validatePublicApiConfig covers this offline, but
+    // runtime loading is the path that actually serves traffic, so it must
+    // reject bad values too. Fail fast here; never silently wipe the ring.
+    if (isset($config['config']['public_api']) && is_array($config['config']['public_api'])) {
+        $publicApiSection = $config['config']['public_api'];
+        if (isset($publicApiSection['station_power_history_retention_hours'])) {
+            $retentionHours = $publicApiSection['station_power_history_retention_hours'];
+            if (!is_int($retentionHours) || $retentionHours < 1) {
+                $errors[] = 'config.public_api.station_power_history_retention_hours must be a positive integer';
+            }
+        }
+    }
+
     return [
         'valid' => $errors === [],
         'errors' => $errors,
