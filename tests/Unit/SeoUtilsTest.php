@@ -574,6 +574,49 @@ class SeoUtilsTest extends TestCase
     }
 
     /**
+     * Test buildSocialCardImageUrl() - no manifest filters configured
+     * heights to what the generator could produce for this source
+     */
+    public function testBuildSocialCardImageUrl_NoManifest_FiltersHeightsAboveSource()
+    {
+        // Seed a private camera with a 640x480 original and no variant
+        // manifest. The generator only writes variants at or below the
+        // source height, so 1080 and 720 are not eligible and 360 is the
+        // only pick: the URL must point at size=360, never a dead size.
+        // Private airport id on purpose: other tests in the suite mutate
+        // the shared cache tree, and this fixture must not depend on
+        // bootstrap-seeded state surviving to this point.
+        $airportId = 'seoog_unit';
+        seedMockWebcamData([$airportId], 1);
+
+        try {
+            $url = buildSocialCardImageUrl($airportId, 0);
+            $this->assertIsString($url);
+            $this->assertStringContainsString('/airports/' . $airportId . '/webcams/0/image', $url);
+            $this->assertStringContainsString('size=360', $url);
+        } finally {
+            $base = CACHE_WEBCAMS_DIR . '/' . $airportId;
+            if (is_dir($base)) {
+                $it = new \RecursiveIteratorIterator(
+                    new \RecursiveDirectoryIterator($base, \FilesystemIterator::SKIP_DOTS),
+                    \RecursiveIteratorIterator::CHILD_FIRST
+                );
+                foreach ($it as $file) {
+                    $path = $file->getPathname();
+                    if (is_link($path) || !$file->isDir()) {
+                        @unlink($path);
+                    } else {
+                        @rmdir($path);
+                    }
+                }
+                @rmdir($base);
+            }
+            @apcu_delete("webcam_meta_{$airportId}_0");
+            @apcu_delete("webcam_variant_manifest_scan:{$airportId}:0");
+        }
+    }
+
+    /**
      * Test buildSocialCardImageUrl() - manifest drives selection when present
      */
     public function testBuildSocialCardImageUrl_WithManifest()
@@ -755,6 +798,48 @@ class SeoUtilsTest extends TestCase
     {
         $this->assertNull(pickSocialCardVariantHeight([], 1920, 1080, 1600));
         $this->assertNull(pickSocialCardVariantHeight(['abc', 0, -5], 1920, 1080, 1600));
+    }
+
+    /**
+     * Test filterGeneratableVariantHeights() - drops heights above the source
+     */
+    public function testFilterGeneratableVariantHeights_DropsHeightsAboveSource()
+    {
+        // The generator rule: a 480p source only ever yields the 360 variant
+        $this->assertSame([360], filterGeneratableVariantHeights([1080, 720, 360], 480));
+    }
+
+    /**
+     * Test filterGeneratableVariantHeights() - boundary height is kept
+     */
+    public function testFilterGeneratableVariantHeights_KeepsBoundaryHeight()
+    {
+        // Mirrors the generator's <= comparison: exact matches stay eligible
+        $this->assertSame([360], filterGeneratableVariantHeights([1080, 720, 360], 360));
+    }
+
+    /**
+     * Test filterGeneratableVariantHeights() - tall source keeps everything
+     */
+    public function testFilterGeneratableVariantHeights_TallSourceKeepsAll()
+    {
+        $this->assertSame([1080, 720, 360], filterGeneratableVariantHeights([1080, 720, 360], 1080));
+    }
+
+    /**
+     * Test filterGeneratableVariantHeights() - unknown source keeps candidates
+     */
+    public function testFilterGeneratableVariantHeights_UnknownSourceKeepsAll()
+    {
+        $this->assertSame([1080, 720, 360], filterGeneratableVariantHeights([1080, 720, 360], null));
+    }
+
+    /**
+     * Test filterGeneratableVariantHeights() - nothing eligible yields empty
+     */
+    public function testFilterGeneratableVariantHeights_NothingEligible()
+    {
+        $this->assertSame([], filterGeneratableVariantHeights([1080, 720, 360], 200));
     }
 
     /**
