@@ -1071,7 +1071,7 @@ final class VrmStationPowerProvider
      */
     public static function normalizeHistoryBuckets(array $records): array
     {
-        /** @var array<int,array<string,array{avg: float|null, min: float|null, max: float|null}>> $byTs */
+        /** @var array<int,array<string,array{avg: float|null, min: float|null, max: float|null, count: int}>> $byTs */
         $byTs = [];
 
         foreach (self::HISTORY_ATTRIBUTE_FIELDS as $attr => $field) {
@@ -1094,8 +1094,11 @@ final class VrmStationPowerProvider
 
                 $ts = self::alignToBucketGrid((int) ((float) $row[0] / 1000));
                 $avg = self::historyRowValue($row[1], $convertKw);
-                $min = count($row) >= 4 ? self::historyRowValue($row[2], $convertKw) : null;
-                $max = count($row) >= 4 ? self::historyRowValue($row[3], $convertKw) : null;
+                // Only the documented four-element shape carries min/max at
+                // positions 2 and 3. Every other length (two, three, five, ...)
+                // is a single-value row: avg at index 1, no min/max.
+                $min = count($row) === 4 ? self::historyRowValue($row[2], $convertKw) : null;
+                $max = count($row) === 4 ? self::historyRowValue($row[3], $convertKw) : null;
 
                 // A row that reported nothing numeric is no data for this field,
                 // same as an absent series. Never fabricate or zero-fill.
@@ -1103,7 +1106,10 @@ final class VrmStationPowerProvider
                     continue;
                 }
 
-                $incoming = ['avg' => $avg, 'min' => $min, 'max' => $max];
+                // count tracks how many avg samples are merged into this field so
+                // duplicate rows weight their averages by sample count. A row with
+                // a null avg contributes no sample to the average.
+                $incoming = ['avg' => $avg, 'min' => $min, 'max' => $max, 'count' => $avg !== null ? 1 : 0];
                 $byTs[$ts][$field] = self::mergeHistoryBucketStats(
                     $byTs[$ts][$field] ?? null,
                     $incoming
@@ -1122,7 +1128,13 @@ final class VrmStationPowerProvider
         foreach ($byTs as $ts => $fields) {
             $bucket = ['ts' => $ts];
             foreach ($fieldOrder as $field) {
-                $bucket[$field] = $fields[$field] ?? null;
+                $stats = $fields[$field] ?? null;
+                // Strip the internal sample count; the ring stores {avg, min, max} only.
+                $bucket[$field] = $stats === null ? null : [
+                    'avg' => $stats['avg'],
+                    'min' => $stats['min'],
+                    'max' => $stats['max'],
+                ];
             }
             $buckets[] = $bucket;
         }
@@ -1159,12 +1171,13 @@ final class VrmStationPowerProvider
      * Merge a new row's stats into an existing bucket field's stats.
      *
      * Grid-aligned queries return at most one row per bucket, so this merge only fires on
-     * unexpected duplicate rows: min takes the lower value, max the higher, avg averages
-     * the available samples. Nulls never overwrite values.
+     * unexpected duplicate rows: min takes the lower value, max the higher, avg is the
+     * sample-count-weighted mean so every sample counts equally. A merged average is never
+     * allowed to double-weight an earlier collapse. Nulls never overwrite values.
      *
-     * @param array{avg: float|null, min: float|null, max: float|null}|null $existing
-     * @param array{avg: float|null, min: float|null, max: float|null} $incoming
-     * @return array{avg: float|null, min: float|null, max: float|null}
+     * @param array{avg: float|null, min: float|null, max: float|null, count: int}|null $existing
+     * @param array{avg: float|null, min: float|null, max: float|null, count: int} $incoming
+     * @return array{avg: float|null, min: float|null, max: float|null, count: int}
      */
     private static function mergeHistoryBucketStats(?array $existing, array $incoming): array
     {
@@ -1172,27 +1185,36 @@ final class VrmStationPowerProvider
             return $incoming;
         }
 
+        $existingAvg = $existing['avg'];
+        $existingCount = (int) $existing['count'];
+        $incomingAvg = $incoming['avg'];
+        $incomingCount = (int) $incoming['count'];
+
+        if ($incomingAvg === null) {
+            // This row reported no average; it still feeds min/max but adds no
+            // average sample, so the existing average and count stand.
+            $newAvg = $existingAvg;
+            $newCount = $existingCount;
+        } elseif ($existingAvg === null) {
+            $newAvg = $incomingAvg;
+            $newCount = $incomingCount;
+        } else {
+            // Weighted mean: each sample carries equal weight regardless of the
+            // order rows arrived. (10 + 20) / 2 = 15 then (15 + 30) / 2 = 22.5 is
+            // wrong; (10*1 + 20*1 + 30*1) / 3 = 20 is right.
+            $totalCount = $existingCount + $incomingCount;
+            $weighted = ($existingAvg * $existingCount + $incomingAvg * $incomingCount) / $totalCount;
+            // Two near-max finite averages can overflow to INF; that is no data.
+            $newAvg = is_finite($weighted) ? $weighted : null;
+            $newCount = $newAvg === null ? 0 : $totalCount;
+        }
+
         return [
-            'avg' => self::averageOptionalFloats($existing['avg'], $incoming['avg']),
+            'avg' => $newAvg,
             'min' => self::lowerOptionalFloat($existing['min'], $incoming['min']),
             'max' => self::higherOptionalFloat($existing['max'], $incoming['max']),
+            'count' => $newCount,
         ];
-    }
-
-    /**
-     * Mean of the non-null inputs, or null when both are null or the mean is non-finite.
-     */
-    private static function averageOptionalFloats(?float $a, ?float $b): ?float
-    {
-        if ($a === null) {
-            return $b;
-        }
-        if ($b === null) {
-            return $a;
-        }
-        $avg = ($a + $b) / 2;
-        // The sum can overflow to INF when both samples are near float max.
-        return is_finite($avg) ? $avg : null;
     }
 
     /**

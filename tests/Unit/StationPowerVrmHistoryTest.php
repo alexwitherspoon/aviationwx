@@ -163,6 +163,28 @@ final class StationPowerVrmHistoryTest extends TestCase
         $this->assertNotFalse(json_encode($buckets));
     }
 
+    public function testDuplicateRowsWeightedMeanNotSequentialAverage(): void
+    {
+        // Three duplicate rows for one bucket, each contributing one avg sample.
+        // The merged avg is the true mean of every sample, not a running mean of
+        // means: (10 + 20) / 2 = 15 then (15 + 30) / 2 = 22.5 is wrong, while
+        // (10 + 20 + 30) / 3 = 20 is right. A sequential average would report 22.5.
+        $t0 = 1700000100000;
+        $records = [
+            'bs' => [
+                [$t0, 10.0, 9.0, 11.0],
+                [$t0, 20.0, 19.0, 21.0],
+                [$t0, 30.0, 29.0, 31.0],
+            ],
+        ];
+
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+
+        $this->assertCount(1, $buckets);
+        $this->assertSame(['avg' => 20.0, 'min' => 9.0, 'max' => 31.0], $buckets[0]['bs']);
+        $this->assertNotFalse(json_encode($buckets));
+    }
+
     public function testKwAttributesConvertAndWattAttributesPassThrough(): void
     {
         $records = [

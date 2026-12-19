@@ -332,8 +332,11 @@ final class StationPowerVrmNormalizeTest extends TestCase
         $hourly = [
             'success' => true,
             'records' => [
-                'solar_yield' => [[$tsMs, 100.0, 100.0, 100.0]],
-                'consumption' => [[$tsMs, 50.0, 50.0, 50.0]],
+                // avg (100) differs from min (80) and max (120): this pins the
+                // hourly selector to the average column, so reading min or max
+                // instead would fail the assertion below.
+                'solar_yield' => [[$tsMs, 100.0, 80.0, 120.0]],
+                'consumption' => [[$tsMs, 50.0, 40.0, 60.0]],
             ],
         ];
 
