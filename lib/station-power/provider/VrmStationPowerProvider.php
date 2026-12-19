@@ -839,8 +839,8 @@ final class VrmStationPowerProvider
             if ($ts < $windowStartMs || $ts > $windowEndMs) {
                 continue;
             }
-            $idx = count($row) >= 4 ? 3 : 1;
-            $p = $row[$idx] ?? null;
+            // Primary (average) power is index 1 in both row shapes.
+            $p = $row[1] ?? null;
             if (!is_numeric($p)) {
                 continue;
             }
@@ -895,8 +895,10 @@ final class VrmStationPowerProvider
     }
 
     /**
-     * Primary value from the last bucket row. VRM stats rows use `[timestamp_ms, min, max, avg]`; index 3 is
-     * the primary value when four or more elements exist, otherwise index 1.
+     * Primary value from the last bucket row. VRM stats four-element rows are
+     * `[timestamp_ms, avg, min, max]` and two-element rows are `[timestamp_ms, value]`;
+     * the primary (average) value is index 1 in both shapes. Confirmed against live
+     * VRM data across all six sites (2026-12-19).
      *
      * @param array<int,mixed>|null $rows Series rows from VRM stats
      */
@@ -909,8 +911,7 @@ final class VrmStationPowerProvider
         if (!is_array($last) || count($last) < 2) {
             return null;
         }
-        $idx = count($last) >= 4 ? 3 : 1;
-        $v = $last[$idx] ?? null;
+        $v = $last[1] ?? null;
         if (!is_numeric($v)) {
             return null;
         }
@@ -933,9 +934,9 @@ final class VrmStationPowerProvider
      * Normalize one 15-minute stats response's records into ring history buckets.
      *
      * Observed VRM row shapes: `[ts_ms, avg, min, max]` (four elements) and `[ts_ms, value]`
-     * (two elements, value is avg, no min/max). Four-element order is empirical, not the
-     * order the lastRowPrimaryValue docblock claims: real rows satisfy min <= avg <= max
-     * only in this arrangement (e.g. a sag bucket reading [ts, 24.50375, 9.81, 26.63]).
+     * (two elements, value is avg, no min/max). The four-element order is empirical: real
+     * rows satisfy min <= avg <= max only in this arrangement (e.g. a sag bucket reading
+     * [ts, 24.50375, 9.81, 26.63]), confirmed against live data 2026-12-19.
      * Series may be `false` on sites without that hardware; those fields stay null.
      *
      * Bucket ts is floored to the stats grid, so rows from different attributes merge on

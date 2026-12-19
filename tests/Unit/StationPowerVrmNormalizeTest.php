@@ -29,8 +29,8 @@ final class StationPowerVrmNormalizeTest extends TestCase
         $this->assertSame('vrm', $canonical['provider']);
         $this->assertSame(1_700_000_100, $canonical['fetched_at']);
         $this->assertSame(1700000000000, $canonical['sample_time_ms']);
-        // Last column is avg in [ts, min, max, avg] rows
-        $this->assertSame(85.6, $canonical['battery_soc_percent']);
+        // bs row is [ts, avg, min, max]; the canonical current value is the avg
+        $this->assertSame(85.5, $canonical['battery_soc_percent']);
         // consumption and solar_yield are watts; Pc/Pb are kW converted to watts
         $this->assertSame(120.0, $canonical['load_watts']);
         $this->assertSame(570.0, $canonical['solar_total_watts']);
@@ -43,6 +43,27 @@ final class StationPowerVrmNormalizeTest extends TestCase
         $this->assertNull($canonical['load_daily_wh_utc']);
         $this->assertNull($canonical['solar_daily_wh_local']);
         $this->assertNull($canonical['load_daily_wh_local']);
+    }
+
+    public function testCanonicalCurrentValuesUseAvgNotMaxOnVariableRows(): void
+    {
+        // Live VRM four-element rows are [ts, avg, min, max] (probe-confirmed
+        // 2026-12-19). When a bucket varies, the canonical current value must be
+        // the average, not the max. The bs row below is a real sag bucket.
+        $stats = [
+            'success' => true,
+            'records' => [
+                'bs' => [[1700000000000, 24.50375, 9.81, 26.63]],
+                'consumption' => [[1700000000000, 44.731, 40.0, 50.0]],
+                'solar_yield' => [[1700000000000, 57.0, 55.0, 58.0]],
+            ],
+        ];
+
+        $canonical = VrmStationPowerProvider::normalizeFromStatsResponse($stats, null, 1);
+
+        $this->assertSame(24.50375, $canonical['battery_soc_percent']);
+        $this->assertSame(44.731, $canonical['load_watts']);
+        $this->assertSame(57.0, $canonical['solar_total_watts']);
     }
 
     public function testNormalizeWithBatterySummaryWidgetExtractsVoltsAndTtg(): void
@@ -70,9 +91,9 @@ final class StationPowerVrmNormalizeTest extends TestCase
             'success' => true,
             'records' => [
                 'bs' => [[1700000000000, 50.0, 50.0, 50.0]],
-                'consumption' => [[1700000000000, 44.0, 45.0, 44.731]],
-                'solar_yield' => [[1700000000000, 55.0, 58.0, 57.0]],
-                'Pc' => [[1700000000000, 0.01, 0.02, 0.01]],
+                'consumption' => [[1700000000000, 44.731, 44.0, 45.0]],
+                'solar_yield' => [[1700000000000, 57.0, 55.0, 58.0]],
+                'Pc' => [[1700000000000, 0.01, 0.01, 0.02]],
                 'Pb' => [[1700000000000, 0.0, 0.0, 0.0]],
             ],
         ];
@@ -91,7 +112,7 @@ final class StationPowerVrmNormalizeTest extends TestCase
             'records' => [
                 'bs' => [[1700000000000, 50.0, 50.0, 50.0]],
                 'consumption' => [[1700000000000, 10.0, 10.0, 10.0]],
-                'solar_yield' => [[1700000000000, 48.0, 52.0, 49.972]],
+                'solar_yield' => [[1700000000000, 49.972, 48.0, 52.0]],
                 'Pc' => [[1700000000000, 0.02, 0.02, 0.02]],
                 'Pb' => [[1700000000000, 0.0, 0.0, 0.0]],
             ],
@@ -109,8 +130,8 @@ final class StationPowerVrmNormalizeTest extends TestCase
             'success' => true,
             'records' => [
                 'bs' => [[1700000000000, 50.0, 50.0, 50.0]],
-                'consumption' => [[1700000000000, 40.0, 50.0, 44.731]],
-                'Pc' => [[1700000000000, 0.01, 0.02, 0.01]],
+                'consumption' => [[1700000000000, 44.731, 40.0, 50.0]],
+                'Pc' => [[1700000000000, 0.01, 0.01, 0.02]],
                 'Pb' => [[1700000000000, 0.0, 0.0, 0.0]],
             ],
         ];
