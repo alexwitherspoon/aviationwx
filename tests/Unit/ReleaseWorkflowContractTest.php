@@ -595,7 +595,7 @@ class ReleaseWorkflowContractTest extends TestCase
             'the quote/angle-terminated URL shape guard must exist'
         );
         $this->assertMatchesRegularExpression(
-            '/grep -qE \'<\[A-Za-z\/!\]\'/',
+            '/grep -qE \'<\[A-Za-z\/!\?\]\'/',
             $workflow,
             'the raw HTML opener shape guard must exist'
         );
@@ -614,6 +614,13 @@ class ReleaseWorkflowContractTest extends TestCase
             '/gh api --paginate "repos\/\$\{GITHUB_REPOSITORY\}\/releases/',
             $workflow,
             'the release listing must be paginated so previous_tag sees past the first page'
+        );
+        // jq must emit a raw string: without -r a tag arrives quoted and an
+        // empty result becomes a literal "" that slips past the non-empty check.
+        $this->assertMatchesRegularExpression(
+            '/jq \\-r \'\\[\\.\\[\\]/',
+            $workflow,
+            'previous_tag must be extracted with jq -r so the tag is not quoted'
         );
     }
 
@@ -701,9 +708,9 @@ class ReleaseWorkflowContractTest extends TestCase
             ],
             [
                 'label' => 'the raw HTML opener guard must exist',
-                'target' => 'grep -qE \'<[A-Za-z/!]\' <<<"$llm_text"',
+                'target' => 'grep -qE \'<[A-Za-z/!?]\' <<<"$llm_text"',
                 'replacement' => 'grep -qE \'<impossible\' <<<"$llm_text"',
-                'regex' => '/grep -qE \'<\[A-Za-z\/!\]\'/',
+                'regex' => '/grep -qE \'<\[A-Za-z\/!\?\]\'/',
                 'mustMatchBefore' => true,
                 'mustMatchAfter' => false,
             ],
@@ -774,6 +781,242 @@ class ReleaseWorkflowContractTest extends TestCase
                 );
             }
         }
+    }
+
+    /**
+     * The battery above pins the guards as text and proves the pins react to
+     * mutations. What a self-hoster actually sees is the verdict. A URL
+     * running straight into a quote can render a different destination than
+     * the extractor sees, and an unclosed HTML opener swallows the footer.
+     * This test pulls the workflow's own patterns out of the workflow text,
+     * wraps them in a bash mirror of the integrity decision, and runs real
+     * shapes through it: a quoted URL ships pass 1, clean output is adopted,
+     * a dropped link ships pass 1, and an unclosed <? opener ships pass 1.
+     */
+    public function testWorkflow_IntegrityDecisionFailsClosedOnBadShapes(): void
+    {
+        $workflow = $this->readRepoFile('.github/workflows/release.yml');
+        $driver = $this->writeIntegrityDecisionDriver($workflow);
+
+        try {
+            $collected = implode("\n", [
+                '## Fixed',
+                '',
+                '- Reject malformed METAR remarks instead of crashing the parser '
+                . '([#701](https://github.com/aviationwx/aviationwx/pull/701))',
+            ]);
+
+            // A URL running straight into a quote. GFM can render a
+            // destination with the quote in it, so the link sets match
+            // while the rendered output does not. Fail closed.
+            $quoted = implode("\n", [
+                '## Fixed',
+                '',
+                '- Reject malformed METAR remarks instead of crashing the parser '
+                . '([#701](https://github.com/aviationwx/aviationwx/pull/701"suffix))',
+            ]);
+
+            // The control: same link set, no odd shape, adopted.
+            $clean = $collected;
+
+            // A dropped link fails the set comparison.
+            $dropped = implode("\n", [
+                '## Fixed',
+                '',
+                '- Reject malformed METAR remarks instead of crashing the parser',
+            ]);
+
+            // An unclosed <? opener swallows the footer at render time.
+            $pi = $collected . "\n" . '  <?example';
+
+            $this->assertSame('FALLBACK', $this->runIntegrityDecision($driver, $quoted, $collected));
+            $this->assertSame('ADOPT', $this->runIntegrityDecision($driver, $clean, $collected));
+            $this->assertSame('FALLBACK', $this->runIntegrityDecision($driver, $dropped, $collected));
+            $this->assertSame('FALLBACK', $this->runIntegrityDecision($driver, $pi, $collected));
+        } finally {
+            @unlink($driver);
+        }
+    }
+
+    /**
+     * Pull the link-extraction and shape-guard patterns out of the workflow
+     * text and wrap them in a bash mirror of the integrity decision. The
+     * driver is rebuilt from the workflow on every run, so editing a
+     * pattern in the workflow changes what this test exercises. The
+     * decision shape itself (set comparison, three guards, adoption
+     * branch) is pinned by the contract assertions elsewhere in this file.
+     */
+    private function writeIntegrityDecisionDriver(string $workflow): string
+    {
+        $link = [];
+        preg_match_all("/grep -oE '([^']+)'/", $workflow, $link);
+        $this->assertNotEmpty($link[1] ?? [], 'the link-extraction pattern must exist in the workflow');
+
+        $guards = [];
+        preg_match_all("/grep -qE '([^']+)'/", $workflow, $guards);
+        $quoteGuard = null;
+        $htmlGuard = null;
+        foreach ($guards[1] ?? [] as $guard) {
+            if (str_contains($guard, '["<>]')) {
+                $quoteGuard = $guard;
+            }
+            if (str_contains($guard, '<[A-Za-z')) {
+                $htmlGuard = $guard;
+            }
+        }
+        $this->assertNotNull($quoteGuard, 'the quote-suffix guard pattern must exist in the workflow');
+        $this->assertNotNull($htmlGuard, 'the HTML-opener guard pattern must exist in the workflow');
+
+        $fenceMatches = preg_match("/grep -cE '([^']+)'/", $workflow, $fence);
+        $this->assertSame(1, $fenceMatches, 'the fence-count pattern must exist exactly once in the workflow');
+
+        foreach ([$link[1][0], (string) $quoteGuard, (string) $htmlGuard, $fence[1]] as $pattern) {
+            $this->assertStringNotContainsString(
+                "'",
+                $pattern,
+                'guard patterns cannot contain a single quote, the driver quotes them'
+            );
+        }
+
+        $driver = <<<'BASH'
+#!/usr/bin/env bash
+# Mirror of the release workflow's notes-integrity decision. The patterns
+# are pulled from the workflow text at test time. Never run in production.
+set -u
+llm_text="$(cat "$1")"
+collected="$(cat "$2")"
+integrity_ok=1
+pass1_links="$({ grep -oE '__LINK__' <<<"$collected" || true; } | sort -u)"
+llm_links="$({ grep -oE '__LINK__' <<<"$llm_text" || true; } | sort -u)"
+if [ "$pass1_links" != "$llm_links" ]; then
+  integrity_ok=0
+fi
+fence_count="$(grep -cE '__FENCE__' <<<"$llm_text" || true)"
+if grep -qE '__QUOTE__' <<<"$llm_text" \
+  || grep -qE '__HTML__' <<<"$llm_text" \
+  || [ $(( ${fence_count:-0} % 2 )) -ne 0 ]; then
+  integrity_ok=0
+fi
+if [ "$integrity_ok" -eq 1 ]; then
+  echo ADOPT
+else
+  echo FALLBACK
+fi
+
+BASH;
+        $driver = str_replace(
+            ['__LINK__', '__QUOTE__', '__HTML__', '__FENCE__'],
+            [$link[1][0], (string) $quoteGuard, (string) $htmlGuard, $fence[1]],
+            $driver
+        );
+
+        $path = tempnam(sys_get_temp_dir(), 'rn-integrity-driver-');
+        $this->assertIsString($path);
+        $written = file_put_contents($path, $driver);
+        $this->assertNotFalse($written, 'the driver script must be writable');
+
+        return $path;
+    }
+
+    /**
+     * Run the driver once with a sample pair and return its verdict.
+     * Mirrors the collector tests: temp files, real exec, real cleanup.
+     */
+    private function runIntegrityDecision(string $driver, string $llmText, string $collected): string
+    {
+        $llmPath = tempnam(sys_get_temp_dir(), 'rn-llm-text-');
+        $collectedPath = tempnam(sys_get_temp_dir(), 'rn-collected-');
+        $this->assertIsString($llmPath);
+        $this->assertIsString($collectedPath);
+        $this->assertNotFalse(file_put_contents($llmPath, $llmText));
+        $this->assertNotFalse(file_put_contents($collectedPath, $collected));
+
+        $command = 'bash ' . escapeshellarg($driver)
+            . ' ' . escapeshellarg($llmPath)
+            . ' ' . escapeshellarg($collectedPath);
+        $out = [];
+        $rc = 0;
+        exec($command, $out, $rc);
+
+        @unlink($llmPath);
+        @unlink($collectedPath);
+
+        $this->assertSame(0, $rc, 'the integrity driver must exit 0, output: ' . implode("\n", $out));
+        $this->assertCount(1, $out, 'the integrity driver must print exactly one verdict line');
+
+        return trim($out[0]);
+    }
+
+    /**
+     * The previous_tag lookup has two failure shapes a text pin cannot see:
+     * a tag that comes back quoted, and an empty list that comes back as a
+     * literal "" slipping past the non-empty check. This test runs the
+     * workflow's own jq filter, pulled from the workflow text, against a
+     * stable release hiding behind drafts and prereleases, and against an
+     * empty list. The first must come back raw and unquoted, the second
+     * must come back truly empty so the workflow routes the week to the
+     * template floor.
+     */
+    public function testWorkflow_PreviousTagFilterReturnsRawTagAndEmptyString(): void
+    {
+        $workflow = $this->readRepoFile('.github/workflows/release.yml');
+
+        $filters = [];
+        preg_match_all("/jq -r '([^']+)'/", $workflow, $filters);
+        $filter = null;
+        foreach ($filters[1] ?? [] as $candidate) {
+            if (str_contains($candidate, 'tag_name')) {
+                $filter = $candidate;
+            }
+        }
+        $this->assertNotNull($filter, 'the previous_tag jq filter must exist in the workflow');
+        $this->assertStringNotContainsString(
+            "'",
+            $filter,
+            'the filter cannot contain a single quote, the test shell-quotes it'
+        );
+
+        // A stable release behind a draft and a prerelease. The filter must
+        // skip both and emit the tag raw, unquoted.
+        $releases = json_encode([
+            ['tag_name' => 'v2026.12.18-6078599', 'draft' => false, 'prerelease' => false, 'created_at' => '2026-12-18T20:30:00Z'],
+            ['tag_name' => 'v2026.12.17-deadbee', 'draft' => true, 'prerelease' => false, 'created_at' => '2026-12-17T20:30:00Z'],
+            ['tag_name' => 'v2026.12.16-abc1234', 'draft' => false, 'prerelease' => true, 'created_at' => '2026-12-16T20:30:00Z'],
+            ['tag_name' => 'v2026.12.11-1111111', 'draft' => false, 'prerelease' => false, 'created_at' => '2026-12-11T20:30:00Z'],
+        ]);
+        $this->assertIsString($releases);
+
+        $this->assertSame(
+            'v2026.12.18-6078599',
+            $this->runPreviousTagFilter($filter, $releases)
+        );
+
+        // No stable release at all: a truly empty string, so the workflow's
+        // non-empty check routes the week to the template floor.
+        $this->assertSame('', $this->runPreviousTagFilter($filter, '[]'));
+    }
+
+    /**
+     * Run the workflow's own jq filter against one releases document and
+     * return its stdout. Mirrors the collector tests: temp file, real exec,
+     * real cleanup.
+     */
+    private function runPreviousTagFilter(string $filter, string $releases): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'rn-releases-');
+        $this->assertIsString($path);
+        $this->assertNotFalse(file_put_contents($path, $releases));
+
+        $command = 'jq -r ' . escapeshellarg($filter) . ' < ' . escapeshellarg($path);
+        $out = [];
+        $rc = 0;
+        exec($command, $out, $rc);
+
+        @unlink($path);
+
+        $this->assertSame(0, $rc, 'the previous_tag filter must exit 0, output: ' . implode("\n", $out));
+
+        return trim(implode("\n", $out));
     }
 
     /**

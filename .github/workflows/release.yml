@@ -207,9 +207,11 @@ jobs:
             # mistaken for the previous one. An empty result on a successful
             # call is a fresh repo. A failed call cannot be told apart from
             # it, so the template floor covers the week and the warning says
-            # so in the log.
+            # so in the log. jq emits a raw string; its default would quote
+            # the tag and send generate-notes a previous_tag_name that matches
+            # no release.
             previous_tag="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-              | jq '[.[] | select(.draft == false and .prerelease == false)] | sort_by(.created_at) | reverse | .[0].tag_name // ""')" || {
+              | jq -r '[.[] | select(.draft == false and .prerelease == false)] | sort_by(.created_at) | reverse | .[0].tag_name // ""')" || {
               echo "::warning::Could not resolve the previous release tag; this week falls back to the template floor."
               previous_tag=""
             }
@@ -326,14 +328,14 @@ jobs:
                       # allows quotes and angle brackets inside a bare link
                       # destination, so a URL running straight into one of
                       # them can render a different destination than the one
-                      # extracted here. A raw HTML opener (a tag, or an
-                      # unclosed comment) can swallow or replace rendered
+                      # extracted here. A raw HTML opener (a tag, an unclosed
+                      # comment, or a <? opener) can swallow or replace rendered
                       # content without touching any link, and an unclosed
                       # code fence does the same to the footer appended
                       # below. All three fail closed: ship pass 1.
                       fence_count="$(grep -cE '^ {0,3}```' <<<"$llm_text" || true)"
                       if grep -qE 'https?://[^[:space:]"<>)]+["<>]' <<<"$llm_text" \
-                        || grep -qE '<[A-Za-z/!]' <<<"$llm_text" \
+                        || grep -qE '<[A-Za-z/!?]' <<<"$llm_text" \
                         || [ $(( ${fence_count:-0} % 2 )) -ne 0 ]; then
                         integrity_ok=0
                       fi
