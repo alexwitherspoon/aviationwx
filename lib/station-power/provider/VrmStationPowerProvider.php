@@ -889,7 +889,8 @@ final class VrmStationPowerProvider
             $sum += $pW * $bucketHours;
             $any = true;
         }
-        return $any ? $sum : null;
+        // The running sum can overflow to INF even when every row is finite.
+        return $any && is_finite($sum) ? $sum : null;
     }
 
     /**
@@ -915,7 +916,14 @@ final class VrmStationPowerProvider
         }
 
         $solarWh = null;
-        if (isset($totals['solar_yield']) && is_numeric($totals['solar_yield'])) {
+        // A solar_yield that is present but non-finite (1e400 casts to INF) falls
+        // through to the Pc/Pb sum instead of masking it. The post-check below
+        // still guards whatever this picks.
+        if (
+            isset($totals['solar_yield'])
+            && is_numeric($totals['solar_yield'])
+            && is_finite((float) $totals['solar_yield'])
+        ) {
             $solarWh = (float) $totals['solar_yield'];
         } elseif (
             (isset($totals['Pc']) && is_numeric($totals['Pc']))
@@ -1085,7 +1093,9 @@ final class VrmStationPowerProvider
         if (!is_finite($f)) {
             return null;
         }
-        return $convertKw ? $f * self::KW_TO_W : $f;
+        $w = $convertKw ? $f * self::KW_TO_W : $f;
+        // The kW-to-W multiply can push a near-max finite input to INF.
+        return is_finite($w) ? $w : null;
     }
 
     /**
@@ -1113,7 +1123,7 @@ final class VrmStationPowerProvider
     }
 
     /**
-     * Mean of the non-null inputs, or null when both are null.
+     * Mean of the non-null inputs, or null when both are null or the mean is non-finite.
      */
     private static function averageOptionalFloats(?float $a, ?float $b): ?float
     {
@@ -1123,7 +1133,9 @@ final class VrmStationPowerProvider
         if ($b === null) {
             return $a;
         }
-        return ($a + $b) / 2;
+        $avg = ($a + $b) / 2;
+        // The sum can overflow to INF when both samples are near float max.
+        return is_finite($avg) ? $avg : null;
     }
 
     /**
@@ -1175,18 +1187,20 @@ final class VrmStationPowerProvider
     }
 
     /**
-     * Sum of Pc and Pb in watts (or Wh after integration). Null inputs count as zero; the result is null only when both inputs are null.
+     * Sum of Pc and Pb in watts (or Wh after integration). Null inputs count as zero; the result is null when both inputs are null or the sum is non-finite.
      *
      * @param float|null $pcW Solar to loads (W), or integrated Pc contribution (Wh)
      * @param float|null $pbW Solar to battery (W), or integrated Pb contribution (Wh)
-     * @return float|null Sum, or null when both inputs are unknown
+     * @return float|null Sum, or null when both inputs are unknown or the sum is non-finite
      */
     private static function sumOptionalWatts(?float $pcW, ?float $pbW): ?float
     {
         if ($pcW === null && $pbW === null) {
             return null;
         }
-        return (float) ($pcW ?? 0.0) + (float) ($pbW ?? 0.0);
+        $sum = (float) ($pcW ?? 0.0) + (float) ($pbW ?? 0.0);
+        // Two near-max finite values can sum to INF, which is not json_encode-able.
+        return is_finite($sum) ? $sum : null;
     }
 
     /**
@@ -1480,7 +1494,8 @@ final class VrmStationPowerProvider
         }
         $v = $entry['value'] ?? null;
         if (is_numeric($v)) {
-            return (string) $v;
+            // Non-finite is no data here too: 1e400 would stringify to "INF".
+            return is_finite((float) $v) ? (string) $v : null;
         }
         return null;
     }
@@ -1514,7 +1529,8 @@ final class VrmStationPowerProvider
         }
         $v = $data[$key]['value'] ?? null;
         if (is_numeric($v)) {
-            return (string) $v;
+            // Non-finite is no data here too: 1e400 would stringify to "INF".
+            return is_finite((float) $v) ? (string) $v : null;
         }
         return null;
     }

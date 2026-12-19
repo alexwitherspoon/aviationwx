@@ -191,6 +191,38 @@ final class StationPowerVrmNormalizeTest extends TestCase
         $this->assertIsString(json_encode($canonical));
     }
 
+    public function testNonFiniteTtgMetaValueBecomesNull(): void
+    {
+        // TTG meta 52 with a 1e400 value: (string) INF is "INF", not a display.
+        // Non-finite TTG is no data here too, and the row must stay encodable.
+        $stats = ['success' => true, 'records' => ['bs' => [[1700000000000, 90.0, 90.0, 90.0]]]];
+        $widget = json_decode(
+            '{"success": true, "records": {"data": {"52": {"value": 1e400}}}}',
+            true
+        );
+
+        $canonical = VrmStationPowerProvider::normalizeFromStatsResponse($stats, $widget, 1);
+
+        $this->assertNull($canonical['time_to_go_display']);
+        $this->assertIsString(json_encode($canonical));
+    }
+
+    public function testNonFiniteTtgFallbackEntryBecomesNull(): void
+    {
+        // Same defense on the description-scan fallback: a TTG-shaped row with
+        // 1e400 and no formattedValue must not stringify to "INF".
+        $stats = ['success' => true, 'records' => ['bs' => [[1700000000000, 90.0, 90.0, 90.0]]]];
+        $widget = json_decode(
+            '{"success": true, "records": {"data": {"100": {"description": "Time to go", "value": 1e400}}}}',
+            true
+        );
+
+        $canonical = VrmStationPowerProvider::normalizeFromStatsResponse($stats, $widget, 1);
+
+        $this->assertNull($canonical['time_to_go_display']);
+        $this->assertIsString(json_encode($canonical));
+    }
+
     public function testNormalizeWithBatterySummaryWidgetFallbackMetaIds(): void
     {
         $stats = ['success' => true, 'records' => ['bs' => [[1700000000000, 90.0, 90.0, 90.0]]]];
@@ -266,6 +298,29 @@ final class StationPowerVrmNormalizeTest extends TestCase
         $this->assertSame(4.1, $merged['load_daily_wh_utc']);
     }
 
+    public function testMergeOverallstatsNonFiniteSolarYieldFallsThroughToPcPb(): void
+    {
+        // A present-but-1e400 solar_yield must not mask the Pc/Pb fallback.
+        // Before the is_finite branch guard, the INF yield won the branch, the
+        // post-check nulled it, and the elseif never ran: real watts became
+        // null. With the guard, the fall-through picks Pc + Pb like any missing
+        // solar_yield.
+        $base = VrmStationPowerProvider::normalizeFromStatsResponse(
+            ['success' => true, 'records' => ['bs' => [[1700000000000, 90.0, 90.0, 90.0]]]],
+            null,
+            1000
+        );
+        $overall = json_decode(
+            '{"today": {"totals": {"solar_yield": 1e400, "Pc": 6.33, "Pb": 7.77, "consumption": 4.1}}}',
+            true
+        );
+
+        $merged = VrmStationPowerProvider::mergeOverallstatsIntoCanonical($base, $overall);
+
+        $this->assertSame(14100.0, $merged['solar_daily_wh_utc']);
+        $this->assertSame(4.1, $merged['load_daily_wh_utc']);
+    }
+
     public function testMergeLocalDailyWhFromHourlyStatsUsesLocalMidnightToNow(): void
     {
         $base = VrmStationPowerProvider::normalizeFromStatsResponse(
@@ -319,6 +374,68 @@ final class StationPowerVrmNormalizeTest extends TestCase
 
         $this->assertSame(120.0, $merged['solar_daily_wh_local']);
         $this->assertSame(30.0, $merged['load_daily_wh_local']);
+    }
+
+    public function testMergeLocalDailyWhAccumulatedOverflowBecomesNull(): void
+    {
+        // Two near-max finite solar_yield rows: each passes the per-row guard,
+        // but the running sum overflows to INF. The accumulate guard turns the
+        // result back into no data instead of an unencodable value.
+        $base = VrmStationPowerProvider::normalizeFromStatsResponse(
+            ['success' => true, 'records' => ['bs' => [[1700000000000, 90.0, 90.0, 90.0]]]],
+            null,
+            1000
+        );
+        $noon = strtotime('2024-01-15 12:00:00 UTC');
+        $hourly = [
+            'success' => true,
+            'records' => [
+                'solar_yield' => [
+                    [$noon * 1000, 1.79e308, 1.79e308, 1.79e308],
+                    [($noon + 3600) * 1000, 1.79e308, 1.79e308, 1.79e308],
+                ],
+            ],
+        ];
+
+        $merged = VrmStationPowerProvider::mergeLocalDailyWhFromStats(
+            $base,
+            $hourly,
+            'UTC',
+            $noon + 7200
+        );
+
+        $this->assertNull($merged['solar_daily_wh_local']);
+        $this->assertIsString(json_encode($merged));
+    }
+
+    public function testMergeLocalDailyWhPcPbSumOverflowBecomesNull(): void
+    {
+        // Pc and Pb each integrate to a near-max finite Wh (one row, kW scaled);
+        // the sumOptionalWatts add overflows to INF and must become no data
+        // instead of failing the cache write.
+        $base = VrmStationPowerProvider::normalizeFromStatsResponse(
+            ['success' => true, 'records' => ['bs' => [[1700000000000, 90.0, 90.0, 90.0]]]],
+            null,
+            1000
+        );
+        $noon = strtotime('2024-01-15 12:00:00 UTC');
+        $hourly = [
+            'success' => true,
+            'records' => [
+                'Pc' => [[$noon * 1000, 1.79e305, 1.79e305, 1.79e305]],
+                'Pb' => [[$noon * 1000, 1.79e305, 1.79e305, 1.79e305]],
+            ],
+        ];
+
+        $merged = VrmStationPowerProvider::mergeLocalDailyWhFromStats(
+            $base,
+            $hourly,
+            'UTC',
+            $noon + 7200
+        );
+
+        $this->assertNull($merged['solar_daily_wh_local']);
+        $this->assertIsString(json_encode($merged));
     }
 
     public function testMergeDiagnosticsFillsNullBatteryVoltsAndTtg(): void

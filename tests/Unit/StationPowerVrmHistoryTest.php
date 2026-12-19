@@ -129,6 +129,40 @@ final class StationPowerVrmHistoryTest extends TestCase
         $this->assertNotFalse(json_encode($buckets));
     }
 
+    public function testKwMultiplyOverflowBecomesNoData(): void
+    {
+        // 1.8e305 is finite, but 1.8e305 * 1000 overflows to INF. The guard
+        // runs after the kW multiply, matching solarKwToWatts in the canonical
+        // path: the derived value is checked, not just the input.
+        $records = ['Pc' => [[1700000100000, 1.0, 1.8e305, 1.8e305]]];
+
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+
+        $this->assertCount(1, $buckets);
+        $this->assertSame(['avg' => 1000.0, 'min' => null, 'max' => null], $buckets[0]['pc']);
+        $this->assertNotFalse(json_encode($buckets));
+    }
+
+    public function testDuplicateRowAvgOverflowBecomesNull(): void
+    {
+        // Duplicate rows for one bucket: 1.7e308 + 1.7e308 overflows to INF
+        // before the /2, so the averaged sample is no data. min and max pick
+        // instead of add, so they survive.
+        $t0 = 1700000100000;
+        $records = [
+            'bs' => [
+                [$t0, 1.7e308, 1.7e308, 1.7e308],
+                [$t0, 1.7e308, 1.7e308, 1.7e308],
+            ],
+        ];
+
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+
+        $this->assertCount(1, $buckets);
+        $this->assertSame(['avg' => null, 'min' => 1.7e308, 'max' => 1.7e308], $buckets[0]['bs']);
+        $this->assertNotFalse(json_encode($buckets));
+    }
+
     public function testKwAttributesConvertAndWattAttributesPassThrough(): void
     {
         $records = [
