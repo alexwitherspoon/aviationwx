@@ -29,8 +29,14 @@
  *      for pushing a git tag, cutting a Release, and re-tagging an image.
  *   6. Every mutating step is idempotent, so a rerun after a partial failure
  *      finishes the release instead of stranding it or fighting the API over
- *      a duplicate. The git tag and Release are created through the API, so
- *      the job needs no checkout.
+ *      a duplicate. The git tag and Release are created through the API, not
+ *      local git, so they never depend on the working tree. The one checkout
+ *      reads the notes collector and guidelines at the resolved release sha
+ *      and commits nothing.
+ *   7. The notes pipeline is deterministic first. A cleanup pass always
+ *      produces shippable notes, and an optional LLM pass polishes them. Any
+ *      LLM failure ships the deterministic output, so a release never dies
+ *      over notes.
  *
  * @package AviationWX\Tests\Unit
  */
@@ -344,9 +350,15 @@ class ReleaseWorkflowContractTest extends TestCase
      * succeeded, a plain rerun must finish the release, not duplicate what
      * already landed or strand the rest. The git tag and the Release are
      * each checked for existence before creation, and both are created
-     * through the API, so the job needs no checkout and a rerun is clean.
+     * through the API rather than local git, so a rerun is clean.
+     *
+     * The job does check out the release commit, read-only, to read the
+     * notes collector and guidelines. The checkout must pin to the resolved
+     * release sha, never github.sha or GITHUB_SHA, so the notes always
+     * describe the commit being released and a dispatch from another branch
+     * cannot read that branch's tree.
      */
-    public function testWorkflow_IsIdempotentAndNeedsNoCheckout(): void
+    public function testWorkflow_IsIdempotentAndChecksOutTheReleaseCommit(): void
     {
         $workflow = $this->readRepoFile('.github/workflows/release.yml');
 
@@ -388,7 +400,7 @@ class ReleaseWorkflowContractTest extends TestCase
         );
 
         // The git tag is annotated, created through the API as a tag object
-        // (type=commit) plus a ref. No local git, no checkout.
+        // (type=commit) plus a ref. No local git for the tag itself.
         $this->assertMatchesRegularExpression(
             '/-f type=commit/',
             $workflow,
@@ -405,12 +417,606 @@ class ReleaseWorkflowContractTest extends TestCase
             'the git ref must be created through the API'
         );
 
-        // No checkout: the job works entirely against API refs.
-        $this->assertDoesNotMatchRegularExpression(
-            '/actions\/checkout/',
+        // The one checkout reads the notes inputs from disk. It must be the
+        // sha-pinned actions/checkout at the resolved release sha, so the
+        // notes always describe the commit being released.
+        $this->assertMatchesRegularExpression(
+            '/uses: actions\/checkout@/',
             $workflow,
-            'the release job must not need a checkout'
+            'the release job checks out the tree to read its notes inputs'
         );
+        $this->assertMatchesRegularExpression(
+            '/^[ \t]+ref: \$\{\{ steps\.plan\.outputs\.sha \}\}$/m',
+            $workflow,
+            'the checkout must pin to the resolved release sha'
+        );
+
+        // The checkout ref is never the branch tip. github.sha and GITHUB_SHA
+        // are the triggering commit, which a manual dispatch sets to the
+        // branch head rather than main; reading notes from there could
+        // describe unreviewed code.
+        $this->assertDoesNotMatchRegularExpression(
+            '/ref: \$\{\{ github\.sha \}\}/',
+            $workflow,
+            'the checkout must not read the branch tip'
+        );
+        $this->assertDoesNotMatchRegularExpression(
+            '/ref: \$\{GITHUB_SHA\}/',
+            $workflow,
+            'the checkout must not read the branch tip'
+        );
+
+        // The checkout runs before the Release step, which reads the collector
+        // and guidelines from the working tree. Checking out after the Release
+        // would ship notes gathered from an empty tree.
+        $checkoutAt = strpos($workflow, 'name: Check out the release commit');
+        $releaseAt = strpos($workflow, 'name: Create the GitHub Release');
+        $this->assertNotFalse($checkoutAt, 'the checkout step must exist');
+        $this->assertNotFalse($releaseAt, 'the Release step must exist');
+        $this->assertLessThan(
+            $releaseAt,
+            $checkoutAt,
+            'the checkout must run before the Release step reads its notes inputs'
+        );
+    }
+
+    /**
+     * The notes pipeline is deterministic first, and an optional LLM pass
+     * polishes it. The contract that keeps a release alive over notes:
+     *
+     *   1. A deterministic cleanup pass always runs and always produces
+     *      shippable notes. The LLM is optional and only polishes.
+     *   2. The LLM pass runs only when the API key is present (it rides in
+     *      env, not a step if, because the secrets context is unavailable
+     *      there) and the deterministic pass has content.
+     *   3. Every LLM failure path ships the deterministic output: a missing
+     *      key, an empty response, a non-completed status, empty text, or an
+     *      integrity violation. The release never dies over notes.
+     *   4. The Image and Commit footer is appended deterministically after
+     *      the LLM pass, never through it, so the model cannot drop or alter
+     *      it.
+     *
+     * Vendor parameters (the auto-router plugin id, the cost tier) are
+     * deliberately not pinned here: they are OpenRouter internals that drift,
+     * and the fail-open wrapper covers the drift. The repo-side guards below
+     * are what keep the release safe.
+     */
+    public function testWorkflow_NotesPipelineIsDeterministicFirstAndFailOpen(): void
+    {
+        $workflow = $this->readRepoFile('.github/workflows/release.yml');
+
+        // The OpenRouter key rides in the Release step's env, gated so the LLM
+        // pass runs only when the key exists. The secrets context is not
+        // available in a step if, so the gate is a shell test on the env var.
+        $this->assertMatchesRegularExpression(
+            '/^[ \t]+OPENROUTER_API_KEY: \$\{\{ secrets\.OPENROUTER_API_KEY \}\}$/m',
+            $workflow,
+            'the OpenRouter key must be carried into the Release step env'
+        );
+        $this->assertMatchesRegularExpression(
+            '/if \[ -n "\$\{OPENROUTER_API_KEY:-\}" \]; then/',
+            $workflow,
+            'the LLM pass must be gated on the key being present'
+        );
+
+        // The deterministic pass is the floor. When cleanup yields nothing (a
+        // quiet week, a fresh repo, a collector that ran but found no
+        // entries), the template is the notes. This is a content gate, not an
+        // exit-code gate: a quiet week returns a 200 with only a Full
+        // Changelog line, and cleanup legitimately empties that.
+        $this->assertMatchesRegularExpression(
+            '/if \[ -z "\$collected" \]; then/',
+            $workflow,
+            'an empty deterministic pass must fall back to the template floor'
+        );
+        $this->assertMatchesRegularExpression(
+            '/Weekly CalVer release cut from main\./',
+            $workflow,
+            'the template floor must be a shippable notes body'
+        );
+
+        // The LLM pass runs only when the deterministic pass has content, and
+        // it starts from that output, so an LLM that does nothing still ships
+        // pass 1.
+        $this->assertMatchesRegularExpression(
+            '/polished="\$collected"/',
+            $workflow,
+            'the LLM pass must start from the deterministic output'
+        );
+
+        // The footer is appended after the LLM pass, built from the polished
+        // output, so the model cannot drop or alter the Image and Commit
+        // markers. It is deterministic printf, never model output.
+        $this->assertMatchesRegularExpression(
+            '/printf[^\n]*"\$polished"/',
+            $workflow,
+            'the Image and Commit footer must be appended from the polished output'
+        );
+
+        // The OpenRouter call is fail-open. A network blip, an API error, or a
+        // non-200 must not kill the release: the response capture is wrapped
+        // so a failure ships pass 1, and pipefail is never relaxed around it.
+        // The request body rides in a file, never in argv: jq --arg and
+        // curl -d pass the payload through execve, and a long changelog can
+        // exceed the argument size limit and kill the step instead of
+        // shipping pass 1. jq --rawfile reads the prompt into the request and
+        // curl -d @file sends it; a failed setup skips the LLM pass through
+        // the llm_request_ok gate.
+        $this->assertMatchesRegularExpression(
+            '/curl -fsS[\s\S]*?-d @\"\$request_file\" 2>\/dev\/null \|\| true\)/',
+            $workflow,
+            'the OpenRouter call must be wrapped so a failure ships pass 1'
+        );
+        $this->assertMatchesRegularExpression(
+            '/--rawfile input \"\$prompt_file\"/',
+            $workflow,
+            'the prompt must be read into the request body with jq --rawfile'
+        );
+        $this->assertDoesNotMatchRegularExpression(
+            '/--arg input\b/',
+            $workflow,
+            'the prompt must never ride in a jq argv variable'
+        );
+        $this->assertMatchesRegularExpression(
+            '/if \[ "\$llm_request_ok" -eq 1 \]; then/',
+            $workflow,
+            'a failed request setup must skip the LLM pass, not run it half-built'
+        );
+        $this->assertDoesNotMatchRegularExpression(
+            '/set \+e\b|set \+o pipefail/',
+            $workflow,
+            'the workflow must never relax errexit or pipefail'
+        );
+
+        // The LLM output is adopted only when the call completed and has text,
+        // and only after the integrity check. A non-completed status, empty
+        // text, or a violated integrity check ships pass 1.
+        $this->assertMatchesRegularExpression(
+            '/if \[ "\$llm_status" = "completed" \] && \[ -n "\$llm_text" \]; then/',
+            $workflow,
+            'the LLM output must be adopted only when completed and non-empty'
+        );
+        $this->assertMatchesRegularExpression(
+            '/if \[ "\$integrity_ok" -eq 1 \]; then/',
+            $workflow,
+            'the LLM output must be adopted only when the integrity check passes'
+        );
+
+        // The link-set comparison cannot see a URL that renders differently
+        // or raw HTML that swallows content, so shape guards sit inside the
+        // integrity block and fail closed: a URL running straight into a
+        // quote or angle bracket (GFM accepts both inside a bare link
+        // destination), a raw HTML opener including an unclosed comment, and
+        // an unclosed code fence. Each must exist; the battery below proves
+        // each is load-bearing.
+        $this->assertMatchesRegularExpression(
+            '/grep -qE \'https\?:\/\/\[\^\[:space:\]"<>\)\]\+\["<>\]/',
+            $workflow,
+            'the quote/angle-terminated URL shape guard must exist'
+        );
+        $this->assertMatchesRegularExpression(
+            '/grep -qE \'<\[A-Za-z\/!\?\]\'/',
+            $workflow,
+            'the raw HTML opener shape guard must exist'
+        );
+        $this->assertMatchesRegularExpression(
+            '/\[ \$\(\( \$\{fence_count:-0\} % 2 \)\) -ne 0 \]/',
+            $workflow,
+            'the unclosed code fence guard must exist'
+        );
+
+        // The previous release tag resolves from the full, paginated release
+        // list, filtered with local jq on the merged document. gh's own --jq
+        // would filter each page separately, missing a stable release hidden
+        // behind a page of drafts or prereleases, so the listing must be
+        // paginated and the filter local.
+        $this->assertMatchesRegularExpression(
+            '/gh api --paginate "repos\/\$\{GITHUB_REPOSITORY\}\/releases/',
+            $workflow,
+            'the release listing must be paginated so previous_tag sees past the first page'
+        );
+        // jq must emit a raw string: without -r a tag arrives quoted and an
+        // empty result becomes a literal "" that slips past the non-empty check.
+        $this->assertMatchesRegularExpression(
+            '/jq \\-r \'\\[\\.\\[\\]/',
+            $workflow,
+            'previous_tag must be extracted with jq -r so the tag is not quoted'
+        );
+    }
+
+    /**
+     * A guard is load-bearing only if breaking it is detectable. This battery
+     * breaks each notes-pipeline guard in the workflow text, in memory, and
+     * asserts the contract regex that guards it reacts: a positive pin stops
+     * matching, a negative guard starts matching. A mutation that silently
+     * no-ops (the target string is missing, or the replacement equals it)
+     * fails the battery instead of passing vacuously.
+     */
+    public function testWorkflow_NotesPipelineGuardsAreLoadBearing(): void
+    {
+        $workflow = $this->readRepoFile('.github/workflows/release.yml');
+
+        // Each case: the mutation target and its replacement, the contract
+        // regex involved, and whether that regex must match the real workflow
+        // (before) and the mutated workflow (after). For a positive pin the
+        // mutation makes it stop matching; for a negative guard the mutation
+        // makes the forbidden pattern appear.
+        $cases = [
+            [
+                'label' => 'checkout must not read the branch tip',
+                'target' => 'ref: ${{ steps.plan.outputs.sha }}',
+                'replacement' => 'ref: ${{ github.sha }}',
+                'regex' => '/ref: \$\{\{ github\.sha \}\}/',
+                'mustMatchBefore' => false,
+                'mustMatchAfter' => true,
+            ],
+            [
+                'label' => 'LLM pass must be gated on the key',
+                'target' => 'if [ -n "${OPENROUTER_API_KEY:-}" ]; then',
+                'replacement' => 'if [ -n "always" ]; then',
+                'regex' => '/if \[ -n "\$\{OPENROUTER_API_KEY:-\}" \]; then/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'empty deterministic pass must fall back to the template',
+                'target' => 'if [ -z "$collected" ]; then',
+                'replacement' => 'if [ -z "never" ]; then',
+                'regex' => '/if \[ -z "\$collected" \]; then/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'footer must be built from the polished output',
+                'target' => '"$polished" "$REGISTRY"',
+                'replacement' => '"$llm_text" "$REGISTRY"',
+                'regex' => '/printf[^\n]*"\$polished"/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'the OpenRouter call must be wrapped fail-open',
+                'target' => '-d @"$request_file" 2>/dev/null || true',
+                'replacement' => '-d @"$request_file" 2>/dev/null',
+                'regex' => '/curl -fsS[\s\S]*?-d @\"\$request_file\" 2>\/dev\/null \|\| true\)/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'LLM output must be adopted only when completed and non-empty',
+                'target' => 'if [ "$llm_status" = "completed" ] && [ -n "$llm_text" ]; then',
+                'replacement' => 'if [ "$llm_status" = "completed" ]; then',
+                'regex' => '/if \[ "\$llm_status" = "completed" \] && \[ -n "\$llm_text" \]; then/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'LLM output must be adopted only when integrity passes',
+                'target' => 'if [ "$integrity_ok" -eq 1 ]; then',
+                'replacement' => 'if [ "$integrity_ok" -eq 0 ]; then',
+                'regex' => '/if \[ "\$integrity_ok" -eq 1 \]; then/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'the quote/angle-terminated URL guard must exist',
+                'target' => 'grep -qE \'https?://[^[:space:]"<>)]+["<>]\' <<<"$llm_text"',
+                'replacement' => 'grep -qE \'https?://impossible\' <<<"$llm_text"',
+                'regex' => '/grep -qE \'https\?:\/\/\[\^\[:space:\]"<>\)\]\+\["<>\]/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'the raw HTML opener guard must exist',
+                'target' => 'grep -qE \'<[A-Za-z/!?]\' <<<"$llm_text"',
+                'replacement' => 'grep -qE \'<impossible\' <<<"$llm_text"',
+                'regex' => '/grep -qE \'<\[A-Za-z\/!\?\]\'/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'the unclosed code fence guard must exist',
+                'target' => '[ $(( ${fence_count:-0} % 2 )) -ne 0 ]',
+                'replacement' => '[ 0 -eq 0 ]',
+                'regex' => '/\[ \$\(\( \$\{fence_count:-0\} % 2 \)\) -ne 0 \]/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+            [
+                'label' => 'the prompt must stay out of jq argv',
+                'target' => '--rawfile input "$prompt_file"',
+                'replacement' => '--arg input "$prompt"',
+                'regex' => '/--arg input\b/',
+                'mustMatchBefore' => false,
+                'mustMatchAfter' => true,
+            ],
+            [
+                'label' => 'the release listing must be paginated',
+                'target' => 'gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100"',
+                'replacement' => 'gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100"',
+                'regex' => '/gh api --paginate "repos\/\$\{GITHUB_REPOSITORY\}\/releases/',
+                'mustMatchBefore' => true,
+                'mustMatchAfter' => false,
+            ],
+        ];
+
+        foreach ($cases as $case) {
+            $this->assertStringContainsString(
+                $case['target'],
+                $workflow,
+                $case['label'] . ': mutation target must exist in the workflow'
+            );
+            $mutated = str_replace($case['target'], $case['replacement'], $workflow);
+            $this->assertNotSame(
+                $workflow,
+                $mutated,
+                $case['label'] . ': mutation must change the workflow'
+            );
+
+            if ($case['mustMatchBefore']) {
+                $this->assertMatchesRegularExpression(
+                    $case['regex'],
+                    $workflow,
+                    $case['label'] . ': guard must match the real workflow'
+                );
+            } else {
+                $this->assertDoesNotMatchRegularExpression(
+                    $case['regex'],
+                    $workflow,
+                    $case['label'] . ': guard must not match the real workflow'
+                );
+            }
+
+            if ($case['mustMatchAfter']) {
+                $this->assertMatchesRegularExpression(
+                    $case['regex'],
+                    $mutated,
+                    $case['label'] . ': the contract must catch this mutation'
+                );
+            } else {
+                $this->assertDoesNotMatchRegularExpression(
+                    $case['regex'],
+                    $mutated,
+                    $case['label'] . ': the contract must catch this mutation'
+                );
+            }
+        }
+    }
+
+    /**
+     * The battery above pins the guards as text and proves the pins react to
+     * mutations. What a self-hoster actually sees is the verdict. A URL
+     * running straight into a quote can render a different destination than
+     * the extractor sees, and an unclosed HTML opener swallows the footer.
+     * This test pulls the workflow's own patterns out of the workflow text,
+     * wraps them in a bash mirror of the integrity decision, and runs real
+     * shapes through it: a quoted URL ships pass 1, clean output is adopted,
+     * a dropped link ships pass 1, and an unclosed <? opener ships pass 1.
+     */
+    public function testWorkflow_IntegrityDecisionFailsClosedOnBadShapes(): void
+    {
+        $workflow = $this->readRepoFile('.github/workflows/release.yml');
+        $driver = $this->writeIntegrityDecisionDriver($workflow);
+
+        try {
+            $collected = implode("\n", [
+                '## Fixed',
+                '',
+                '- Reject malformed METAR remarks instead of crashing the parser '
+                . '([#701](https://github.com/aviationwx/aviationwx/pull/701))',
+            ]);
+
+            // A URL running straight into a quote. GFM can render a
+            // destination with the quote in it, so the link sets match
+            // while the rendered output does not. Fail closed.
+            $quoted = implode("\n", [
+                '## Fixed',
+                '',
+                '- Reject malformed METAR remarks instead of crashing the parser '
+                . '([#701](https://github.com/aviationwx/aviationwx/pull/701"suffix))',
+            ]);
+
+            // The control: same link set, no odd shape, adopted.
+            $clean = $collected;
+
+            // A dropped link fails the set comparison.
+            $dropped = implode("\n", [
+                '## Fixed',
+                '',
+                '- Reject malformed METAR remarks instead of crashing the parser',
+            ]);
+
+            // An unclosed <? opener swallows the footer at render time.
+            $pi = $collected . "\n" . '  <?example';
+
+            $this->assertSame('FALLBACK', $this->runIntegrityDecision($driver, $quoted, $collected));
+            $this->assertSame('ADOPT', $this->runIntegrityDecision($driver, $clean, $collected));
+            $this->assertSame('FALLBACK', $this->runIntegrityDecision($driver, $dropped, $collected));
+            $this->assertSame('FALLBACK', $this->runIntegrityDecision($driver, $pi, $collected));
+        } finally {
+            @unlink($driver);
+        }
+    }
+
+    /**
+     * Pull the link-extraction and shape-guard patterns out of the workflow
+     * text and wrap them in a bash mirror of the integrity decision. The
+     * driver is rebuilt from the workflow on every run, so editing a
+     * pattern in the workflow changes what this test exercises. The
+     * decision shape itself (set comparison, three guards, adoption
+     * branch) is pinned by the contract assertions elsewhere in this file.
+     */
+    private function writeIntegrityDecisionDriver(string $workflow): string
+    {
+        $link = [];
+        preg_match_all("/grep -oE '([^']+)'/", $workflow, $link);
+        $this->assertNotEmpty($link[1] ?? [], 'the link-extraction pattern must exist in the workflow');
+
+        $guards = [];
+        preg_match_all("/grep -qE '([^']+)'/", $workflow, $guards);
+        $quoteGuard = null;
+        $htmlGuard = null;
+        foreach ($guards[1] ?? [] as $guard) {
+            if (str_contains($guard, '["<>]')) {
+                $quoteGuard = $guard;
+            }
+            if (str_contains($guard, '<[A-Za-z')) {
+                $htmlGuard = $guard;
+            }
+        }
+        $this->assertNotNull($quoteGuard, 'the quote-suffix guard pattern must exist in the workflow');
+        $this->assertNotNull($htmlGuard, 'the HTML-opener guard pattern must exist in the workflow');
+
+        $fenceMatches = preg_match("/grep -cE '([^']+)'/", $workflow, $fence);
+        $this->assertSame(1, $fenceMatches, 'the fence-count pattern must exist exactly once in the workflow');
+
+        foreach ([$link[1][0], (string) $quoteGuard, (string) $htmlGuard, $fence[1]] as $pattern) {
+            $this->assertStringNotContainsString(
+                "'",
+                $pattern,
+                'guard patterns cannot contain a single quote, the driver quotes them'
+            );
+        }
+
+        $driver = <<<'BASH'
+#!/usr/bin/env bash
+# Mirror of the release workflow's notes-integrity decision. The patterns
+# are pulled from the workflow text at test time. Never run in production.
+set -u
+llm_text="$(cat "$1")"
+collected="$(cat "$2")"
+integrity_ok=1
+pass1_links="$({ grep -oE '__LINK__' <<<"$collected" || true; } | sort -u)"
+llm_links="$({ grep -oE '__LINK__' <<<"$llm_text" || true; } | sort -u)"
+if [ "$pass1_links" != "$llm_links" ]; then
+  integrity_ok=0
+fi
+fence_count="$(grep -cE '__FENCE__' <<<"$llm_text" || true)"
+if grep -qE '__QUOTE__' <<<"$llm_text" \
+  || grep -qE '__HTML__' <<<"$llm_text" \
+  || [ $(( ${fence_count:-0} % 2 )) -ne 0 ]; then
+  integrity_ok=0
+fi
+if [ "$integrity_ok" -eq 1 ]; then
+  echo ADOPT
+else
+  echo FALLBACK
+fi
+
+BASH;
+        $driver = str_replace(
+            ['__LINK__', '__QUOTE__', '__HTML__', '__FENCE__'],
+            [$link[1][0], (string) $quoteGuard, (string) $htmlGuard, $fence[1]],
+            $driver
+        );
+
+        $path = tempnam(sys_get_temp_dir(), 'rn-integrity-driver-');
+        $this->assertIsString($path);
+        $written = file_put_contents($path, $driver);
+        $this->assertNotFalse($written, 'the driver script must be writable');
+
+        return $path;
+    }
+
+    /**
+     * Run the driver once with a sample pair and return its verdict.
+     * Mirrors the collector tests: temp files, real exec, real cleanup.
+     */
+    private function runIntegrityDecision(string $driver, string $llmText, string $collected): string
+    {
+        $llmPath = tempnam(sys_get_temp_dir(), 'rn-llm-text-');
+        $collectedPath = tempnam(sys_get_temp_dir(), 'rn-collected-');
+        $this->assertIsString($llmPath);
+        $this->assertIsString($collectedPath);
+        $this->assertNotFalse(file_put_contents($llmPath, $llmText));
+        $this->assertNotFalse(file_put_contents($collectedPath, $collected));
+
+        $command = 'bash ' . escapeshellarg($driver)
+            . ' ' . escapeshellarg($llmPath)
+            . ' ' . escapeshellarg($collectedPath);
+        $out = [];
+        $rc = 0;
+        exec($command, $out, $rc);
+
+        @unlink($llmPath);
+        @unlink($collectedPath);
+
+        $this->assertSame(0, $rc, 'the integrity driver must exit 0, output: ' . implode("\n", $out));
+        $this->assertCount(1, $out, 'the integrity driver must print exactly one verdict line');
+
+        return trim($out[0]);
+    }
+
+    /**
+     * The previous_tag lookup has two failure shapes a text pin cannot see:
+     * a tag that comes back quoted, and an empty list that comes back as a
+     * literal "" slipping past the non-empty check. This test runs the
+     * workflow's own jq filter, pulled from the workflow text, against a
+     * stable release hiding behind drafts and prereleases, and against an
+     * empty list. The first must come back raw and unquoted, the second
+     * must come back truly empty so the workflow routes the week to the
+     * template floor.
+     */
+    public function testWorkflow_PreviousTagFilterReturnsRawTagAndEmptyString(): void
+    {
+        $workflow = $this->readRepoFile('.github/workflows/release.yml');
+
+        $filters = [];
+        preg_match_all("/jq -r '([^']+)'/", $workflow, $filters);
+        $filter = null;
+        foreach ($filters[1] ?? [] as $candidate) {
+            if (str_contains($candidate, 'tag_name')) {
+                $filter = $candidate;
+            }
+        }
+        $this->assertNotNull($filter, 'the previous_tag jq filter must exist in the workflow');
+        $this->assertStringNotContainsString(
+            "'",
+            $filter,
+            'the filter cannot contain a single quote, the test shell-quotes it'
+        );
+
+        // A stable release behind a draft and a prerelease. The filter must
+        // skip both and emit the tag raw, unquoted.
+        $releases = json_encode([
+            ['tag_name' => 'v2026.12.18-6078599', 'draft' => false, 'prerelease' => false, 'created_at' => '2026-12-18T20:30:00Z'],
+            ['tag_name' => 'v2026.12.17-deadbee', 'draft' => true, 'prerelease' => false, 'created_at' => '2026-12-17T20:30:00Z'],
+            ['tag_name' => 'v2026.12.16-abc1234', 'draft' => false, 'prerelease' => true, 'created_at' => '2026-12-16T20:30:00Z'],
+            ['tag_name' => 'v2026.12.11-1111111', 'draft' => false, 'prerelease' => false, 'created_at' => '2026-12-11T20:30:00Z'],
+        ]);
+        $this->assertIsString($releases);
+
+        $this->assertSame(
+            'v2026.12.18-6078599',
+            $this->runPreviousTagFilter($filter, $releases)
+        );
+
+        // No stable release at all: a truly empty string, so the workflow's
+        // non-empty check routes the week to the template floor.
+        $this->assertSame('', $this->runPreviousTagFilter($filter, '[]'));
+    }
+
+    /**
+     * Run the workflow's own jq filter against one releases document and
+     * return its stdout. Mirrors the collector tests: temp file, real exec,
+     * real cleanup.
+     */
+    private function runPreviousTagFilter(string $filter, string $releases): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'rn-releases-');
+        $this->assertIsString($path);
+        $this->assertNotFalse(file_put_contents($path, $releases));
+
+        $command = 'jq -r ' . escapeshellarg($filter) . ' < ' . escapeshellarg($path);
+        $out = [];
+        $rc = 0;
+        exec($command, $out, $rc);
+
+        @unlink($path);
+
+        $this->assertSame(0, $rc, 'the previous_tag filter must exit 0, output: ' . implode("\n", $out));
+
+        return trim(implode("\n", $out));
     }
 
     /**

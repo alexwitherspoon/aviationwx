@@ -126,9 +126,10 @@ jobs:
 
       # Mark the release in git. An annotated tag carries a message and a
       # tagger, the shape git tooling and humans expect for a release. Created
-      # through the API so the job needs no checkout. Idempotent: if the ref
-      # already exists from a prior partial run, leave it alone instead of
-      # fighting the API over a duplicate.
+      # through the API rather than local git, so the tag never depends on the
+      # working tree. Idempotent: if the ref already exists from a prior
+      # partial run, leave it alone instead of fighting the API over a
+      # duplicate.
       - name: Create the git tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -153,17 +154,38 @@ jobs:
             echo "Created git tag ${tag} at ${sha}"
           fi
 
+      # The notes pipeline reads its own inputs from disk: the deterministic
+      # collector and the guidelines the summarizer follows. Read-only, pinned
+      # to the resolved release sha rather than github.sha, so the notes can
+      # never drift from the commit being released and a dispatch from another
+      # branch cannot check out the branch tip. Nothing here commits or pushes.
+      # continue-on-error keeps a transient checkout blip from killing the
+      # release: the notes pipeline falls through to the template floor when
+      # the working tree is missing.
+      - name: Check out the release commit
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.plan.outputs.sha }}
+          fetch-depth: 1
+
       # The GitHub Release is the human-facing marker; the image tag is the
       # machine-facing one. Both point at the same SHA. The Release is created
       # through the releases API rather than gh release create, which shells
-      # out to git; this job has no checkout by design. The git tag step above
-      # guarantees the tag exists, so the Release attaches to it.
+      # out to git. The git tag step above guarantees the tag exists, so the
+      # Release attaches to it.
       # target_commitish is ignored when the tag exists and would place it at
       # this SHA if it ever did not. Idempotent: if the Release already exists
       # from a prior partial run, skip instead of failing on a duplicate.
+      #
+      # The notes pipeline runs only when the Release does not yet exist. A
+      # deterministic pass always produces shippable notes; an optional LLM
+      # pass polishes them. Every failure path falls back to the deterministic
+      # floor, so the release never dies over notes.
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -173,9 +195,167 @@ jobs:
           if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" >/dev/null 2>&1; then
             echo "GitHub Release ${tag} already exists; nothing to do."
           else
-            # Backticks are literal markdown code spans in the Release notes.
-            # shellcheck disable=SC2016
-            notes="$(printf 'Weekly CalVer release cut from main.\n\n- Image: `%s/%s:%s` (also `:latest`)\n- Commit: %s\n' "$REGISTRY" "$IMAGE_NAME" "$tag" "$sha")"
+            # Resolve the previous release tag: the newest non-draft,
+            # non-prerelease release, ordered explicitly by created_at rather
+            # than trusting the API's list order. The listing is paginated and
+            # filtered with local jq on the merged document: gh's own --jq
+            # would filter each page separately, missing a stable release
+            # hidden behind a page of drafts or prereleases and corrupting
+            # the result past one page, and the default first page alone
+            # cannot see beyond itself. releases/latest is deliberately not
+            # used, so the current (not yet created) release can never be
+            # mistaken for the previous one. An empty result on a successful
+            # call is a fresh repo. A failed call cannot be told apart from
+            # it, so the template floor covers the week and the warning says
+            # so in the log. jq emits a raw string; its default would quote
+            # the tag and send generate-notes a previous_tag_name that matches
+            # no release.
+            previous_tag="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              | jq -r '[.[] | select(.draft == false and .prerelease == false)] | sort_by(.created_at) | reverse | .[0].tag_name // ""')" || {
+              echo "::warning::Could not resolve the previous release tag; this week falls back to the template floor."
+              previous_tag=""
+            }
+
+            # Collect the raw changelog. generate-notes returns JSON {name,
+            # body}; --jq .body is the difference between changelog text and
+            # literal braces. With no previous tag there is nothing to compare,
+            # so skip straight to the template. A failure (400, network) yields
+            # empty and falls through.
+            raw_changelog=""
+            if [ -n "$previous_tag" ]; then
+              raw_changelog="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+                -f tag_name="${tag}" \
+                -f previous_tag_name="${previous_tag}" \
+                -f target_commitish="${sha}" \
+                --jq .body 2>/dev/null || true)"
+            fi
+
+            # Deterministic cleanup (pass 1). The collector strips attribution,
+            # dedupes on PR URL, groups into the six sections, and folds
+            # unmatched titles into Changed. Every unique pull request keeps a
+            # home; none is lost.
+            collected=""
+            if [ -n "$raw_changelog" ]; then
+              # Collector stderr is surfaced on purpose: when the
+              # generate-notes line shape drifts, the collector warns there.
+              collected="$(bash scripts/collect-release-notes.sh <<<"$raw_changelog" || true)"
+            fi
+
+            if [ -z "$collected" ]; then
+              # Content gate, not exit code. A quiet week returns only a Full
+              # Changelog line and cleanup legitimately empties that, so the
+              # template is the floor for any empty result. Backticks are
+              # literal markdown code spans in the Release notes.
+              # shellcheck disable=SC2016
+              notes="$(printf 'Weekly CalVer release cut from main.\n\n- Image: `%s/%s:%s` (also `:latest`)\n- Commit: %s\n' "$REGISTRY" "$IMAGE_NAME" "$tag" "$sha")"
+            else
+              # Optional LLM pass. Runs only when the key is present and pass 1
+              # has content. The key rides in env, not a step if, because the
+              # secrets context is unavailable there. Build the request with jq
+              # so a PR title containing a quote cannot corrupt it, move the
+              # prompt through files instead of argv (a long changelog can
+              # exceed the argument size limit), and wrap the call so a
+              # network blip never propagates.
+              polished="$collected"
+              if [ -n "${OPENROUTER_API_KEY:-}" ]; then
+                guidelines="$(cat .github/release-notes-guidelines.md 2>/dev/null || true)"
+                if [ -n "$guidelines" ]; then
+                  prompt="$(printf 'Polish the release notes below to follow the guidelines. Keep every pull-request link exactly as written, introduce no new link, add no facts, and keep the section headings and order.\n\n<guidelines>\n%s\n</guidelines>\n\n<notes>\n%s\n</notes>\n' "$guidelines" "$collected")"
+                  # The prompt rides in files, never in argv: jq --arg and
+                  # curl -d pass the payload through execve, and a long
+                  # changelog (many pull requests, long titles) can exceed
+                  # the argument size limit and kill the step. --rawfile
+                  # reads the bytes as a jq string and curl -d @file sends
+                  # them as the request body. Every setup failure below
+                  # skips the LLM pass and ships pass 1; the release never
+                  # dies over notes.
+                  prompt_file="$(mktemp 2>/dev/null || true)"
+                  request_file="$(mktemp 2>/dev/null || true)"
+                  response=""
+                  llm_request_ok=1
+                  if [ -z "$prompt_file" ] || [ -z "$request_file" ]; then
+                    llm_request_ok=0
+                  elif ! printf '%s' "$prompt" >"$prompt_file" 2>/dev/null; then
+                    llm_request_ok=0
+                  elif ! jq -n \
+                    --arg model "openrouter/auto" \
+                    --arg cost_tier "medium" \
+                    --rawfile input "$prompt_file" \
+                    '{model: $model, cost_tier: $cost_tier, plugins: [{id: "auto-router"}], input: $input}' \
+                    >"$request_file" 2>/dev/null; then
+                    llm_request_ok=0
+                  fi
+                  if [ "$llm_request_ok" -eq 1 ]; then
+                    response="$(curl -fsS \
+                      --connect-timeout 10 \
+                      --max-time 60 \
+                      -X POST "https://openrouter.ai/api/v1/responses" \
+                      -H "Authorization: Bearer ${OPENROUTER_API_KEY}" \
+                      -H "Content-Type: application/json" \
+                      -d @"$request_file" 2>/dev/null || true)"
+                  fi
+                  if [ -n "$prompt_file" ]; then
+                    rm -f "$prompt_file"
+                  fi
+                  if [ -n "$request_file" ]; then
+                    rm -f "$request_file"
+                  fi
+                  if [ -n "$response" ]; then
+                    llm_status="$(jq -r '.status // ""' <<<"$response" 2>/dev/null || true)"
+                    llm_model="$(jq -r '.model // ""' <<<"$response" 2>/dev/null || true)"
+                    # Reasoning models emit reasoning items before the message
+                    # item, so pull the last message's output_text, not the
+                    # first text anywhere in the response.
+                    llm_text="$(jq -r '[.output[]? | select(.type == "message") | .content[]? | select(.type == "output_text") | .text] | last // ""' <<<"$response" 2>/dev/null || true)"
+                    echo "LLM pass: status=${llm_status} model=${llm_model}"
+                    if [ "$llm_status" = "completed" ] && [ -n "$llm_text" ]; then
+                      # Output integrity: the LLM may rewrite prose, but the
+                      # set of http(s) links it ships must equal the set from
+                      # pass 1 exactly. PR titles are attacker-controlled
+                      # prompt input, so this guard is load-bearing. Extract
+                      # every link from both sides and compare the sorted
+                      # sets: per-link substring matching lets a re-pointed
+                      # link slip through (a pass-1 URL with extra path
+                      # tacked on), and set equality catches that and any
+                      # invented link. Any violation ships pass 1.
+                      integrity_ok=1
+                      pass1_links="$({ grep -oE 'https?://[^[:space:]"<>)]+' <<<"$collected" || true; } | sort -u)"
+                      llm_links="$({ grep -oE 'https?://[^[:space:]"<>)]+' <<<"$llm_text" || true; } | sort -u)"
+                      if [ "$pass1_links" != "$llm_links" ]; then
+                        integrity_ok=0
+                      fi
+                      # Shape guards the link-set comparison cannot see. GFM
+                      # allows quotes and angle brackets inside a bare link
+                      # destination, so a URL running straight into one of
+                      # them can render a different destination than the one
+                      # extracted here. A raw HTML opener (a tag, an unclosed
+                      # comment, or a <? opener) can swallow or replace rendered
+                      # content without touching any link, and an unclosed
+                      # code fence does the same to the footer appended
+                      # below. All three fail closed: ship pass 1.
+                      fence_count="$(grep -cE '^ {0,3}```' <<<"$llm_text" || true)"
+                      if grep -qE 'https?://[^[:space:]"<>)]+["<>]' <<<"$llm_text" \
+                        || grep -qE '<[A-Za-z/!?]' <<<"$llm_text" \
+                        || [ $(( ${fence_count:-0} % 2 )) -ne 0 ]; then
+                        integrity_ok=0
+                      fi
+                      if [ "$integrity_ok" -eq 1 ]; then
+                        polished="$llm_text"
+                      else
+                        echo "LLM output failed the integrity check; shipping deterministic pass 1"
+                      fi
+                    fi
+                  fi
+                fi
+              fi
+
+              # Append the footer deterministically, after the LLM pass and
+              # never through it, so the model cannot drop or alter the Image
+              # and Commit markers. Backticks are literal markdown code spans.
+              # shellcheck disable=SC2016
+              notes="$(printf '%s\n\n- Image: `%s/%s:%s` (also `:latest`)\n- Commit: %s\n' "$polished" "$REGISTRY" "$IMAGE_NAME" "$tag" "$sha")"
+            fi
+
             gh api "repos/${GITHUB_REPOSITORY}/releases" \
               -f tag_name="${tag}" \
               -f name="${tag}" \
