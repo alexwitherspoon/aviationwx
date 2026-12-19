@@ -45,6 +45,8 @@ if (PHP_SAPI === 'cli' && isset($argv) && is_array($argv)) {
  * Fetch station power for one airport and write cache on success.
  *
  * @return bool True on success or intentional skip
+ * @throws StationPowerVrmThrottledException local rate-limit skip decision:
+ *   shared bucket empty within budget, or credential breaker opened mid-fetch
  */
 function processAirportStationPower(string $airportId, string $invocationId, bool $expectFailures = false): bool
 {
@@ -73,6 +75,14 @@ function processAirportStationPower(string $airportId, string $invocationId, boo
 
     $airportTz = isset($airport['timezone']) && is_string($airport['timezone']) ? $airport['timezone'] : null;
     $result = StationPowerRegistry::fetchWithHistory($stationPower, $airportTz);
+    if ($result === null && StationPowerRegistry::credentialBreakerOpen($stationPower)) {
+        // The credential breaker can open between this worker's pre-check and
+        // the provider's in-fetch check: a sibling worker recording the second
+        // consecutive failure trips the shared breaker inside that window, and
+        // the provider returns null. That is a skip, not an upstream failure,
+        // so signal it like the throttle path does and let the worker exit 2.
+        throw new StationPowerVrmThrottledException('VRM credential breaker opened mid-fetch');
+    }
     if ($result === null || !isset($result['canonical']) || !is_array($result['canonical'])) {
         $level = $expectFailures ? 'info' : 'warning';
         aviationwx_log($level, 'station_power fetch: upstream failed; retaining prior cache if any', [
@@ -165,11 +175,13 @@ if ($isWorkerMode) {
     try {
         $success = processAirportStationPower($workerAirportId, $invocationId, $expectFailures);
     } catch (StationPowerVrmThrottledException $e) {
-        // Shared VRM rate-limit bucket stayed empty: a local throttle skip, not
-        // an upstream failure. Exit 2 so the pool does not count it as a failed
-        // fetch. The provider already logged the throttle detail.
-        aviationwx_log('info', 'station_power fetch: skipped, shared VRM rate-limit bucket empty', [
+        // Local rate-limit skip decision, not an upstream failure: the shared
+        // bucket stayed empty within budget, or the credential breaker opened
+        // between the pre-check and the fetch. Exit 2 so the pool does not
+        // count it as a failed fetch. The throw site already logged detail.
+        aviationwx_log('info', 'station_power fetch: skipped, local rate-limit decision', [
             'airport' => $workerAirportId,
+            'reason' => $e->getMessage(),
         ], 'app');
         exit(2);
     }

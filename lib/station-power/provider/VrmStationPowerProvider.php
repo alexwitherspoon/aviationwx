@@ -26,12 +26,14 @@ require_once __DIR__ . '/../../upstream-rate-limit.php';
 require_once __DIR__ . '/../../worker-timeout.php';
 
 /**
- * Thrown when the shared VRM rate-limit bucket stays empty within budget and
- * the stats fetch is skipped locally.
+ * Thrown when a local rate-limit decision skips the stats fetch before any
+ * request goes out: the shared VRM bucket stays empty within budget, or the
+ * credential breaker opens between the worker pre-check and the provider's
+ * in-fetch check.
  *
- * This is a throttle decision, not an upstream failure: no request went out
- * and no breaker failure is recorded. The worker catches it and exits 2
- * (skip) instead of counting the fetch as failed.
+ * These are skip decisions, not upstream failures: no request went out and no
+ * breaker failure is recorded. The worker catches this and exits 2 (skip)
+ * instead of counting the fetch as failed.
  */
 class StationPowerVrmThrottledException extends \RuntimeException
 {
@@ -223,8 +225,9 @@ final class VrmStationPowerProvider
         $fingerprint = self::vrmCredentialFingerprint($token);
 
         // Credential breaker: a hot or failing token pauses every site on the
-        // account together. Checked before any HTTP call; the worker script
-        // pre-checks too so it can exit 2 (skip) instead of a fetch failure.
+        // account together. Checked before any HTTP call. The worker pre-checks
+        // and re-checks after a null result, so a breaker that opens between
+        // the two checks still exits 2 (skip) instead of a fetch failure.
         $breaker = checkCircuitBreakerBase(self::vrmSharedBreakerKey($token), CACHE_BACKOFF_FILE);
         if ($breaker['skip']) {
             aviationwx_log('warning', 'station_power vrm: credential circuit open, skipping fetch', [
