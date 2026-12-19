@@ -5291,6 +5291,7 @@ class ConfigValidationTest extends TestCase
             'bulk_max_airports' => 10,
             'weather_history_enabled' => true,
             'weather_history_retention_hours' => 24,
+            'station_power_history_retention_hours' => 24,
             'attribution_text' => 'Data from AviationWX.org',
             'partner_keys' => [
                 'ak_live_example1234567890abcd' => [
@@ -5469,6 +5470,35 @@ class ConfigValidationTest extends TestCase
         $config['config']['public_api'] = ['wind_rose_period_label' => 'last 3 hours'];
         $result = validateAirportsJsonStructure($config);
         $this->assertTrue($result['valid'], 'Valid wind_rose_period_label should pass: ' . implode(', ', $result['errors']));
+    }
+
+    /**
+     * Test public_api.station_power_history_retention_hours validation - Invalid (zero)
+     */
+    public function testPublicApiStationPowerHistoryRetentionHours_Invalid()
+    {
+        $config = $this->createMinimalConfig();
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 0];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'Zero station_power_history_retention_hours should be invalid');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+
+        // Invalid: non-integer
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => '24'];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'String station_power_history_retention_hours should be invalid');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+    }
+
+    /**
+     * Test public_api.station_power_history_retention_hours validation - Valid
+     */
+    public function testPublicApiStationPowerHistoryRetentionHours_Valid()
+    {
+        $config = $this->createMinimalConfig();
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 48];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertTrue($result['valid'], 'Valid station_power_history_retention_hours should pass: ' . implode(', ', $result['errors']));
     }
 
     /**

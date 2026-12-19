@@ -1952,6 +1952,7 @@ Example:
       "enabled": true,
       "weather_history_enabled": true,
       "weather_history_retention_hours": 24,
+      "station_power_history_retention_hours": 24,
       "wind_rose_window_hours": 3,
       "wind_rose_period_label": "last 3 hours"
     }
@@ -1995,6 +1996,8 @@ curl http://localhost:8080/api/weather.php?airport=kspb
 | `config/airports.json` | All configuration |
 | `cache/weather/{airport}.json` | Cached weather data |
 | `cache/weather/history/{airport}.json` | Weather history (24h) |
+| `cache/station-power/{airport}.json` | Canonical station power snapshot |
+| `cache/station-power-history/{airport}.json` | Rolling station power history ring (default 24h retention) |
 | `cache/webcams/{airport}/{cam}/` | Webcam images (current and historical) |
 | `cache/webcams/{airport}/{cam}/{YYYY-MM-DD}/{HH}/` | Date/hour subdirs (~500 files each) |
 | `cache/webcams/{airport}/{cam}/{YYYY-MM-DD}/{HH}/{ts}_original.{ext}` | Original timestamped images |

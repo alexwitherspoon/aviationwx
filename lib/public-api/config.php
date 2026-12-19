@@ -170,6 +170,17 @@ function getPublicApiWeatherHistoryRetentionHours(): int
 }
 
 /**
+ * Get station power history retention hours
+ * 
+ * @return int Hours of station power history to retain
+ */
+function getPublicApiStationPowerHistoryRetentionHours(): int
+{
+    $config = getPublicApiConfig();
+    return $config['station_power_history_retention_hours'] ?? 24;
+}
+
+/**
  * Get the wind rose window in hours (how far back to include observations)
  *
  * Fractional values in config are truncated to integer. Validated as positive integer in config.

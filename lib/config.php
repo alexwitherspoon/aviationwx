@@ -2118,6 +2118,7 @@ function isValidCanonicalPublicApiBaseUrl(string $url): bool
  * - rate_limits (anonymous and partner)
  * - bulk_max_airports
  * - weather_history settings
+ * - station_power_history settings
  * - partner_keys
  * - canonical_base_url (optional; absolute http(s) URL ending in /v1, with host, no query/fragment/userinfo)
  * 
@@ -2164,6 +2165,13 @@ function validatePublicApiConfig(mixed $publicApi): array {
     if (isset($publicApi['weather_history_retention_hours'])) {
         if (!is_int($publicApi['weather_history_retention_hours']) || $publicApi['weather_history_retention_hours'] < 1) {
             $errors[] = "config.public_api.weather_history_retention_hours must be a positive integer";
+        }
+    }
+    
+    // station_power_history_retention_hours: positive integer
+    if (isset($publicApi['station_power_history_retention_hours'])) {
+        if (!is_int($publicApi['station_power_history_retention_hours']) || $publicApi['station_power_history_retention_hours'] < 1) {
+            $errors[] = "config.public_api.station_power_history_retention_hours must be a positive integer";
         }
     }
     
