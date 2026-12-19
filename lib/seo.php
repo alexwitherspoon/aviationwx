@@ -841,14 +841,39 @@ function pickSocialCardVariantHeight(array $candidateHeights, ?int $sourceWidth,
 }
 
 /**
+ * Drop variant heights the generator would never produce.
+ *
+ * The pipeline only writes variants at or below the source height (see the
+ * eligibility filter in webcam-format-generation.php). A configured height
+ * above the source would render a size= URL the image endpoint 400s, so the
+ * no-manifest fallback applies the same rule before picking. Unknown source
+ * height keeps every candidate: the best available guess beats no guess.
+ *
+ * @param array $candidateHeights Variant heights in any order
+ * @param int|null $sourceHeight Source image height, null when unknown
+ * @return array Eligible heights, re-indexed
+ */
+function filterGeneratableVariantHeights(array $candidateHeights, ?int $sourceHeight): array
+{
+    if ($sourceHeight === null) {
+        return array_values($candidateHeights);
+    }
+
+    return array_values(array_filter($candidateHeights, function ($height) use ($sourceHeight) {
+        return $height <= $sourceHeight;
+    }));
+}
+
+/**
  * Build the Open Graph / social card image URL for a webcam.
  *
  * Points at the largest precomputed variant whose long edge stays under the
  * cap, so social crawlers get a bounded image without triggering an
  * on-the-fly transform. Candidates come from the latest variant manifest
- * when one exists, otherwise the configured variant heights. Returns null
- * when nothing usable is found, including a manifest that lists no
- * variants; callers fall back to the brand image.
+ * when one exists, otherwise the configured variant heights the generator
+ * could produce for this source. Returns null when nothing usable is
+ * found, including a manifest that lists no variants; callers fall back
+ * to the brand image.
  *
  * @param string $airportId Airport identifier
  * @param int $camIndex Camera index (0-based)
@@ -908,6 +933,10 @@ function buildSocialCardImageUrl(string $airportId, int $camIndex, int $maxEdge 
                 $sourceHeight = (int)$metadata['height'];
             }
         }
+        // Mirror the generator's rule: only heights at or below the source
+        // are ever written, so a configured height above the source would
+        // render a size= URL that 400s.
+        $candidateHeights = filterGeneratableVariantHeights($candidateHeights, $sourceHeight);
     }
 
     $chosen = pickSocialCardVariantHeight($candidateHeights, $sourceWidth, $sourceHeight, $maxEdge);
