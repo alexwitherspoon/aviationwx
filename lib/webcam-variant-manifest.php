@@ -128,6 +128,11 @@ function getVariantManifest(string $airportId, int $camIndex, int $timestamp): ?
     return $manifest;
 }
 
+/** APCu TTL for cached latest-manifest directory scans (limits glob scans on request paths). */
+if (!defined('WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS')) {
+    define('WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS', 45);
+}
+
 /**
  * Get latest variant manifest for a camera
  * 
@@ -147,14 +152,33 @@ function getLatestVariantManifest(string $airportId, int $camIndex): ?array {
             return $latest['manifest'];
         }
     }
-    
+
+    // The latest pointer is written by the CLI pipeline and is not visible
+    // to FPM workers (CLI/FPM APCu isolation), so request paths normally
+    // land here and pay a full directory scan. Cache the scan result
+    // briefly so repeated calls on the same request, or rapid revisits,
+    // do not rescan. A manifest up to TTL old is fine: variant sets change
+    // at most once per frame.
+    $scanKey = "webcam_variant_manifest_scan:{$airportId}:{$camIndex}";
+    if (function_exists('apcu_fetch')) {
+        $cached = @apcu_fetch($scanKey, $success);
+        if ($success && is_array($cached) && array_key_exists('manifest', $cached)) {
+            return $cached['manifest'];
+        }
+    }
+
     // Fall back to finding latest timestamp from disk
     $latestTimestamp = getLatestImageTimestamp($airportId, $camIndex);
-    if ($latestTimestamp <= 0) {
-        return null;
+    $manifest = null;
+    if ($latestTimestamp > 0) {
+        $manifest = getVariantManifest($airportId, $camIndex, $latestTimestamp);
     }
-    
-    return getVariantManifest($airportId, $camIndex, $latestTimestamp);
+
+    if (function_exists('apcu_store')) {
+        @apcu_store($scanKey, ['manifest' => $manifest], WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS);
+    }
+
+    return $manifest;
 }
 
 /**
