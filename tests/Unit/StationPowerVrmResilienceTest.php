@@ -498,11 +498,18 @@ final class StationPowerVrmResilienceTest extends TestCase
             escapeshellarg($airportId)
         );
 
+        // Pass the parent's resolved cache base so the worker subprocess reads the
+        // same backoff file the test seeded. bootstrap.php may have redirected
+        // CACHE_BASE_DIR via TEST_CACHE_DIR; the worker does not load that
+        // bootstrap, so it honors TEST_CACHE_DIR itself (see the worker's seam).
+        // Passing the resolved constant, not getenv('TEST_CACHE_DIR'), keeps the
+        // two in step whether or not the suite runs with a disposable cache.
         $env = [
             'PATH' => getenv('PATH') !== false ? (string) getenv('PATH') : '/usr/local/bin:/usr/bin:/bin',
             'HOME' => getenv('HOME') !== false ? (string) getenv('HOME') : '/tmp',
             'CONFIG_PATH' => $configFile,
             'APP_ENV' => 'testing',
+            'TEST_CACHE_DIR' => CACHE_BASE_DIR,
         ];
 
         $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];

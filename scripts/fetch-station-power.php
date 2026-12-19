@@ -16,6 +16,16 @@
 
 declare(strict_types=1);
 
+// Test seam, mirrors tests/bootstrap.php: the PHPUnit bootstrap may redirect the
+// cache base to a disposable directory via TEST_CACHE_DIR. A worker subprocess
+// does not load that bootstrap, so it honors the same variable here, before
+// cache-paths.php locks CACHE_BASE_DIR, and sees the cache the parent seeded.
+// Production never sets TEST_CACHE_DIR, so this is a no-op outside tests.
+$testCacheDir = getenv('TEST_CACHE_DIR');
+if (is_string($testCacheDir) && $testCacheDir !== '' && !defined('CACHE_BASE_DIR')) {
+    define('CACHE_BASE_DIR', rtrim($testCacheDir, '/'));
+}
+
 require_once __DIR__ . '/../lib/config.php';
 require_once __DIR__ . '/../lib/logger.php';
 require_once __DIR__ . '/../lib/cache-paths.php';
