@@ -485,7 +485,9 @@ final class VrmStationPowerProvider
 
         if ($code === HTTP_STATUS_TOO_MANY_REQUESTS) {
             $wait = self::vrm429RetryWaitSeconds($headers);
-            if (self::vrm429RetryBudgetFits($wait, $callsRemaining)) {
+            // A null wait means the upstream hint exceeds the in-flight retry
+            // cap; retrying sooner would just earn another 429.
+            if ($wait !== null && self::vrm429RetryBudgetFits($wait, $callsRemaining)) {
                 self::vrmSleep($wait);
                 // The retry is a real outbound request; take another token so
                 // it cannot sneak past the shared bucket.
@@ -499,11 +501,12 @@ final class VrmStationPowerProvider
                     $headers = $retryHeaders;
                 }
             }
-            // Retry did not fit, or the retry was also rate limited: record
-            // one credential failure. This only counts toward the breaker when
-            // the fetch fails on this call; a secondary call lets the fetch
-            // finish, and the success record at the end resets the breaker,
-            // because a completed fetch means the token works.
+            // Retry skipped (hint over cap or budget), did not fit, or the
+            // retry was also rate limited: record one credential failure. This
+            // only counts toward the breaker when the fetch fails on this call;
+            // a secondary call lets the fetch finish, and the success record at
+            // the end resets the breaker, because a completed fetch means the
+            // token works.
             self::recordVrmCredentialFailure($token, $code, $headers, $label . ' rate limited');
         }
 
@@ -534,23 +537,38 @@ final class VrmStationPowerProvider
             return false;
         }
 
+        // Constant deadline per iteration is intentional: the budget comes
+        // from the shared token bucket (vrmWaitBudgetSeconds), a fixed
+        // quantity for this request. Retrying the same call uses the same
+        // budget on every attempt.
         $deadline = self::vrmNow() + $budget;
         while (true) {
             $remaining = $deadline - self::vrmNow();
             if ($remaining <= 0.0) {
-                aviationwx_log('warning', 'station_power vrm: shared token bucket still empty after wait, skipping request', [
-                    'label' => $label,
-                    'waited_seconds' => $budget,
-                    'credential_fingerprint_prefix' => substr($fingerprint, 0, 8),
-                ], 'app');
-
-                return false;
+                break;
             }
-            self::vrmSleep((int) ceil(min(self::SHARED_TOKEN_POLL_SECONDS, $remaining)));
+            // Sleep bounded by the remaining time, floored to whole seconds
+            // (no round up). A sub-second remainder would floor to 0 and stall
+            // the fake clock in tests, so the floor is 1 second; the recheck
+            // after the sleep is what actually keeps a token from being taken
+            // past the deadline.
+            self::vrmSleep(max(1, (int) min(self::SHARED_TOKEN_POLL_SECONDS, $remaining)));
+            // The sleep can overshoot a sub-second remainder. Recheck before
+            // taking so no request is permitted past the wait deadline.
+            if (self::vrmNow() >= $deadline) {
+                break;
+            }
             if (upstreamRateTryTake($fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::vrmNow())) {
                 return true;
             }
         }
+        aviationwx_log('warning', 'station_power vrm: shared token bucket still empty after wait, skipping request', [
+            'label' => $label,
+            'waited_seconds' => $budget,
+            'credential_fingerprint_prefix' => substr($fingerprint, 0, 8),
+        ], 'app');
+
+        return false;
     }
 
     /**
@@ -575,14 +593,22 @@ final class VrmStationPowerProvider
     }
 
     /**
-     * 429 retry wait: upstream hint when present, breaker default otherwise,
-     * capped at the in-flight retry maximum.
+     * 429 retry wait: upstream hint when present, breaker default otherwise.
+     * A hint over the in-flight retry maximum returns null: retrying before the
+     * upstream delay expires just earns another 429. The cap decides whether a
+     * retry is allowed, not a shortened wait for it.
+     *
+     * @return int|null Seconds to wait, or null to skip the retry
      */
-    private static function vrm429RetryWaitSeconds(array $headers): int
+    private static function vrm429RetryWaitSeconds(array $headers): ?int
     {
         $hint = weatherBackoffOverrideSeconds(HTTP_STATUS_TOO_MANY_REQUESTS, $headers);
         if ($hint !== null) {
-            return min($hint, STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS);
+            if ($hint > STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS) {
+                return null;
+            }
+
+            return $hint;
         }
 
         return BACKOFF_BASE_RATE_LIMIT;
