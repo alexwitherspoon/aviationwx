@@ -968,14 +968,18 @@ final class VrmStationPowerProvider
         } elseif (isset($overallJson['records']['today']['totals']) && is_array($overallJson['records']['today']['totals'])) {
             $totals = $overallJson['records']['today']['totals'];
         }
+        // Intentional: $overallJson is only set after a successful (HTTP 200)
+        // overallstats decode, so a missing totals block here means a response
+        // shape change, not a throttled or rate-limited call. The breaker only
+        // records 429s; this path stays silent and yields no energy data.
         if ($totals === null) {
             return [null, null];
         }
 
         $solarWh = null;
         // A solar_yield that is present but non-finite (1e400 casts to INF) falls
-        // through to the Pc/Pb sum instead of masking it. The post-check below
-        // still guards whatever this picks.
+        // through to the Pc/Pb sum instead of masking it. The sum below discards a
+        // non-finite contribution rather than losing the whole reading.
         if (
             isset($totals['solar_yield'])
             && is_numeric($totals['solar_yield'])
@@ -986,7 +990,15 @@ final class VrmStationPowerProvider
             (isset($totals['Pc']) && is_numeric($totals['Pc']))
             || (isset($totals['Pb']) && is_numeric($totals['Pb']))
         ) {
-            $solarWh = ((float) ($totals['Pc'] ?? 0.0) + (float) ($totals['Pb'] ?? 0.0)) * self::KW_TO_W;
+            // Convert Pc and Pb separately so a non-finite value in one is
+            // discarded without taking the other's contribution down with it.
+            $pcW = self::solarKwToWatts(
+                isset($totals['Pc']) && is_numeric($totals['Pc']) ? (float) $totals['Pc'] : null
+            );
+            $pbW = self::solarKwToWatts(
+                isset($totals['Pb']) && is_numeric($totals['Pb']) ? (float) $totals['Pb'] : null
+            );
+            $solarWh = self::sumOptionalWatts($pcW, $pbW);
         }
 
         $loadWh = null;
@@ -1538,7 +1550,11 @@ final class VrmStationPowerProvider
                 $f = (float) $row[$k];
                 // Non-finite is no data: 1e400 parses numeric but casts to INF,
                 // which is not json_encode-able and would fail the cache write.
-                return is_finite($f) ? $f : null;
+                // A non-finite candidate does not end the search, though: a finite
+                // sibling (value, then formattedValue) may still carry the reading.
+                if (is_finite($f)) {
+                    return $f;
+                }
             }
         }
         $fv = $row['formattedValue'] ?? null;
