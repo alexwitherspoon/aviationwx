@@ -162,7 +162,17 @@ if ($isWorkerMode) {
     initWorkerTimeout(null, "station_power_{$workerAirportId}");
 
     $invocationId = aviationwx_get_invocation_id();
-    $success = processAirportStationPower($workerAirportId, $invocationId, $expectFailures);
+    try {
+        $success = processAirportStationPower($workerAirportId, $invocationId, $expectFailures);
+    } catch (StationPowerVrmThrottledException $e) {
+        // Shared VRM rate-limit bucket stayed empty: a local throttle skip, not
+        // an upstream failure. Exit 2 so the pool does not count it as a failed
+        // fetch. The provider already logged the throttle detail.
+        aviationwx_log('info', 'station_power fetch: skipped, shared VRM rate-limit bucket empty', [
+            'airport' => $workerAirportId,
+        ], 'app');
+        exit(2);
+    }
     exit($success ? 0 : ($expectFailures ? 2 : 1));
 }
 

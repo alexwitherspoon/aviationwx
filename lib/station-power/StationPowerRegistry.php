@@ -20,6 +20,7 @@ final class StationPowerRegistry
      * @param array<string,mixed> $stationPower Airport `station_power` object (provider + config)
      * @param string|null $airportTimezone PHP timezone id (e.g. from airport `timezone`) for local-day energy
      * @return array<string,mixed>|null
+     * @throws StationPowerVrmThrottledException propagates from the provider on a local rate-limit throttle
      */
     public static function fetchCanonical(array $stationPower, ?string $airportTimezone = null): ?array
     {
@@ -41,11 +42,15 @@ final class StationPowerRegistry
      * Fetch canonical station power snapshot plus rolling ring history buckets.
      *
      * Returns null when no provider matches or the upstream fetch fails hard;
-     * callers retain prior cache and prior ring in that case.
+     * callers retain prior cache and prior ring in that case. A provider-local
+     * rate-limit throttle is not a hard failure: it propagates as
+     * StationPowerVrmThrottledException so the worker can skip (exit 2) instead
+     * of counting the fetch as failed.
      *
      * @param array<string,mixed> $stationPower Airport `station_power` object (provider + config)
      * @param string|null $airportTimezone PHP timezone id (e.g. from airport `timezone`) for local-day energy
      * @return array{provider: string, canonical: array<string,mixed>, history_buckets: array<int,array<string,mixed>>}|null
+     * @throws StationPowerVrmThrottledException
      */
     public static function fetchWithHistory(array $stationPower, ?string $airportTimezone = null): ?array
     {

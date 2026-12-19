@@ -26,6 +26,18 @@ require_once __DIR__ . '/../../upstream-rate-limit.php';
 require_once __DIR__ . '/../../worker-timeout.php';
 
 /**
+ * Thrown when the shared VRM rate-limit bucket stays empty within budget and
+ * the stats fetch is skipped locally.
+ *
+ * This is a throttle decision, not an upstream failure: no request went out
+ * and no breaker failure is recorded. The worker catches it and exits 2
+ * (skip) instead of counting the fetch as failed.
+ */
+class StationPowerVrmThrottledException extends \RuntimeException
+{
+}
+
+/**
  * VRM REST API (v2) integration for station power metrics.
  */
 final class VrmStationPowerProvider
@@ -171,6 +183,7 @@ final class VrmStationPowerProvider
      * @param array<string,mixed> $vrmConfig Keys: installation_id (int), access_token (string)
      * @param string|null $airportTimezone PHP timezone id for local-calendar-day energy (e.g. America/Boise); UTC if null/invalid
      * @return array<string,mixed>|null
+     * @throws StationPowerVrmThrottledException propagates from fetchWithHistory on a local rate-limit throttle
      */
     public static function fetchCanonical(array $vrmConfig, ?string $airportTimezone = null): ?array
     {
@@ -187,9 +200,14 @@ final class VrmStationPowerProvider
      * 48h window is deliberately wider than retention: a missed worker run self-heals
      * from the next run's window. Do not narrow it.
      *
+     * A local rate-limit throttle is not a hard failure: when the shared bucket
+     * stays empty within budget the stats call is skipped and this throws, so the
+     * worker can exit 2 (skip) instead of logging an upstream failure.
+     *
      * @param array<string,mixed> $vrmConfig Keys: installation_id (int), access_token (string)
      * @param string|null $airportTimezone PHP timezone id for local-calendar-day energy (e.g. America/Boise); UTC if null/invalid
      * @return array{canonical: array<string,mixed>, history_buckets: array<int,array<string,mixed>>}|null
+     * @throws StationPowerVrmThrottledException when the shared rate-limit bucket stays empty within budget
      */
     public static function fetchWithHistory(array $vrmConfig, ?string $airportTimezone = null): ?array
     {
@@ -227,8 +245,11 @@ final class VrmStationPowerProvider
         [$code, $body, , $attempted] = self::httpGetRateLimited($statsUrl, $token, 'stats', 4);
         if (!$attempted) {
             // Shared bucket exhausted within budget: no request went out and no
-            // breaker failure is recorded. This is a local throttle decision.
-            return null;
+            // breaker failure is recorded. This is a local throttle decision, so
+            // it signals the skip with an exception the worker maps to exit 2
+            // (skip), not an upstream failure. Only stats throws; secondary
+            // calls degrade to null and let the fetch finish.
+            throw new StationPowerVrmThrottledException('shared VRM rate-limit bucket empty within budget');
         }
         if ($code !== HTTP_STATUS_OK || $body === null || $body === '') {
             // 429 failures are already recorded against the credential breaker

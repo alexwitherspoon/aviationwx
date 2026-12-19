@@ -297,7 +297,7 @@ final class StationPowerVrmResilienceTest extends TestCase
     // Shared token bucket
     // ------------------------------------------------------------------
 
-    public function testEmptyBucketWithNoWaitBudgetMakesNoRequestAndNoFailure(): void
+    public function testEmptyBucketWithNoWaitBudgetThrowsThrottleInsteadOfNull(): void
     {
         // Drain the shared bucket at the pinned clock: burst 1 means the
         // first take succeeds and the second is refused.
@@ -315,11 +315,16 @@ final class StationPowerVrmResilienceTest extends TestCase
         $GLOBALS['_aviationwx_worker_start_time'] = time();
         $GLOBALS['_aviationwx_worker_timeout'] = 40;
 
-        $result = VrmStationPowerProvider::fetchWithHistory(
-            ['installation_id' => 12345, 'access_token' => self::TOKEN]
-        );
+        $threw = false;
+        try {
+            VrmStationPowerProvider::fetchWithHistory(
+                ['installation_id' => 12345, 'access_token' => self::TOKEN]
+            );
+        } catch (StationPowerVrmThrottledException $e) {
+            $threw = true;
+        }
 
-        $this->assertNull($result, 'Skipped fetch returns null');
+        $this->assertTrue($threw, 'Empty bucket with no wait budget must throw the throttle exception');
         $this->assertSame(0, $this->httpCalls, 'Empty bucket with no wait budget must not send a request');
         $this->assertSame(0, $GLOBALS['stationPowerTestSleepAccumulatedSeconds'], 'No wait budget means no polling');
         // A local throttle decision is not a credential failure: nothing recorded.
@@ -393,15 +398,20 @@ final class StationPowerVrmResilienceTest extends TestCase
             ['installation_id' => 12345, 'access_token' => self::TOKEN]
         );
 
-        // Scenario B: bucket exhaustion skip.
+        // Scenario B: bucket exhaustion skip. The fetch now throws the throttle
+        // exception; the log is what matters here, not the return value.
         @unlink(CACHE_BACKOFF_FILE);
         upstreamRateTryTake($this->fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::PINNED_NOW);
         upstreamRateTryTake($this->fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::PINNED_NOW);
         $GLOBALS['_aviationwx_worker_start_time'] = time();
         $GLOBALS['_aviationwx_worker_timeout'] = 40;
-        VrmStationPowerProvider::fetchWithHistory(
-            ['installation_id' => 12345, 'access_token' => self::TOKEN]
-        );
+        try {
+            VrmStationPowerProvider::fetchWithHistory(
+                ['installation_id' => 12345, 'access_token' => self::TOKEN]
+            );
+        } catch (StationPowerVrmThrottledException $e) {
+            // Expected: the throttle path still logs the fingerprint prefix.
+        }
 
         $log = (string) file_get_contents(AVIATIONWX_LOG_FILE);
         $this->assertStringNotContainsString(self::TOKEN, $log, 'Raw token must never reach the log');
