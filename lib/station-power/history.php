@@ -9,8 +9,9 @@
  *
  * The writer trusts provider-normalized bucket shapes (normalization lives in
  * the provider) and only enforces the ring invariants: valid ts keys, retention
- * pruning, a safety cap, and atomic saves. Gaps stay gaps: a bucket with null
- * fields is a visible hole, never interpolated or zero-filled.
+ * pruning, a safety cap, locked read-modify-write, and atomic saves. Gaps stay
+ * gaps: a bucket with null fields is a visible hole, never interpolated or
+ * zero-filled.
  */
 
 declare(strict_types=1);
@@ -66,14 +67,65 @@ function loadStationPowerHistory(string $airportId): array
 }
 
 /**
+ * Lock path for one airport's history ring.
+ *
+ * @return string Absolute path to the lock file
+ */
+function stationPowerHistoryLockPath(string $airportId): string
+{
+    return CACHE_STATION_POWER_HISTORY_DIR . '/' . strtolower($airportId) . '.lock';
+}
+
+/**
+ * Acquire an exclusive lock that serializes history writers.
+ *
+ * upsertStationPowerHistory is a read-modify-write. Without a lock, two
+ * concurrent writers (e.g. a manual refresh overlapping a scheduled run)
+ * each merge into the same snapshot and the last save silently drops the
+ * other's buckets. flock blocks until the previous writer releases, so a
+ * second writer just waits its turn.
+ *
+ * @return resource|false Lock handle on success, false on failure
+ */
+function lockStationPowerHistory(string $airportId)
+{
+    ensureCacheDir(CACHE_STATION_POWER_HISTORY_DIR);
+    $path = stationPowerHistoryLockPath($airportId);
+    $fp = @fopen($path, 'c');
+    if ($fp === false) {
+        return false;
+    }
+    if (!flock($fp, LOCK_EX)) {
+        fclose($fp);
+        return false;
+    }
+
+    return $fp;
+}
+
+/**
+ * Release a history lock handle.
+ *
+ * @param resource|false $fp Handle from lockStationPowerHistory()
+ * @return void
+ */
+function unlockStationPowerHistory($fp): void
+{
+    if (is_resource($fp)) {
+        @flock($fp, LOCK_UN);
+        fclose($fp);
+    }
+}
+
+/**
  * Save the station power history ring atomically.
  *
  * Writes a pid-suffixed temp file with LOCK_EX, then renames it into place,
  * mirroring saveStationPowerCache: readers see either the old or the new
  * file, never a partial. ProcessPool dedup keeps one scheduled writer per
- * site, but a manual refresh can overlap it. The read-modify-write is not
- * locked, so a racing writer can drop buckets; the next run refetches them
- * from the 48h window.
+ * site, but a manual refresh can overlap it; upsertStationPowerHistory holds
+ * a per-airport lock across its read-modify-write so overlapping writers
+ * serialize instead of dropping each other's buckets.
  *
  * @param string $airportId Airport ID
  * @param array $history Ring data to save
@@ -105,6 +157,10 @@ function saveStationPowerHistory(string $airportId, array $history): bool
 
     $tmp = $file . '.tmp.' . getmypid();
     if (file_put_contents($tmp, $json, LOCK_EX) === false) {
+        // A failed write can leave a partial temp file (e.g. the filesystem
+        // quota cut it off mid-write). Remove it so it does not pile up; a
+        // later worker uses a different pid suffix and would never clean this.
+        @unlink($tmp);
         aviationwx_log('error', 'station power history: failed to write file', [
             'file' => $file,
             'airport' => $airportId,
@@ -146,51 +202,68 @@ function saveStationPowerHistory(string $airportId, array $history): bool
  */
 function upsertStationPowerHistory(string $airportId, string $provider, array $buckets): bool
 {
-    $history = loadStationPowerHistory($airportId);
+    // Serialize the read-modify-write below. Two writers on the same snapshot
+    // would each merge their buckets and the last save would drop the other's;
+    // the lock makes the second writer wait instead.
+    $lock = lockStationPowerHistory($airportId);
+    if ($lock === false) {
+        aviationwx_log('error', 'station power history: lock failed, skipping write', [
+            'airport' => $airportId,
+            'lock_file' => stationPowerHistoryLockPath($airportId),
+        ], 'app');
 
-    if (!isset($history['buckets']) || !is_array($history['buckets'])) {
-        $history['buckets'] = [];
+        return false;
     }
 
-    foreach ($buckets as $bucket) {
-        if (!is_array($bucket) || !isset($bucket['ts']) || !is_numeric($bucket['ts'])) {
-            continue;
+    try {
+        $history = loadStationPowerHistory($airportId);
+
+        if (!isset($history['buckets']) || !is_array($history['buckets'])) {
+            $history['buckets'] = [];
         }
-        $ts = (int) $bucket['ts'];
-        if ($ts <= 0) {
-            continue;
+
+        foreach ($buckets as $bucket) {
+            if (!is_array($bucket) || !isset($bucket['ts']) || !is_numeric($bucket['ts'])) {
+                continue;
+            }
+            $ts = (int) $bucket['ts'];
+            if ($ts <= 0) {
+                continue;
+            }
+            $history['buckets'][(string) $ts] = $bucket;
         }
-        $history['buckets'][(string) $ts] = $bucket;
-    }
 
-    $history['provider'] = $provider;
-    $history['updated_at'] = time();
+        $history['provider'] = $provider;
+        $history['updated_at'] = time();
 
-    // Keep the effective retention in the file so the ring always reflects the
-    // config that pruned it.
-    $retentionHours = getPublicApiStationPowerHistoryRetentionHours();
-    $history['retention_hours'] = $retentionHours;
-    $cutoffTime = time() - ($retentionHours * 3600);
+        // Keep the effective retention in the file so the ring always reflects the
+        // config that pruned it.
+        $retentionHours = getPublicApiStationPowerHistoryRetentionHours();
+        $history['retention_hours'] = $retentionHours;
+        $cutoffTime = time() - ($retentionHours * 3600);
 
-    // Prune on write, same cutoff rule as weather history (ts >= cutoff is
-    // kept). Malformed rows from older file versions are dropped here too.
-    foreach ($history['buckets'] as $key => $bucket) {
-        if (!is_array($bucket)
-            || !isset($bucket['ts'])
-            || !is_numeric($bucket['ts'])
-            || (int) $bucket['ts'] < $cutoffTime
-        ) {
-            unset($history['buckets'][$key]);
+        // Prune on write, same cutoff rule as weather history (ts >= cutoff is
+        // kept). Malformed rows from older file versions are dropped here too.
+        foreach ($history['buckets'] as $key => $bucket) {
+            if (!is_array($bucket)
+                || !isset($bucket['ts'])
+                || !is_numeric($bucket['ts'])
+                || (int) $bucket['ts'] < $cutoffTime
+            ) {
+                unset($history['buckets'][$key]);
+            }
         }
-    }
 
-    // Safety cap: keep the newest buckets. krsort puts newest first, slice
-    // keeps them, ksort restores chronological order for stable file bytes.
-    if (count($history['buckets']) > STATION_POWER_HISTORY_MAX_BUCKETS) {
-        krsort($history['buckets'], SORT_NUMERIC);
-        $history['buckets'] = array_slice($history['buckets'], 0, STATION_POWER_HISTORY_MAX_BUCKETS, true);
-    }
-    ksort($history['buckets'], SORT_NUMERIC);
+        // Safety cap: keep the newest buckets. krsort puts newest first, slice
+        // keeps them, ksort restores chronological order for stable file bytes.
+        if (count($history['buckets']) > STATION_POWER_HISTORY_MAX_BUCKETS) {
+            krsort($history['buckets'], SORT_NUMERIC);
+            $history['buckets'] = array_slice($history['buckets'], 0, STATION_POWER_HISTORY_MAX_BUCKETS, true);
+        }
+        ksort($history['buckets'], SORT_NUMERIC);
 
-    return saveStationPowerHistory($airportId, $history);
+        return saveStationPowerHistory($airportId, $history);
+    } finally {
+        unlockStationPowerHistory($lock);
+    }
 }
