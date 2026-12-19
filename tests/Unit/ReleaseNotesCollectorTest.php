@@ -19,6 +19,8 @@ use PHPUnit\Framework\TestCase;
  *   - "by @author" attribution is stripped
  *   - sections appear in canonical order, and only when they have entries
  *   - empty or malformed input yields empty output, never an error
+ *   - lines that reference a pull request but fail to parse are warned on
+ *     stderr, so a drifted generate-notes shape is visible instead of silent
  *
  * The script is pure bash on purpose: the release job installs no toolchain,
  * so the collector cannot rely on PHP, composer, or a specific awk variant.
@@ -185,6 +187,64 @@ final class ReleaseNotesCollectorTest extends TestCase
         $this->assertStringContainsString('fix: percent 100% and ampersand &', $output);
     }
 
+    public function testAttributionBotAuthorsAndEmptyTitle_AreNeverDropped(): void
+    {
+        $output = $this->runCollector('attribution.md')['stdout'];
+
+        // Bot authors carry the "[bot]" suffix GitHub renders into attribution
+        // (@dependabot[bot]), and a merged PR can have an empty title. Both are
+        // real lines; neither may be dropped.
+        $this->assertStringContainsString(
+            'chore: bump the actions group with 2 updates ([#901]',
+            $output
+        );
+        $this->assertStringContainsString(
+            'https://github.com/alexwitherspoon/aviationwx/pull/902',
+            $output,
+            'The empty-title line must keep its pull-request link'
+        );
+        $this->assertStringContainsString(
+            'fix: keep the normal line intact ([#903]',
+            $output
+        );
+        $this->assertCount(3, $this->bullets($output));
+    }
+
+    public function testWidenedForms_ClassifyBreakingWithoutFalsePositives(): void
+    {
+        $output = $this->runCollector('widened-forms.md')['stdout'];
+
+        // Digits, hyphens, and underscores in the type token (feat2!:) and a
+        // scope after a space (feat (api)!:) are real breaking titles. The
+        // near-miss controls must not be pulled into Breaking Changes.
+        $this->assertCount(
+            2,
+            $this->bulletsInSection($output, 'Breaking Changes')
+        );
+        $breaking = implode("\n", $this->bulletsInSection($output, 'Breaking Changes'));
+        $this->assertStringContainsString('feat2!: drop the legacy v1 config block', $breaking);
+        $this->assertStringContainsString('feat (api)!: reshape the station response payload', $breaking);
+
+        // Every input URL survives, including the near-miss controls.
+        $this->assertCount(5, $this->uniquePullUrls($output));
+    }
+
+    public function testDriftedLineShape_WarnsOnStderr(): void
+    {
+        // This fixture intentionally emits stderr, so it stays out of
+        // fixtureList(): the silence test covers valid input only.
+        $result = $this->runCollector('drift.md');
+
+        $this->assertSame(0, $result['rc']);
+        $this->assertStringContainsString(
+            'https://github.com/alexwitherspoon/aviationwx/pull/960',
+            $result['stdout'],
+            'The one line that parses must still ship'
+        );
+        $this->assertStringContainsString('did not parse', $result['stderr']);
+        $this->assertStringContainsString('2 of 3', $result['stderr']);
+    }
+
     public function testAttribution_IsStrippedFromEveryFixture(): void
     {
         foreach ($this->fixtureList() as $fixture) {
@@ -258,6 +318,8 @@ final class ReleaseNotesCollectorTest extends TestCase
             'dedupe.md',
             'quoting.md',
             'malformed.md',
+            'attribution.md',
+            'widened-forms.md',
         ];
     }
 

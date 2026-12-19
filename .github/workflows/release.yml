@@ -196,12 +196,18 @@ jobs:
             echo "GitHub Release ${tag} already exists; nothing to do."
           else
             # Resolve the previous release tag: the newest non-draft,
-            # non-prerelease release. releases/latest is deliberately not used,
-            # so the current (not yet created) release can never be mistaken
-            # for the previous one. Empty on a fresh repo.
+            # non-prerelease release, ordered explicitly by created_at rather
+            # than trusting the API's list order. releases/latest is
+            # deliberately not used, so the current (not yet created) release
+            # can never be mistaken for the previous one. An empty result on a
+            # successful call is a fresh repo. A failed call cannot be told
+            # apart from it, so the template floor covers the week and the
+            # warning says so in the log.
             previous_tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
-              --jq '[.[] | select(.draft == false and .prerelease == false)] | .[0].tag_name // ""' \
-              2>/dev/null || true)"
+              --jq '[.[] | select(.draft == false and .prerelease == false)] | sort_by(.created_at) | reverse | .[0].tag_name // ""')" || {
+              echo "::warning::Could not resolve the previous release tag; this week falls back to the template floor."
+              previous_tag=""
+            }
 
             # Collect the raw changelog. generate-notes returns JSON {name,
             # body}; --jq .body is the difference between changelog text and
@@ -223,7 +229,9 @@ jobs:
             # home; none is lost.
             collected=""
             if [ -n "$raw_changelog" ]; then
-              collected="$(bash scripts/collect-release-notes.sh <<<"$raw_changelog" 2>/dev/null || true)"
+              # Collector stderr is surfaced on purpose: when the
+              # generate-notes line shape drifts, the collector warns there.
+              collected="$(bash scripts/collect-release-notes.sh <<<"$raw_changelog" || true)"
             fi
 
             if [ -z "$collected" ]; then
@@ -265,22 +273,21 @@ jobs:
                     llm_text="$(jq -r '[.output[]? | select(.type == "message") | .content[]? | select(.type == "output_text") | .text] | last // ""' <<<"$response" 2>/dev/null || true)"
                     echo "LLM pass: status=${llm_status} model=${llm_model}"
                     if [ "$llm_status" = "completed" ] && [ -n "$llm_text" ]; then
-                      # Output integrity: every pass-1 pull-request link must
-                      # survive in the LLM output, and the output must not
-                      # introduce a link that was not in pass 1. PR titles are
-                      # attacker-controlled prompt input, so this guard is
-                      # load-bearing. Any violation ships pass 1.
+                      # Output integrity: the LLM may rewrite prose, but the
+                      # set of http(s) links it ships must equal the set from
+                      # pass 1 exactly. PR titles are attacker-controlled
+                      # prompt input, so this guard is load-bearing. Extract
+                      # every link from both sides and compare the sorted
+                      # sets: per-link substring matching lets a re-pointed
+                      # link slip through (a pass-1 URL with extra path
+                      # tacked on), and set equality catches that and any
+                      # invented link. Any violation ships pass 1.
                       integrity_ok=1
-                      pass1_links="$({ grep -oE 'https://github\.com/[^/]+/[^/]+/pull/[0-9]+' <<<"$collected" || true; } | sort -u)"
-                      llm_links="$({ grep -oE 'https://github\.com/[^/]+/[^/]+/pull/[0-9]+' <<<"$llm_text" || true; } | sort -u)"
-                      while IFS= read -r link; do
-                        [ -n "$link" ] || continue
-                        grep -qF -- "$link" <<<"$llm_text" || integrity_ok=0
-                      done <<<"$pass1_links"
-                      while IFS= read -r link; do
-                        [ -n "$link" ] || continue
-                        grep -qF -- "$link" <<<"$collected" || integrity_ok=0
-                      done <<<"$llm_links"
+                      pass1_links="$({ grep -oE 'https?://[^[:space:]"<>)]+' <<<"$collected" || true; } | sort -u)"
+                      llm_links="$({ grep -oE 'https?://[^[:space:]"<>)]+' <<<"$llm_text" || true; } | sort -u)"
+                      if [ "$pass1_links" != "$llm_links" ]; then
+                        integrity_ok=0
+                      fi
                       if [ "$integrity_ok" -eq 1 ]; then
                         polished="$llm_text"
                       else

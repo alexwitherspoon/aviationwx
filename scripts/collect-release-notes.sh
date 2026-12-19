@@ -15,6 +15,9 @@
 #   - Empty or unparseable input produces empty output (zero bytes) so the
 #     workflow can fall through to the template. The workflow gates on content,
 #     not exit code, so a quiet week is a clean zero-byte result, not an error.
+#   - If input still referenced pull requests but fewer lines parsed than
+#     referenced, the difference is warned on stderr, so a drifted
+#     generate-notes shape is visible instead of silent.
 #
 # Section order is fixed by .github/release-notes-guidelines.md:
 #   Breaking Changes, Security, Added, Fixed, Changed, Internal.
@@ -55,11 +58,14 @@ classify_title() {
 
   # Breaking: an explicit BREAKING prefix, the phrase "breaking change", or the
   # conventional "!" marker (feat!:, fix(scope)!:) directly before the colon.
+  # The type token may carry digits, hyphens, or underscores (feat2!:) and a
+  # scope may sit after a space (feat (api)!:); both are real titles, and
+  # both are breaking.
   if [[ "$lower" == breaking* || "$lower" == *"breaking change"* ]]; then
     printf 'Breaking Changes'
     return
   fi
-  if [[ "$title" =~ ^[A-Za-z]+(\([^\)]*\))?!: ]]; then
+  if [[ "$title" =~ ^[A-Za-z0-9_-]+[[:space:]]*(\([^\)]*\))?!: ]]; then
     printf 'Breaking Changes'
     return
   fi
@@ -77,8 +83,10 @@ classify_title() {
   fi
 
   # Conventional type token, with or without a scope: "feat", "fix(api)".
+  # Same widening as the breaking check: digits, hyphens, underscores, and an
+  # optional space before the scope all stay part of the token.
   local type
-  if [[ "$title" =~ ^([A-Za-z]+)(\([^\)]*\))?!?: ]]; then
+  if [[ "$title" =~ ^([A-Za-z0-9_-]+)[[:space:]]*(\([^\)]*\))?!?: ]]; then
     type="${BASH_REMATCH[1],,}"
   else
     # No conventional prefix. Fall back to the leading word so "Add ..." and
@@ -120,13 +128,27 @@ render_bullet() {
 
 # generate-notes wraps every pull request in "* <title> by @<author> in <url>".
 # The URL anchors the end of the line, so a greedy title match still lands on
-# the trailing attribution rather than an "@"/"in" that happens to be in a title.
-PR_RE='^[[:space:]]*\*[[:space:]]+(.+) by @([A-Za-z0-9-]+) in (https://github\.com/[^/]+/[^/]+/pull/[0-9]+)[[:space:]]*$'
+# the trailing attribution rather than an "@"/"in" that happens to be in a
+# title. The author class admits the "[bot]" suffix GitHub renders into bot
+# attribution (@dependabot[bot]), and the title group admits an empty title:
+# both are real merged pull requests, and the contract is that no line is
+# ever dropped.
+PR_RE='^[[:space:]]*\*[[:space:]]+(.*) by @([^[:space:]]+) in (https://github\.com/[^/]+/[^/]+/pull/[0-9]+)[[:space:]]*$'
 
+# Two counters for the drift warning below: pr_refs counts input lines that
+# reference a pull request, matched counts the lines that parsed. Dedupe
+# collapses duplicates, so the comparison is parsed-vs-referenced, never
+# records-vs-referenced: a duplicate still parses, a drifted line does not.
+pr_refs=0
+matched=0
 while IFS= read -r line || [[ -n "$line" ]]; do
   # Normalize CRLF so a stray \r never leaks into a title or URL.
   line="${line%$'\r'}"
+  if [[ "$line" == *"/pull/"* ]]; then
+    pr_refs=$((pr_refs + 1))
+  fi
   if [[ "$line" =~ $PR_RE ]]; then
+    matched=$((matched + 1))
     title="${BASH_REMATCH[1]}"
     url="${BASH_REMATCH[3]}"
     if [[ -n "${SEEN[$url]:-}" ]]; then
@@ -137,6 +159,14 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     RECORDS+=("${section}${US}${title}${US}${url}")
   fi
 done
+
+# Lines that referenced a pull request but failed to parse mean the
+# generate-notes line shape drifted. Warn loudly so the loss is visible
+# in the step log. Whatever survives still ships; a fully drifted week
+# falls through to the template. A release never dies over notes.
+if [ "$pr_refs" -gt "$matched" ]; then
+  echo "warning: $((pr_refs - matched)) of $pr_refs pull-request lines did not parse; the generate-notes line shape may have drifted" >&2
+fi
 
 # Nothing parsed (quiet week, malformed body, or empty input): emit zero bytes
 # and let the workflow fall through to the template.
