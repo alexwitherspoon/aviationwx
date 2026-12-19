@@ -444,8 +444,10 @@ final class VrmStationPowerProvider
                 }
             }
             // Retry did not fit, or the retry was also rate limited: record
-            // one credential failure so the shared breaker backs off every
-            // site on the account.
+            // one credential failure. This only counts toward the breaker when
+            // the fetch fails on this call; a secondary call lets the fetch
+            // finish, and the success record at the end resets the breaker,
+            // because a completed fetch means the token works.
             self::recordVrmCredentialFailure($token, $code, $headers, $label . ' rate limited');
         }
 
