@@ -453,8 +453,13 @@ final class StationPowerVrmResilienceTest extends TestCase
 
     public function testRawTokenNeverAppearsInLogs(): void
     {
-        // Start from a clean log file.
-        file_put_contents(AVIATIONWX_LOG_FILE, '');
+        // Never truncate the shared suite log: other tests append to it and
+        // deleted records cannot come back. Capture the starting size instead
+        // and inspect only records written after it, one window per scenario,
+        // so the open-breaker records cannot satisfy the bucket-exhaustion
+        // assertion.
+        $logBeforeA = is_file(AVIATIONWX_LOG_FILE) ? (string) file_get_contents(AVIATIONWX_LOG_FILE) : '';
+        $offsetA = strlen($logBeforeA);
 
         // Scenario A: open breaker skip (logs fingerprint prefix only). The
         // provider now throws on an open breaker; the log is what matters here.
@@ -468,6 +473,10 @@ final class StationPowerVrmResilienceTest extends TestCase
             // Expected: the breaker path logs the fingerprint prefix.
         }
 
+        $logA = substr((string) file_get_contents(AVIATIONWX_LOG_FILE), $offsetA);
+        $this->assertStringNotContainsString(self::TOKEN, $logA, 'Raw token must never reach the log');
+        $this->assertStringContainsString(substr($this->fingerprint, 0, 8), $logA, 'Open-breaker skip must log the fingerprint prefix');
+
         // Scenario B: bucket exhaustion skip. The fetch now throws the throttle
         // exception; the log is what matters here, not the return value.
         @unlink(CACHE_BACKOFF_FILE);
@@ -475,6 +484,7 @@ final class StationPowerVrmResilienceTest extends TestCase
         upstreamRateTryTake($this->fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::PINNED_NOW);
         $GLOBALS['_aviationwx_worker_start_time'] = time();
         $GLOBALS['_aviationwx_worker_timeout'] = 40;
+        $offsetB = strlen((string) file_get_contents(AVIATIONWX_LOG_FILE));
         try {
             VrmStationPowerProvider::fetchWithHistory(
                 ['installation_id' => 12345, 'access_token' => self::TOKEN]
@@ -483,9 +493,17 @@ final class StationPowerVrmResilienceTest extends TestCase
             // Expected: the throttle path still logs the fingerprint prefix.
         }
 
-        $log = (string) file_get_contents(AVIATIONWX_LOG_FILE);
-        $this->assertStringNotContainsString(self::TOKEN, $log, 'Raw token must never reach the log');
-        $this->assertStringContainsString(substr($this->fingerprint, 0, 8), $log, 'Fingerprint prefix should identify the credential');
+        $logB = substr((string) file_get_contents(AVIATIONWX_LOG_FILE), $offsetB);
+        $this->assertStringNotContainsString(self::TOKEN, $logB, 'Raw token must never reach the log');
+        $this->assertStringContainsString(substr($this->fingerprint, 0, 8), $logB, 'Bucket-exhaustion skip must log the fingerprint prefix');
+
+        // Whole-file check on top: no test in the suite may have leaked the
+        // token into the shared log.
+        $this->assertStringNotContainsString(
+            self::TOKEN,
+            (string) file_get_contents(AVIATIONWX_LOG_FILE),
+            'Raw token must never reach the log'
+        );
     }
 
     // ------------------------------------------------------------------
