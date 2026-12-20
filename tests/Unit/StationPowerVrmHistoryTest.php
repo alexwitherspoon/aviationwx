@@ -46,14 +46,6 @@ final class StationPowerVrmHistoryTest extends TestCase
         $this->assertSame(self::BASE_TS, VrmStationPowerProvider::alignToBucketGrid(self::BASE_TS));
     }
 
-    public function testStatsWindowSpanKeepsStartAligned(): void
-    {
-        // The provider queries end - STATS_WINDOW_SECONDS (172800). The span must
-        // be a multiple of the 900s grid, otherwise a grid-aligned end produces an
-        // unaligned start. Pin the arithmetic; the constant itself is private.
-        $this->assertSame(0, 172800 % 900);
-    }
-
     public function testFourElementRowsMapEmpiricalAvgMinMaxOrder(): void
     {
         // Sag bucket from live data: only [ts, avg, min, max] satisfies min <= avg <= max.

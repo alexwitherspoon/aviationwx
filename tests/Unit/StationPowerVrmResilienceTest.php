@@ -491,6 +491,58 @@ final class StationPowerVrmResilienceTest extends TestCase
     }
 
     // ------------------------------------------------------------------
+    // Query window alignment
+    // ------------------------------------------------------------------
+
+    public function testFifteenMinuteStatsRequestEmitsAlignedWindowBounds(): void
+    {
+        // Assert against the request the provider actually emits, not window
+        // arithmetic computed inside the test. A standalone modulo check keeps
+        // passing when the provider changes the window to 172801 seconds or
+        // stops aligning its start, and a URL test with supplied bounds only
+        // proves the builder, not the fetch. This captures the real 15-min
+        // request through the HTTP seam.
+        $urls = [];
+        $GLOBALS['stationPowerTestVrmHttpGetHandler'] = function (string $url, string $token) use (&$urls): array {
+            $urls[] = $url;
+
+            return ['http_code' => 200, 'body' => '{}', 'headers' => []];
+        };
+
+        $before = time();
+        VrmStationPowerProvider::fetchWithHistory([
+            'installation_id' => 12345,
+            'access_token' => self::TOKEN,
+        ]);
+
+        $stats = array_values(array_filter(
+            $urls,
+            static function (string $url): bool {
+                return str_contains($url, '/installations/12345/stats?')
+                    && str_contains($url, 'interval=15mins');
+            }
+        ));
+        $this->assertCount(1, $stats, 'Fetch must send exactly one 15-min stats request');
+
+        parse_str((string) parse_url($stats[0], PHP_URL_QUERY), $query);
+        $start = (int) ($query['start'] ?? -1);
+        $end = (int) ($query['end'] ?? -1);
+
+        // The window stays 48h (the private STATS_WINDOW_SECONDS, mirrored
+        // here like the fingerprint constants) and both bounds sit on the
+        // 900s bucket grid. A one-second window change breaks the span check;
+        // an unaligned end drags the start off the grid.
+        $this->assertSame(172800, $end - $start, 'The emitted window must stay 48 hours');
+        $this->assertSame(0, $end % 900, 'The emitted end must sit on the bucket grid');
+        $this->assertSame(0, $start % 900, 'The emitted start must sit on the bucket grid');
+
+        // The window ends at now, floored to the grid: not before the call
+        // and no more than one grid step behind it.
+        $this->assertLessThanOrEqual(time(), $end, 'The window end must not be in the future');
+        $this->assertGreaterThan($before - 900, $end, 'The window end must track the current time');
+    }
+
+    // ------------------------------------------------------------------
     // Worker exit-2 seam (subprocess)
     // ------------------------------------------------------------------
 
