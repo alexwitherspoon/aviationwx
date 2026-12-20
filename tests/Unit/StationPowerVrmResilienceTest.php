@@ -402,6 +402,73 @@ final class StationPowerVrmResilienceTest extends TestCase
         $this->assertLessThanOrEqual(60, $slept);
     }
 
+    public function testTwoProcessesArbitrateTheSingleBurstTokenAcrossSharedBucket(): void
+    {
+        // The serial test above pins spacing inside one process. This pins
+        // the cross-process half: two real PHP processes, the same credential,
+        // different installation IDs, one shared bucket file, refill held
+        // fixed by a pinned clock in both. Burst is 1 and neither worker may
+        // wait for a refill, so flock arbitration must let exactly one process
+        // take the initial token and finish its fetch, and must throttle the
+        // other before any request. Whichever process wins, the result never
+        // depends on the installation ID: the bucket keys on the credential.
+        $bucketRoot = $this->testRoot . '/shared-bucket';
+        mkdir($bucketRoot, 0755, true);
+        mkdir($this->testRoot . '/isolated-cache', 0755, true);
+
+        $script = $this->writeBucketRaceWorkerScript();
+        $env = [
+            'PATH' => getenv('PATH') !== false ? (string) getenv('PATH') : '/usr/local/bin:/usr/bin:/bin',
+            'HOME' => getenv('HOME') !== false ? (string) getenv('HOME') : '/tmp',
+            'APP_ENV' => 'testing',
+            // Isolated cache base: the fixture defines it as CACHE_BASE_DIR,
+            // so breaker and log paths resolve there and the suite's real
+            // cache stays untouched.
+            'TEST_CACHE_DIR' => $this->testRoot . '/isolated-cache',
+            'SPW_PROVIDER_SCRIPT' => dirname(__DIR__, 2) . '/lib/station-power/provider/VrmStationPowerProvider.php',
+            'SPW_BUCKET_ROOT' => $bucketRoot,
+            'SPW_PINNED_NOW' => (string) self::PINNED_NOW,
+            'SPW_TOKEN' => self::TOKEN,
+        ];
+
+        // Start both processes before reading either output: the race is the
+        // point.
+        $procs = [];
+        foreach ([424242, 434343] as $installationId) {
+            $cmd = sprintf('%s %s', escapeshellarg(PHP_BINARY), escapeshellarg($script));
+            $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+            $procEnv = $env;
+            $procEnv['SPW_INSTALLATION_ID'] = (string) $installationId;
+            $proc = proc_open($cmd, $descriptors, $pipes, null, $procEnv);
+            $this->assertIsResource($proc, 'Bucket race subprocess must start');
+            fclose($pipes[0]);
+            $procs[] = ['proc' => $proc, 'pipes' => $pipes];
+        }
+
+        $exits = [];
+        $outputs = [];
+        foreach ($procs as $entry) {
+            $stdout = stream_get_contents($entry['pipes'][1]);
+            $stderr = stream_get_contents($entry['pipes'][2]);
+            fclose($entry['pipes'][1]);
+            fclose($entry['pipes'][2]);
+            $exits[] = proc_close($entry['proc']);
+            $outputs[] = sprintf(
+                'exit %d: %s%s',
+                $exits[count($exits) - 1],
+                trim((string) $stdout),
+                trim((string) $stderr) !== '' ? ' stderr: ' . trim((string) $stderr) : ''
+            );
+        }
+
+        sort($exits);
+        $this->assertSame(
+            [0, 1],
+            $exits,
+            'Exactly one process may take the initial burst token. ' . implode(' | ', $outputs)
+        );
+    }
+
     public function testSharedTokenPollNeverSleepsPastTheDeadline(): void
     {
         // The wait loop truncates its sleep to whole seconds and stops on a
@@ -556,6 +623,61 @@ final class StationPowerVrmResilienceTest extends TestCase
 
         $path = $this->testRoot . '/airports-exit2.json';
         file_put_contents($path, json_encode($config, JSON_PRETTY_PRINT));
+
+        return $path;
+    }
+
+    /**
+     * Two-process bucket race fixture. Both processes share one bucket root
+     * and one pinned clock; the worker budget is too small to wait for any
+     * refill, so every bucket wait collapses to zero and the shared file
+     * only ever sees takes, never refills. The single burst token is settled
+     * by the first take under flock. Prints "allowed" and exits 0 when the
+     * fetch completes, "denied" and exits 1 when throttled.
+     */
+    private function writeBucketRaceWorkerScript(): string
+    {
+        $script = <<<'PHP'
+<?php
+declare(strict_types=1);
+
+// Same seam as scripts/fetch-station-power.php: pin the cache base to the
+// isolated directory before cache-paths.php locks it in.
+$testCacheDir = getenv('TEST_CACHE_DIR');
+if (is_string($testCacheDir) && $testCacheDir !== '' && !defined('CACHE_BASE_DIR')) {
+    define('CACHE_BASE_DIR', rtrim($testCacheDir, '/'));
+}
+
+require_once getenv('SPW_PROVIDER_SCRIPT');
+
+$GLOBALS['upstreamRateLimitTestRoot'] = getenv('SPW_BUCKET_ROOT');
+$GLOBALS['stationPowerTestNow'] = (float) getenv('SPW_PINNED_NOW');
+$GLOBALS['stationPowerTestSkipSleep'] = true;
+$GLOBALS['stationPowerTestSleepAccumulatedSeconds'] = 0;
+$GLOBALS['stationPowerTestVrmHttpGetHandler'] = static function (string $url, string $token): array {
+    return ['http_code' => 200, 'body' => '{}', 'headers' => []];
+};
+// A worker budget too small to wait for any refill: the loser's stats call
+// throttles immediately instead of polling, so the outcome never depends on
+// process start order.
+$GLOBALS['_aviationwx_worker_start_time'] = time();
+$GLOBALS['_aviationwx_worker_timeout'] = 10;
+
+try {
+    VrmStationPowerProvider::fetchWithHistory([
+        'installation_id' => (int) getenv('SPW_INSTALLATION_ID'),
+        'access_token' => (string) getenv('SPW_TOKEN'),
+    ]);
+    echo "allowed\n";
+    exit(0);
+} catch (StationPowerVrmThrottledException $e) {
+    echo "denied\n";
+    exit(1);
+}
+PHP;
+
+        $path = $this->testRoot . '/bucket-race-worker.php';
+        file_put_contents($path, $script);
 
         return $path;
     }
