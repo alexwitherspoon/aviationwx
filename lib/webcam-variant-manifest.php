@@ -84,8 +84,9 @@ function storeVariantManifest(string $airportId, int $camIndex, int $timestamp, 
     }
     
     // Write through a temp file and rename: a reader on a request path must
-    // never observe a truncated manifest mid-write. The .tmp suffix keeps
-    // the temp file out of every manifest glob readers use.
+    // never observe a truncated manifest mid-write. The .tmp suffix keeps an
+    // interrupted write from being mistaken for a manifest; the retention
+    // sweeps reclaim any crash leftovers.
     $tmpFile = $manifestFile . '.' . uniqid() . '.tmp';
     if (@file_put_contents($tmpFile, $jsonData) === false) {
         @unlink($tmpFile);
@@ -97,6 +98,41 @@ function storeVariantManifest(string $airportId, int $camIndex, int $timestamp, 
     }
     
     return true;
+}
+
+/**
+ * Delete orphaned manifest temp files from one camera hour directory
+ * 
+ * storeVariantManifest() writes through {ts}_manifest.json.{uniqid}.tmp
+ * and renames into place. A crash between the two leaves the temp file
+ * behind, and nothing else reclaims it: every retention sweep either
+ * targets exact manifest paths or image extensions only. Any temp file
+ * older than the threshold is orphaned by definition, since writes
+ * complete in milliseconds.
+ * 
+ * @param string $hourDir Camera hour directory (cache/webcams/{id}/{cam}/{date}/{hour})
+ * @param int $maxAgeSeconds Only delete files strictly older than this
+ * @return int Number of files deleted
+ */
+function cleanupOrphanedManifestTempFiles(string $hourDir, int $maxAgeSeconds = 3600): int {
+    $tmpFiles = @glob($hourDir . '/*_manifest.json.*.tmp');
+    if ($tmpFiles === false) {
+        return 0;
+    }
+
+    $now = time();
+    $deleted = 0;
+    foreach ($tmpFiles as $tmpFile) {
+        $mtime = @filemtime($tmpFile);
+        if ($mtime === false || ($now - $mtime) <= $maxAgeSeconds) {
+            continue;
+        }
+        if (@unlink($tmpFile)) {
+            $deleted++;
+        }
+    }
+
+    return $deleted;
 }
 
 /**
@@ -152,7 +188,9 @@ if (!defined('WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS')) {
  * 
  * Returns the manifest for the most recent image. Three lookups, cheapest
  * first: the APCu "latest" pointer, a short-lived scan cache, then a full
- * directory scan.
+ * directory scan. A scan that comes up empty also stores the frame
+ * timestamps on the cache entry, so the social card fallback reuses them
+ * instead of scanning again (see getLatestVariantScanTimestamps()).
  * 
  * @param string $airportId Airport identifier
  * @param int $camIndex Camera index (0-based)
@@ -182,18 +220,49 @@ function getLatestVariantManifest(string $airportId, int $camIndex): ?array {
         }
     }
 
-    // Fall back to finding latest timestamp from disk
-    $latestTimestamp = getLatestImageTimestamp($airportId, $camIndex);
+    // Fall back to finding latest timestamp from disk. One scan serves
+    // both the manifest lookup and, when the manifest comes up empty,
+    // the social card fallback: a null entry also carries the frame
+    // timestamps so that path does not scan the directory twice.
+    $timestamps = collectWebcamFrameTimestampsFromFiles($airportId, $camIndex);
     $manifest = null;
-    if ($latestTimestamp > 0) {
-        $manifest = getVariantManifest($airportId, $camIndex, $latestTimestamp);
+    if (!empty($timestamps)) {
+        $manifest = getVariantManifest($airportId, $camIndex, $timestamps[0]);
     }
 
     if (function_exists('apcu_store')) {
-        @apcu_store($scanKey, ['manifest' => $manifest], WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS);
+        $scanPayload = ['manifest' => $manifest];
+        if ($manifest === null) {
+            $scanPayload['timestamps'] = $timestamps;
+        }
+        @apcu_store($scanKey, $scanPayload, WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS);
     }
 
     return $manifest;
+}
+
+/**
+ * Frame timestamps captured by the latest-manifest scan cache
+ * 
+ * The scan path stores the timestamp list alongside a null manifest, so
+ * the social card fallback can reuse it instead of running a second
+ * directory scan in the same request.
+ * 
+ * @param string $airportId Airport identifier
+ * @param int $camIndex Camera index (0-based)
+ * @return array|null Descending timestamp list, or null when the cache is
+ * cold, APCu is unavailable, or the entry carries no timestamps
+ */
+function getLatestVariantScanTimestamps(string $airportId, int $camIndex): ?array {
+    if (!function_exists('apcu_fetch')) {
+        return null;
+    }
+    $scanKey = "webcam_variant_manifest_scan:{$airportId}:{$camIndex}";
+    $cached = @apcu_fetch($scanKey, $success);
+    if ($success && is_array($cached) && isset($cached['timestamps']) && is_array($cached['timestamps'])) {
+        return $cached['timestamps'];
+    }
+    return null;
 }
 
 /**

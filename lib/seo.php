@@ -918,9 +918,12 @@ function generatorVariantHeightAsWritten(int $height, ?int $sourceWidth, ?int $s
  *
  * @param string $airportId Airport identifier
  * @param int $camIndex Camera index (0-based)
+ * @param array|null $knownTimestamps Descending frame timestamps already
+ * collected by the manifest scan (getLatestVariantScanTimestamps()), or
+ * null to scan the camera directory here
  * @return array Pair of [width, height]; entries are null when unknown
  */
-function getFallbackSourceDimensions(string $airportId, int $camIndex): array
+function getFallbackSourceDimensions(string $airportId, int $camIndex, ?array $knownTimestamps = null): array
 {
     // This runs on request paths whenever the manifest lookup comes up
     // empty, so cache the scan briefly with the same TTL as the manifest
@@ -935,7 +938,7 @@ function getFallbackSourceDimensions(string $airportId, int $camIndex): array
     }
 
     $dimensions = [null, null];
-    $timestamps = collectWebcamFrameTimestampsFromFiles($airportId, $camIndex);
+    $timestamps = $knownTimestamps ?? collectWebcamFrameTimestampsFromFiles($airportId, $camIndex);
 
     // Second-newest first: it is the last fully promoted frame while the
     // newest frame's variants are still generating. The newest is the
@@ -1030,13 +1033,17 @@ function buildSocialCardImageUrl(string $airportId, int $camIndex, int $maxEdge 
     } else {
         $candidateHeights = getVariantHeights($airportId, $camIndex);
         // Second-newest frame: the one the image endpoint serves while
-        // the newest frame's variants are still generating.
-        [$sourceWidth, $sourceHeight] = getFallbackSourceDimensions($airportId, $camIndex);
+        // the newest frame's variants are still generating. The frame
+        // list usually comes from the manifest scan above, which stored
+        // it on the cache entry when the manifest came up empty; the
+        // fallback scans on its own when APCu is unavailable.
+        $scanTimestamps = getLatestVariantScanTimestamps($airportId, $camIndex);
+        [$sourceWidth, $sourceHeight] = getFallbackSourceDimensions($airportId, $camIndex, $scanTimestamps);
         // Mirror the generator's write rules so a size= URL always names a
         // file the pipeline produces: heights above the source are never
         // written, and ultrawide outputs are renamed under the 3840px
         // width cap. A rename only fires when the configured width is over
-        // the cap and always lands below the source height, so this never
+        // the cap and lands at or below the source height, so this never
         // re-admits a candidate the filter dropped.
         $candidateHeights = filterGeneratableVariantHeights($candidateHeights, $sourceHeight);
         $candidateHeights = array_values(array_unique(array_map(

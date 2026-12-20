@@ -161,10 +161,11 @@ class WebcamVariantManifestTest extends TestCase
     }
 
     /**
-     * Manifest writes go through a temp file and rename so a reader on a
-     * request path never observes a truncated manifest mid-write. After a
-     * successful store the frame dir holds the complete file and no temp
-     * leftovers.
+     * A successful store leaves the complete manifest on disk and no temp
+     * leftovers. The atomicity itself (a reader never observing a partial
+     * file) comes from rename and cannot be observed from a unit test;
+     * this is the leftovers-and-integrity guard around the temp+rename
+     * write.
      */
     public function testStoreVariantManifest_TempFileRenameLeavesNoLeftovers(): void
     {
@@ -205,6 +206,116 @@ class WebcamVariantManifestTest extends TestCase
         } finally {
             @apcu_delete($frameKey);
             @apcu_delete($latestKey);
+        }
+    }
+
+    /**
+     * Crash orphans: storeVariantManifest's temp+rename write can leave
+     * {ts}_manifest.json.*.tmp behind when the process dies between the
+     * two steps. The sweep deletes temps older than the threshold and
+     * leaves newer temps, real manifests, and non-manifest files alone.
+     */
+    public function testCleanupOrphanedManifestTempFiles_RemovesOnlyStaleTempFiles(): void
+    {
+        $camIndex = 0;
+        $ts = 1704326400;
+        $framesDir = getWebcamFramesDir($this->airportId, $camIndex, $ts);
+        ensureCacheDir($framesDir);
+
+        $stale = $framesDir . '/' . $ts . '_manifest.json.6581234512abc.tmp';
+        $fresh = $framesDir . '/' . $ts . '_manifest.json.6581234599def.tmp';
+        $manifest = $framesDir . '/' . $ts . '_manifest.json';
+        file_put_contents($stale, '{}');
+        file_put_contents($fresh, '{}');
+        file_put_contents($manifest, '{}');
+        touch($stale, time() - 7200);
+
+        $deleted = cleanupOrphanedManifestTempFiles($framesDir);
+
+        $this->assertSame(1, $deleted);
+        $this->assertFileDoesNotExist($stale);
+        $this->assertFileExists($fresh);
+        $this->assertFileExists($manifest);
+    }
+
+    /**
+     * A missing or empty hour directory is a no-op, not an error.
+     */
+    public function testCleanupOrphanedManifestTempFiles_MissingDir_ReturnsZero(): void
+    {
+        $this->assertSame(
+            0,
+            cleanupOrphanedManifestTempFiles(CACHE_WEBCAMS_DIR . '/cvtst-nope/2026-01-01/00')
+        );
+    }
+
+    /**
+     * A scan that comes up empty stores the frame timestamps on the cache
+     * entry, so the social card fallback reuses them instead of running a
+     * second directory scan in the same request.
+     */
+    public function testGetLatestVariantScanTimestamps_NullManifestEntry_CarriesTimestamps(): void
+    {
+        if (!function_exists('apcu_store')) {
+            $this->markTestSkipped('APCu not available to observe the scan cache');
+        }
+
+        $camIndex = 0;
+        $ts = 1704240000;
+        $scanKey = 'webcam_variant_manifest_scan:' . $this->airportId . ':' . $camIndex;
+        @apcu_delete($scanKey);
+
+        try {
+            $this->assertNull(getLatestVariantScanTimestamps($this->airportId, $camIndex));
+
+            $framesDir = getWebcamFramesDir($this->airportId, $camIndex, $ts);
+            ensureCacheDir($framesDir);
+            // A frame file makes the timestamp discoverable by the scan
+            file_put_contents($framesDir . '/' . $ts . '_original.jpg', 'x');
+
+            $this->assertNull(getLatestVariantManifest($this->airportId, $camIndex));
+            $this->assertSame([$ts], getLatestVariantScanTimestamps($this->airportId, $camIndex));
+        } finally {
+            @apcu_delete($scanKey);
+        }
+    }
+
+    /**
+     * A scan that finds a manifest stores no timestamps: the fallback only
+     * runs on the null path, and carrying the list would inflate every
+     * manifest-path scan entry.
+     */
+    public function testGetLatestVariantScanTimestamps_NonNullManifestEntry_NoTimestamps(): void
+    {
+        if (!function_exists('apcu_store')) {
+            $this->markTestSkipped('APCu not available to observe the scan cache');
+        }
+
+        $camIndex = 0;
+        $ts = 1704240000;
+        $scanKey = 'webcam_variant_manifest_scan:' . $this->airportId . ':' . $camIndex;
+        $frameKey = 'webcam_variant_manifest:' . $this->airportId . ':' . $camIndex . ':' . $ts;
+        @apcu_delete($scanKey);
+        @apcu_delete($frameKey);
+
+        try {
+            $framesDir = getWebcamFramesDir($this->airportId, $camIndex, $ts);
+            ensureCacheDir($framesDir);
+            file_put_contents($framesDir . '/' . $ts . '_original.jpg', 'x');
+            file_put_contents($framesDir . '/' . $ts . '_manifest.json', json_encode([
+                'timestamp' => $ts,
+                'source_dimensions' => ['width' => 1920, 'height' => 1080],
+                'original' => ['format' => 'jpg', 'exists' => true],
+                'variants' => [720 => ['jpg']],
+                'total_files' => 2,
+            ]));
+
+            $manifest = getLatestVariantManifest($this->airportId, $camIndex);
+            $this->assertIsArray($manifest);
+            $this->assertNull(getLatestVariantScanTimestamps($this->airportId, $camIndex));
+        } finally {
+            @apcu_delete($scanKey);
+            @apcu_delete($frameKey);
         }
     }
 }

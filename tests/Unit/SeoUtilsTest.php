@@ -680,6 +680,31 @@ class SeoUtilsTest extends TestCase
     }
 
     /**
+     * Test getFallbackSourceDimensions() - honors a timestamp list from
+     * the manifest scan cache instead of rescanning the directory
+     */
+    public function testGetFallbackSourceDimensions_UsesKnownTimestamps()
+    {
+        // The scan list below names only the newer frame. If the function
+        // rescanned, second-newest logic would report the older 640x480
+        // frame; honoring the list reports 1200x800.
+        require_once __DIR__ . '/../../lib/webcam-variant-manifest.php';
+
+        $airportId = 'seoog_scanlist';
+        $olderTs = time() - 3600;
+        $newerTs = time();
+        seedMockWebcamData([$airportId], 1, 640, 480, $olderTs);
+        seedMockWebcamData([$airportId], 1, 1200, 800, $newerTs);
+
+        try {
+            $dims = getFallbackSourceDimensions($airportId, 0, [$newerTs]);
+            $this->assertSame([1200, 800], $dims);
+        } finally {
+            $this->cleanupSeededWebcamFixture($airportId);
+        }
+    }
+
+    /**
      * Test buildSocialCardImageUrl() - manifest drives selection when present
      */
     public function testBuildSocialCardImageUrl_WithManifest()
@@ -931,8 +956,9 @@ class SeoUtilsTest extends TestCase
      */
     public function testGeneratorVariantHeightAsWritten_CapBoundary()
     {
-        // 5000x1000 source (5:1): 768 renders exactly 3840 wide and the
-        // generator's strict > keeps it; 769 renders 3845 and renames to 768
+        // 5000x1000 source (5:1): 768 renders exactly 3840 wide and lands
+        // at 768. 769 renders 3845 and renames to 768. The rename is
+        // idempotent at the boundary, so both inputs converge on 768.
         $this->assertSame(768, generatorVariantHeightAsWritten(768, 5000, 1000));
         $this->assertSame(768, generatorVariantHeightAsWritten(769, 5000, 1000));
     }

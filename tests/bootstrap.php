@@ -432,7 +432,7 @@ function cleanTestTempFiles(): void {
  * - {YYYY-MM-DD}/{HH}/{timestamp}_original.jpg (original image in date/hour subdir)
  * - {YYYY-MM-DD}/{HH}/{timestamp}_{height}.jpg (variant)
  * - original.jpg symlink -> {date}/{hour}/{timestamp}_original.jpg
- * - current.jpg symlink -> {date}/{hour}/{timestamp}_480.jpg
+ * - current.jpg symlink -> {date}/{hour}/{timestamp}_{height}.jpg
  * - state.json (push webcam state)
  * 
  * @param array $airports List of airport IDs to seed (default: ['kspb'])

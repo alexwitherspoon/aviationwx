@@ -416,7 +416,18 @@ class ProcessingPipeline
     private function storeVariantManifest(int $timestamp, array $variantResult): void
     {
         require_once __DIR__ . '/webcam-variant-manifest.php';
-        storeVariantManifest($this->airportId, $this->camIndex, $timestamp, $variantResult);
+        $stored = storeVariantManifest($this->airportId, $this->camIndex, $timestamp, $variantResult);
+        if ($stored === false) {
+            // The frame is still served, but without the manifest the
+            // status page loses coverage and social cards fall back to
+            // guessing. A persistently unwritable cache must not stay
+            // invisible, so log instead of dropping the failure.
+            aviationwx_log('error', 'Variant manifest write failed', [
+                'airport' => $this->airportId,
+                'cam' => $this->camIndex,
+                'timestamp' => $timestamp
+            ], 'app');
+        }
     }
 
     /**
