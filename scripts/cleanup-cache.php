@@ -727,7 +727,7 @@ function cleanupWebcamHistoryFrames(
                     continue;
                 }
                 foreach ($hourDirs as $hourDir) {
-                    cleanupOrphanedManifestTempFiles($hourDir);
+                    $deleted += cleanupOrphanedManifestTempFiles($hourDir, 3600, $dryRun);
                     $files = globWebcamHourDirImageFiles($hourDir);
                     foreach ($files as $file) {
                         $stats['files_checked']++;

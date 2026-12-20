@@ -909,7 +909,8 @@ function generatorVariantHeightAsWritten(int $height, ?int $sourceWidth, ?int $s
  * frame the endpoint is serving during that window, and a social card only
  * needs to be recent, not real time. A single frame leaves no older
  * candidate, so the newest is used. Returns null dimensions when no frame
- * has a readable original: the picker then takes the largest candidate.
+ * has a readable original; buildSocialCardImageUrl() treats that as
+ * nothing to point at and falls back to the brand image.
  *
  * Depends on collectWebcamFrameTimestampsFromFiles (webcam-metadata.php),
  * getImageDimensions (webcam-format-generation.php), and the scan-cache
@@ -1039,6 +1040,13 @@ function buildSocialCardImageUrl(string $airportId, int $camIndex, int $maxEdge 
         // fallback scans on its own when APCu is unavailable.
         $scanTimestamps = getLatestVariantScanTimestamps($airportId, $camIndex);
         [$sourceWidth, $sourceHeight] = getFallbackSourceDimensions($airportId, $camIndex, $scanTimestamps);
+        // No readable original anywhere: the endpoint has nothing to derive
+        // a variant from, so every size= URL would dead-end. Return null
+        // and let the caller fall back to the brand image instead of
+        // guessing a configured height.
+        if ($sourceWidth === null && $sourceHeight === null) {
+            return null;
+        }
         // Mirror the generator's write rules so a size= URL always names a
         // file the pipeline produces: heights above the source are never
         // written, and ultrawide outputs are renamed under the 3840px

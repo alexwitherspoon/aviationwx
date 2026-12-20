@@ -534,30 +534,35 @@ class SeoUtilsTest extends TestCase
             ]
         ];
 
-        // Private airport id: the assertions below need the
-        // unknown-dimensions path, and a shared id could carry webcam
-        // state seeded by another test in the suite.
-        $schema = generateAirportSchema($airport, 'seoog_schema');
-        
-        $this->assertIsArray($schema['image']);
-        $this->assertCount(2, $schema['image']);
-        
-        // JSON-LD image URLs point at the Public API precomputed variants,
-        // never the dashboard subdomain webcam endpoint and never an
-        // on-the-fly custom-size transform. With no manifest or frames
-        // for the fixture airport, the configured variant heights apply
-        // and the largest candidate wins.
-        $this->assertSame(
-            publicApiV1Url('/airports/seoog_schema/webcams/0/image', true, ['size' => 1080]),
-            $schema['image'][0]
-        );
-        $this->assertSame(
-            publicApiV1Url('/airports/seoog_schema/webcams/1/image', true, ['size' => 1080]),
-            $schema['image'][1]
-        );
-        foreach ($schema['image'] as $imageUrl) {
-            $this->assertStringNotContainsString('webcam.php', $imageUrl);
-            $this->assertStringNotContainsString('width=', $imageUrl);
+        // Private airport id: a shared id could carry webcam state
+        // seeded by another test in the suite. Seed two 1920x1080
+        // cameras with no manifests: the 1080 candidate renders 1920
+        // wide, over the cap, and 720 renders 1280 wide and wins.
+        seedMockWebcamData(['seoog_schema'], 2, 1920, 1080);
+
+        try {
+            $schema = generateAirportSchema($airport, 'seoog_schema');
+
+            $this->assertIsArray($schema['image']);
+            $this->assertCount(2, $schema['image']);
+
+            // JSON-LD image URLs point at the Public API precomputed
+            // variants, never the dashboard subdomain webcam endpoint and
+            // never an on-the-fly custom-size transform.
+            $this->assertSame(
+                publicApiV1Url('/airports/seoog_schema/webcams/0/image', true, ['size' => 720]),
+                $schema['image'][0]
+            );
+            $this->assertSame(
+                publicApiV1Url('/airports/seoog_schema/webcams/1/image', true, ['size' => 720]),
+                $schema['image'][1]
+            );
+            foreach ($schema['image'] as $imageUrl) {
+                $this->assertStringNotContainsString('webcam.php', $imageUrl);
+                $this->assertStringNotContainsString('width=', $imageUrl);
+            }
+        } finally {
+            $this->cleanupSeededWebcamFixture('seoog_schema');
         }
     }
 
@@ -566,15 +571,22 @@ class SeoUtilsTest extends TestCase
      */
     public function testBuildSocialCardImageUrl_FixtureAirport()
     {
-        // Private airport id: the assertions need the unknown-dimensions
-        // path, and a shared id could carry webcam state seeded by another
-        // test in the suite. No manifest or frames on disk, so the
-        // configured heights apply and the largest candidate wins.
-        $url = buildSocialCardImageUrl('seoog_fixture', 0);
-        $this->assertIsString($url);
-        $this->assertStringContainsString('/airports/seoog_fixture/webcams/0/image', $url);
-        $this->assertStringContainsString('size=1080', $url);
-        $this->assertStringNotContainsString('width=', $url);
+        // Private airport id: a shared id could carry webcam state seeded
+        // by another test in the suite. Seed a 1920x1080 original with no
+        // manifest: the 1080 candidate renders 1920 wide, over the cap,
+        // and 720 renders 1280 wide and wins.
+        $airportId = 'seoog_fixture';
+        seedMockWebcamData([$airportId], 1, 1920, 1080);
+
+        try {
+            $url = buildSocialCardImageUrl($airportId, 0);
+            $this->assertIsString($url);
+            $this->assertStringContainsString('/airports/' . $airportId . '/webcams/0/image', $url);
+            $this->assertStringContainsString('size=720', $url);
+            $this->assertStringNotContainsString('width=', $url);
+        } finally {
+            $this->cleanupSeededWebcamFixture($airportId);
+        }
     }
 
     /**
@@ -674,6 +686,26 @@ class SeoUtilsTest extends TestCase
             $this->assertStringContainsString('/airports/' . $airportId . '/webcams/0/image', $url);
             $this->assertStringContainsString('size=360', $url);
             $this->assertStringNotContainsString('size=720', $url);
+        } finally {
+            $this->cleanupSeededWebcamFixture($airportId);
+        }
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - a camera with no readable frame on
+     * disk returns null so the caller falls back to the brand image
+     */
+    public function testBuildSocialCardImageUrl_NoFramesOnDisk_ReturnsNull()
+    {
+        // A configured camera whose frames have all aged out, or that has
+        // never captured, has no manifest and no readable original. The
+        // endpoint cannot serve a size= URL from nothing, so the fallback
+        // must not guess a configured height: null sends the caller to the
+        // brand image. Private id with nothing seeded on purpose.
+        $airportId = 'seoog_noframes';
+
+        try {
+            $this->assertNull(buildSocialCardImageUrl($airportId, 0));
         } finally {
             $this->cleanupSeededWebcamFixture($airportId);
         }

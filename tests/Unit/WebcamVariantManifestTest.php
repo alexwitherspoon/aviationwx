@@ -239,6 +239,31 @@ class WebcamVariantManifestTest extends TestCase
     }
 
     /**
+     * The sweep runs under cleanup-cache.php --dry-run, where it must
+     * count stale temps without unlinking anything: the script's dry-run
+     * contract is "show what would be deleted".
+     */
+    public function testCleanupOrphanedManifestTempFiles_DryRun_CountsWithoutDeleting(): void
+    {
+        $camIndex = 0;
+        $ts = 1704326400;
+        $framesDir = getWebcamFramesDir($this->airportId, $camIndex, $ts);
+        ensureCacheDir($framesDir);
+
+        $stale = $framesDir . '/' . $ts . '_manifest.json.6581234512abc.tmp';
+        $fresh = $framesDir . '/' . $ts . '_manifest.json.6581234599def.tmp';
+        file_put_contents($stale, '{}');
+        file_put_contents($fresh, '{}');
+        touch($stale, time() - 7200);
+
+        $wouldDelete = cleanupOrphanedManifestTempFiles($framesDir, 3600, true);
+
+        $this->assertSame(1, $wouldDelete);
+        $this->assertFileExists($stale);
+        $this->assertFileExists($fresh);
+    }
+
+    /**
      * A missing or empty hour directory is a no-op, not an error.
      */
     public function testCleanupOrphanedManifestTempFiles_MissingDir_ReturnsZero(): void

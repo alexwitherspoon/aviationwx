@@ -112,9 +112,10 @@ function storeVariantManifest(string $airportId, int $camIndex, int $timestamp, 
  * 
  * @param string $hourDir Camera hour directory (cache/webcams/{id}/{cam}/{date}/{hour})
  * @param int $maxAgeSeconds Only delete files strictly older than this
- * @return int Number of files deleted
+ * @param bool $dryRun Count stale temps without deleting them
+ * @return int Number of files deleted, or that would be deleted under $dryRun
  */
-function cleanupOrphanedManifestTempFiles(string $hourDir, int $maxAgeSeconds = 3600): int {
+function cleanupOrphanedManifestTempFiles(string $hourDir, int $maxAgeSeconds = 3600, bool $dryRun = false): int {
     $tmpFiles = @glob($hourDir . '/*_manifest.json.*.tmp');
     if ($tmpFiles === false) {
         return 0;
@@ -125,6 +126,10 @@ function cleanupOrphanedManifestTempFiles(string $hourDir, int $maxAgeSeconds = 
     foreach ($tmpFiles as $tmpFile) {
         $mtime = @filemtime($tmpFile);
         if ($mtime === false || ($now - $mtime) <= $maxAgeSeconds) {
+            continue;
+        }
+        if ($dryRun) {
+            $deleted++;
             continue;
         }
         if (@unlink($tmpFile)) {
