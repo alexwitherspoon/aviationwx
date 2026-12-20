@@ -1030,7 +1030,10 @@ jobs:
         with:
           node-version: '24'
           cache: 'npm'
-          cache-dependency-path: tests/Browser/package.json
+          # Key off the lockfile as well as the manifest: the lockfile is
+          # the dependency truth, and a change that lands only there
+          # (npm update, a Dependabot bump) must invalidate the cache.
+          cache-dependency-path: tests/Browser/package*.json
       
       - name: Install Playwright dependencies
         working-directory: tests/Browser
