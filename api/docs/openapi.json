@@ -356,7 +356,7 @@
           {
             "name": "width",
             "in": "query",
-            "description": "Target width in pixels (16-3840). With height, center-crops to the aspect ratio then scales; alone, scales proportionally. Ignored when profile is set.",
+            "description": "Target width in pixels (16-3840). With height, center-crops to the aspect ratio then scales; alone, scales proportionally. Ignored when profile is set. Requires a partner API key; anonymous requests get 401.",
             "schema": {
               "type": "integer",
               "minimum": 16,
@@ -367,7 +367,7 @@
           {
             "name": "height",
             "in": "query",
-            "description": "Target height in pixels (16-2160). With width, center-crops to the aspect ratio then scales; alone, scales proportionally. Ignored when profile is set.",
+            "description": "Target height in pixels (16-2160). With width, center-crops to the aspect ratio then scales; alone, scales proportionally. Ignored when profile is set. Requires a partner API key; anonymous requests get 401.",
             "schema": {
               "type": "integer",
               "minimum": 16,
@@ -412,6 +412,16 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "Invalid API key, or a custom width/height transform requested without a partner API key (PARTNER_KEY_REQUIRED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -1009,6 +1019,7 @@
                 "enum": [
                   "INVALID_REQUEST",
                   "INVALID_API_KEY",
+                  "PARTNER_KEY_REQUIRED",
                   "AIRPORT_NOT_FOUND",
                   "WEBCAM_NOT_FOUND",
                   "RATE_LIMITED",
