@@ -241,10 +241,12 @@ final class VrmStationPowerProvider
         // fetch failure. No request went out.
         $breaker = checkCircuitBreakerBase(self::vrmSharedBreakerKey($token), CACHE_BACKOFF_FILE);
         // Baseline for the guarded success reset at the end of the fetch: the
-        // failure count now, plus whatever this fetch records itself, is the
-        // most a successful fetch may clear. A higher count means another
-        // worker's failure landed mid-flight and must survive.
-        $startFailures = (int) ($breaker['failures'] ?? 0);
+        // failure generation now, plus whatever this fetch records itself, is
+        // the most a successful fetch may clear. A higher generation means
+        // another worker's failure landed mid-flight and must survive. The
+        // generation never resets, so it stays true even when an intervening
+        // success clears the raw count back below this baseline.
+        $startGeneration = (int) ($breaker['failure_generation'] ?? 0);
         self::$credentialFailuresThisFetch = 0;
         if ($breaker['skip']) {
             aviationwx_log('warning', 'station_power vrm: credential circuit open, skipping fetch', [
@@ -380,7 +382,7 @@ final class VrmStationPowerProvider
             ? $statsJson['records']
             : [];
 
-        self::recordVrmCredentialSuccess($token, $startFailures);
+        self::recordVrmCredentialSuccess($token, $startGeneration);
 
         return [
             'canonical' => $merged,
@@ -449,17 +451,19 @@ final class VrmStationPowerProvider
     /**
      * Record credential success with a guarded reset.
      *
-     * $startFailures is the breaker failure count captured when the fetch began.
-     * The reset only clears failures up to $startFailures plus the ones this
-     * fetch recorded itself; a higher current count means another worker's
-     * failure landed mid-flight and must survive.
+     * $startGeneration is the breaker failure generation captured when the
+     * fetch began. The reset only clears failures up to $startGeneration plus
+     * the ones this fetch recorded itself; a higher current generation means
+     * another worker's failure landed mid-flight and must survive. The
+     * generation never resets, so it stays true even when an intervening
+     * success clears the raw count back below this baseline.
      */
-    private static function recordVrmCredentialSuccess(string $token, int $startFailures): void
+    private static function recordVrmCredentialSuccess(string $token, int $startGeneration): void
     {
         recordCircuitBreakerSuccessBase(
             self::vrmSharedBreakerKey($token),
             CACHE_BACKOFF_FILE,
-            $startFailures + self::$credentialFailuresThisFetch
+            $startGeneration + self::$credentialFailuresThisFetch
         );
     }
 

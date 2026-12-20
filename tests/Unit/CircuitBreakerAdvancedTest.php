@@ -302,12 +302,20 @@ class CircuitBreakerAdvancedTest extends TestCase
                 'An expired check must report the stored failure count, not 0'
             );
 
-            // A clean fetch with no own failures resets using the observed baseline.
-            recordCircuitBreakerSuccessBase($key, $this->backoffFile, (int) $check['failures']);
+            // A clean fetch with no own failures resets using the observed
+            // baseline. The check must also report the stored generation:
+            // threshold failures, generation threshold.
+            $this->assertSame($threshold, (int) $check['failure_generation']);
+            recordCircuitBreakerSuccessBase($key, $this->backoffFile, (int) $check['failure_generation']);
 
             $state = $this->readBackoffState($key);
             $this->assertSame(0, (int) ($state['failures'] ?? -1), 'A clean success after expiry must clear the count');
             $this->assertSame(0, (int) ($state['next_allowed_time'] ?? -1), 'A clean success after expiry must clear the backoff');
+            $this->assertSame(
+                $threshold,
+                (int) ($state['failure_generation'] ?? -1),
+                'A success reset must not lower the failure generation'
+            );
         } finally {
             $this->cleanupBackoffKey($key);
         }
@@ -330,8 +338,8 @@ class CircuitBreakerAdvancedTest extends TestCase
             }
             $this->expireBackoff($key);
 
-            // Baseline below the stored count: a newer failure landed after the
-            // observation, so the reset must leave the entry alone.
+            // Baseline below the stored generation: a newer failure landed after
+            // the observation, so the reset must leave the entry alone.
             recordCircuitBreakerSuccessBase($key, $this->backoffFile, $threshold - 1);
             $state = $this->readBackoffState($key);
             $this->assertSame(
@@ -340,11 +348,73 @@ class CircuitBreakerAdvancedTest extends TestCase
                 'A newer failure must survive the guarded reset'
             );
 
-            // Baseline equal to the stored count vouches for all of it, so the
-            // reset clears the entry.
+            // Baseline equal to the stored generation vouches for all of it, so
+            // the reset clears the entry.
             recordCircuitBreakerSuccessBase($key, $this->backoffFile, $threshold + 1);
             $state = $this->readBackoffState($key);
             $this->assertSame(0, (int) ($state['failures'] ?? -1), 'A reset at the observed count clears the entry');
+        } finally {
+            $this->cleanupBackoffKey($key);
+        }
+    }
+
+    /**
+     * The guarded reset compares generations, not the raw count. A success
+     * mid-flight resets the count to zero, so later failures climb back toward
+     * a stale baseline and the count alone cannot tell them apart. The
+     * generation only moves forward, so it still exposes the newer failure.
+     *
+     * Regression for the exact sequence: observe, failure, unconditional
+     * success reset, newer failure, stale-baseline success.
+     */
+    public function testGuardedReset_PreservesNewerFailureAfterMidFlightCountReset()
+    {
+        $key = 'test_guarded_reset_count_reset_gap';
+        $this->cleanupBackoffKey($key);
+
+        try {
+            $threshold = CIRCUIT_BREAKER_FAILURE_THRESHOLD;
+            for ($i = 0; $i < $threshold; $i++) {
+                recordCircuitBreakerFailureBase($key, $this->backoffFile, 'transient', 503, "seed {$i}");
+            }
+            $this->expireBackoff($key);
+
+            // Worker A observes the baseline: count and generation at threshold.
+            $check = checkCircuitBreakerBase($key, $this->backoffFile);
+            $this->assertSame($threshold, (int) $check['failures']);
+            $baselineGeneration = (int) $check['failure_generation'];
+
+            // A newer failure lands while A is in flight, then an unrelated
+            // unconditional success resets the raw count to zero. The
+            // generation must survive that reset.
+            recordCircuitBreakerFailureBase($key, $this->backoffFile, 'transient', 429, 'mid-flight 429');
+            recordCircuitBreakerSuccessBase($key, $this->backoffFile);
+
+            $state = $this->readBackoffState($key);
+            $this->assertSame(0, (int) ($state['failures'] ?? -1), 'The unconditional success clears the count');
+            $this->assertSame(
+                $threshold + 1,
+                (int) ($state['failure_generation'] ?? -1),
+                'The success reset must not lower the failure generation'
+            );
+
+            // A newer failure lands after the reset: the count climbs back
+            // toward A's old baseline, but the generation is already past it.
+            recordCircuitBreakerFailureBase($key, $this->backoffFile, 'transient', 429, 'newer 429');
+            $newerFailureAt = time();
+
+            // Worker A's success arrives with the stale baseline. On the raw
+            // count, 1 > threshold is false and the newer backoff would be
+            // cleared. On the generation, threshold + 2 > threshold holds.
+            recordCircuitBreakerSuccessBase($key, $this->backoffFile, $baselineGeneration);
+
+            $state = $this->readBackoffState($key);
+            $this->assertSame(1, (int) ($state['failures'] ?? -1), 'The newer failure must survive the stale-baseline reset');
+            $this->assertGreaterThan(
+                $newerFailureAt,
+                (int) ($state['next_allowed_time'] ?? 0),
+                'The newer backoff must survive the stale-baseline reset'
+            );
         } finally {
             $this->cleanupBackoffKey($key);
         }

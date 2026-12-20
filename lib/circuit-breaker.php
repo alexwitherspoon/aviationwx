@@ -23,6 +23,7 @@ require_once __DIR__ . '/weather-backoff-headers.php';
  *   'reason' => string,          // Reason for skip ('circuit_open' or '')
  *   'backoff_remaining' => int,  // Seconds remaining in backoff period
  *   'failures' => int,           // Number of consecutive failures
+ *   'failure_generation' => int, // Monotonic failure counter; survives success resets
  *   'last_failure_reason' => string|null  // Reason for last failure (if available)
  * }
  */
@@ -30,7 +31,7 @@ function checkCircuitBreakerBase($key, $backoffFile) {
     $now = time();
     
     if (!file_exists($backoffFile)) {
-        return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => 0, 'last_failure_reason' => null];
+        return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => 0, 'failure_generation' => 0, 'last_failure_reason' => null];
     }
     
     // Clear stat cache to ensure we read the latest file contents
@@ -38,18 +39,19 @@ function checkCircuitBreakerBase($key, $backoffFile) {
     $backoffData = @json_decode(@file_get_contents($backoffFile), true) ?: [];
     
     if (!isset($backoffData[$key])) {
-        return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => 0, 'last_failure_reason' => null];
+        return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => 0, 'failure_generation' => 0, 'last_failure_reason' => null];
     }
     
     $state = $backoffData[$key];
     $failures = (int)($state['failures'] ?? 0);
+    $failureGeneration = (int)($state['failure_generation'] ?? 0);
     $nextAllowed = (int)($state['next_allowed_time'] ?? 0);
     
     // Only open circuit if we've reached the failure threshold
     // This prevents opening on a single failure
     if ($failures < CIRCUIT_BREAKER_FAILURE_THRESHOLD) {
         // Not enough failures yet - allow request
-        return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => $failures, 'last_failure_reason' => null];
+        return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => $failures, 'failure_generation' => $failureGeneration, 'last_failure_reason' => null];
     }
     
     // If nextAllowed <= now, backoff has expired
@@ -61,6 +63,7 @@ function checkCircuitBreakerBase($key, $backoffFile) {
             'reason' => 'circuit_open',
             'backoff_remaining' => $remaining,
             'failures' => $failures,
+            'failure_generation' => $failureGeneration,
             'last_failure_reason' => $failureReason
         ];
     }
@@ -68,7 +71,7 @@ function checkCircuitBreakerBase($key, $backoffFile) {
     // Backoff expired - entry will be cleaned up lazily on next write. Report
     // the stored count, not 0: a guarded success reset takes this as its
     // baseline, and a 0 baseline would make it refuse to clear the entry.
-    return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => $failures, 'last_failure_reason' => null];
+    return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => $failures, 'failure_generation' => $failureGeneration, 'last_failure_reason' => null];
 }
 
 /**
@@ -127,6 +130,10 @@ function recordCircuitBreakerFailureBase(
     
     $state = &$backoffData[$key];
     $state['failures'] = ((int)($state['failures'] ?? 0)) + 1;
+    // Monotonic counter; a success reset never lowers it. Guarded resets
+    // compare generations, so a newer failure survives even when an
+    // intervening success reset the raw count back below the baseline.
+    $state['failure_generation'] = (int)($state['failure_generation'] ?? 0) + 1;
     $state['last_attempt'] = $now;
     
     // Store HTTP code if provided and is 4xx/5xx
@@ -189,6 +196,10 @@ function recordCircuitBreakerFailureBase(
     
     $state = &$backoffData[$key];
     $state['failures'] = ((int)($state['failures'] ?? 0)) + 1;
+    // Monotonic counter; a success reset never lowers it. Guarded resets
+    // compare generations, so a newer failure survives even when an
+    // intervening success reset the raw count back below the baseline.
+    $state['failure_generation'] = (int)($state['failure_generation'] ?? 0) + 1;
     $state['last_attempt'] = $now;
     
     // Store HTTP code if provided and is 4xx/5xx
@@ -237,14 +248,16 @@ function recordCircuitBreakerFailureBase(
  * 
  * @param string $key Unique identifier
  * @param string $backoffFile Path to backoff.json file
- * @param int|null $maxFailuresBeforeReset Optional guard: the failure count the
- *   caller last observed for this key. When set and the count under the lock is
- *   higher, a failure newer than that observation was recorded while the caller
- *   was working (a different worker's failure), so the backoff is left intact
- *   instead of cleared. When null, the reset is unconditional.
+ * @param int|null $maxFailureGeneration Optional guard: the failure generation
+ *   the caller last observed for this key. When set and the generation under
+ *   the lock is higher, a failure newer than that observation was recorded
+ *   while the caller was working (a different worker's failure), so the
+ *   backoff is left intact instead of cleared. The generation only moves
+ *   forward, so this stays true even after an intervening success reset the
+ *   raw failure count. When null, the reset is unconditional.
  * @return void
  */
-function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailuresBeforeReset = null) {
+function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailureGeneration = null) {
     $cacheDir = dirname($backoffFile);
     if (!file_exists($cacheDir)) {
         if (!@mkdir($cacheDir, 0755, true)) {
@@ -291,12 +304,15 @@ function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailuresBeforeR
         return; // No previous state to reset
     }
 
-    // Guarded reset: a higher failure count than the caller last observed means
-    // another worker recorded a failure while this caller was in flight. That
-    // backoff is newer than anything this success can vouch for, so leave it
-    // alone. The check and the reset below happen under the same lock.
-    if ($maxFailuresBeforeReset !== null
-        && (int) ($backoffData[$key]['failures'] ?? 0) > (int) $maxFailuresBeforeReset) {
+    // Guarded reset: a higher failure generation than the caller last observed
+    // means another worker recorded a failure while this caller was in flight.
+    // That backoff is newer than anything this success can vouch for, so leave
+    // it alone. Generations, not the raw count: an intervening success can
+    // reset the count back below the baseline, hiding a newer failure that the
+    // generation still exposes. The check and the reset below happen under the
+    // same lock.
+    if ($maxFailureGeneration !== null
+        && (int) ($backoffData[$key]['failure_generation'] ?? 0) > (int) $maxFailureGeneration) {
         if (isset($fp) && $fp !== false) {
             @flock($fp, LOCK_UN);
             @fclose($fp);
@@ -304,9 +320,12 @@ function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailuresBeforeR
         return;
     }
 
-    // Reset on success - clear HTTP code and failure reason tracking
+    // Reset on success - clear HTTP code and failure reason tracking. The
+    // failure generation is kept: it only moves forward, so a later guarded
+    // reset can still tell its baseline apart from a newer failure.
     $backoffData[$key] = [
         'failures' => 0,
+        'failure_generation' => (int) ($backoffData[$key]['failure_generation'] ?? 0),
         'next_allowed_time' => 0,
         'last_attempt' => $now,
         'backoff_seconds' => 0
