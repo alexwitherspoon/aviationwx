@@ -101,4 +101,220 @@ final class StationPowerHistoryLockTest extends TestCase
         $this->assertCount(1, $history['buckets']);
         $this->assertArrayHasKey((string) $now, $history['buckets']);
     }
+
+    /**
+     * Two writers on the same ring must serialize, not clobber.
+     *
+     * Writer A holds the per-airport lock across its read-modify-write, the
+     * same shape upsertStationPowerHistory uses, and waits for a release
+     * signal. Writer B runs the real upsert in a second process and must block
+     * until A lets go. If the lock were missing or narrowed, B would finish
+     * while A still holds the lock, the two saves would race, and one writer's
+     * buckets would be dropped. The test fails at the "B is still blocked"
+     * assertion in that case, deterministically, before any bucket check.
+     */
+    public function testConcurrentWritersSerializeOnPerAirportLock(): void
+    {
+        $tmp = sys_get_temp_dir() . '/spw-lock-concurrent-' . getmypid() . '-' . bin2hex(random_bytes(6));
+        $this->assertTrue(mkdir($tmp, 0755, true), 'Could not create the marker directory');
+
+        $historyPhp = dirname(__DIR__, 2) . '/lib/station-power/history.php';
+        $now = time();
+        $tsA = $now;
+        $tsB = $now - 60;
+        $pvpA = 111.5;
+        $pvpB = 222.5;
+
+        try {
+            $procA = $this->spawnLockHolderChild($historyPhp, $tmp, self::AIRPORT, $tsA, $pvpA);
+            $this->waitForMarker($tmp . '/a-holds-lock', 5000, 'Writer A must acquire the lock');
+
+            $procB = $this->spawnUpsertChild($historyPhp, $tmp, self::AIRPORT, $tsB, $pvpB);
+            $this->waitForMarker($tmp . '/b-attempted', 5000, 'Writer B must start');
+
+            // Give B time to reach the lock. It has to still be blocked here:
+            // A holds the lock until the test signals it below, so a completed
+            // B means the upsert did not wait.
+            usleep(500000);
+            $this->assertFileDoesNotExist(
+                $tmp . '/b-completed',
+                'Writer B must block while writer A holds the per-airport lock'
+            );
+
+            // Release A. B's upsert can now finish.
+            file_put_contents($tmp . '/a-release-signal', (string) microtime(true));
+
+            $this->waitForMarker($tmp . '/b-completed', 5000, 'Writer B must finish once A releases');
+            $this->waitForMarker($tmp . '/a-done', 5000, 'Writer A must finish once released');
+
+            $statusB = proc_close($procB);
+            $statusA = proc_close($procA);
+            $this->assertSame(0, $statusA, 'Writer A must exit cleanly');
+            $this->assertSame(0, $statusB, 'Writer B must exit cleanly');
+
+            // Neither writer clobbered the other: both buckets are in the ring.
+            $history = loadStationPowerHistory(self::AIRPORT);
+            $this->assertArrayHasKey((string) $tsA, $history['buckets'], 'Writer A bucket must survive');
+            $this->assertArrayHasKey((string) $tsB, $history['buckets'], 'Writer B bucket must survive');
+        } finally {
+            $this->removeTree($tmp);
+        }
+    }
+
+    /**
+     * Spawn a child that takes the per-airport lock, holds it across a
+     * read-modify-write, and waits for the test to signal release.
+     *
+     * @return resource
+     */
+    private function spawnLockHolderChild(string $historyPhp, string $tmp, string $airport, int $ts, float $pvp)
+    {
+        $script = $tmp . '/child-a.php';
+        file_put_contents($script, <<<'PHP'
+<?php
+$cacheDir = getenv('TEST_CACHE_DIR');
+if (is_string($cacheDir) && $cacheDir !== '' && !defined('CACHE_BASE_DIR')) {
+    define('CACHE_BASE_DIR', rtrim($cacheDir, '/'));
+}
+if (!defined('AVIATIONWX_LOG_DIR')) {
+    define('AVIATIONWX_LOG_DIR', sys_get_temp_dir() . '/aviationwx_test_logs');
+}
+require_once $argv[1];
+
+$airport = $argv[2];
+$tmp = $argv[3];
+$ts = (int) $argv[4];
+$pvp = (float) $argv[5];
+
+$lock = lockStationPowerHistory($airport);
+if ($lock === false) {
+    fwrite(STDERR, "A: could not acquire lock\n");
+    exit(1);
+}
+
+try {
+    file_put_contents($tmp . '/a-holds-lock', (string) microtime(true));
+
+    // Hold the lock until the test confirms writer B is blocked.
+    $deadline = microtime(true) + 10;
+    while (!file_exists($tmp . '/a-release-signal')) {
+        if (microtime(true) > $deadline) {
+            fwrite(STDERR, "A: timed out waiting for the release signal\n");
+            exit(1);
+        }
+        usleep(20000);
+    }
+
+    $history = loadStationPowerHistory($airport);
+    if (!isset($history['buckets']) || !is_array($history['buckets'])) {
+        $history['buckets'] = [];
+    }
+    $history['buckets'][(string) $ts] = ['ts' => $ts, 'pvp' => $pvp];
+    $history['provider'] = 'vrm';
+    $history['updated_at'] = time();
+    if (!saveStationPowerHistory($airport, $history)) {
+        fwrite(STDERR, "A: save failed\n");
+        exit(1);
+    }
+} finally {
+    unlockStationPowerHistory($lock);
+    file_put_contents($tmp . '/a-done', (string) microtime(true));
+}
+exit(0);
+PHP);
+        return $this->spawnChild($script, $tmp, 'child-a', [$historyPhp, $airport, $tmp, (string) $ts, (string) $pvp]);
+    }
+
+    /**
+     * Spawn a child that runs the real upsertStationPowerHistory once.
+     *
+     * @return resource
+     */
+    private function spawnUpsertChild(string $historyPhp, string $tmp, string $airport, int $ts, float $pvp)
+    {
+        $script = $tmp . '/child-b.php';
+        file_put_contents($script, <<<'PHP'
+<?php
+$cacheDir = getenv('TEST_CACHE_DIR');
+if (is_string($cacheDir) && $cacheDir !== '' && !defined('CACHE_BASE_DIR')) {
+    define('CACHE_BASE_DIR', rtrim($cacheDir, '/'));
+}
+if (!defined('AVIATIONWX_LOG_DIR')) {
+    define('AVIATIONWX_LOG_DIR', sys_get_temp_dir() . '/aviationwx_test_logs');
+}
+require_once $argv[1];
+
+$airport = $argv[2];
+$tmp = $argv[3];
+$ts = (int) $argv[4];
+$pvp = (float) $argv[5];
+
+file_put_contents($tmp . '/b-attempted', (string) microtime(true));
+$ok = upsertStationPowerHistory($airport, 'vrm', [['ts' => $ts, 'pvp' => $pvp]]);
+file_put_contents($tmp . '/b-completed', $ok ? '1' : '0');
+exit($ok ? 0 : 1);
+PHP);
+        return $this->spawnChild($script, $tmp, 'child-b', [$historyPhp, $airport, $tmp, (string) $ts, (string) $pvp]);
+    }
+
+    /**
+     * @param string[] $args
+     * @return resource
+     */
+    private function spawnChild(string $script, string $tmp, string $label, array $args)
+    {
+        $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script);
+        foreach ($args as $arg) {
+            $cmd .= ' ' . escapeshellarg($arg);
+        }
+
+        // Same cache-base handoff the worker subprocess uses: the children do
+        // not load tests/bootstrap.php, so they resolve CACHE_BASE_DIR from
+        // TEST_CACHE_DIR. Passing the parent's resolved constant keeps both on
+        // the same history file whether or not the suite uses a disposable cache.
+        $env = [
+            'PATH' => getenv('PATH') !== false ? (string) getenv('PATH') : '/usr/local/bin:/usr/bin:/bin',
+            'HOME' => getenv('HOME') !== false ? (string) getenv('HOME') : '/tmp',
+            'APP_ENV' => 'testing',
+            'TEST_CACHE_DIR' => CACHE_BASE_DIR,
+        ];
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['file', $tmp . '/' . $label . '.out', 'w'],
+            2 => ['file', $tmp . '/' . $label . '.err', 'w'],
+        ];
+        $pipes = [];
+        $proc = proc_open($cmd, $descriptors, $pipes, null, $env);
+        $this->assertIsResource($proc, "Child {$label} must start");
+        fclose($pipes[0]);
+        return $proc;
+    }
+
+    private function waitForMarker(string $path, int $timeoutMs, string $message): void
+    {
+        $deadline = microtime(true) + $timeoutMs / 1000;
+        while (!file_exists($path)) {
+            if (microtime(true) > $deadline) {
+                $this->fail($message . " (marker never appeared: {$path})");
+            }
+            usleep(20000);
+        }
+        $this->assertFileExists($path, $message);
+    }
+
+    private function removeTree(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        foreach (scandir($dir) as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $dir . '/' . $entry;
+            is_dir($path) ? $this->removeTree($path) : @unlink($path);
+        }
+        @rmdir($dir);
+    }
 }
