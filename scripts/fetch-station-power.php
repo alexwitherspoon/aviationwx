@@ -26,6 +26,16 @@ if (is_string($testCacheDir) && $testCacheDir !== '' && !defined('CACHE_BASE_DIR
     define('CACHE_BASE_DIR', rtrim($testCacheDir, '/'));
 }
 
+// Test seam, mirrors the log redirect tests/bootstrap.php sets up: the
+// bootstrap points AVIATIONWX_LOG_DIR at a disposable directory, but a
+// worker subprocess does not load that bootstrap. Honor TEST_LOG_DIR here,
+// before lib/logger.php locks the production default. Production never
+// sets TEST_LOG_DIR, so this is a no-op outside tests.
+$testLogDir = getenv('TEST_LOG_DIR');
+if (is_string($testLogDir) && $testLogDir !== '' && !defined('AVIATIONWX_LOG_DIR')) {
+    define('AVIATIONWX_LOG_DIR', rtrim($testLogDir, '/'));
+}
+
 require_once __DIR__ . '/../lib/config.php';
 require_once __DIR__ . '/../lib/logger.php';
 require_once __DIR__ . '/../lib/cache-paths.php';

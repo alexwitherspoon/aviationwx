@@ -415,6 +415,23 @@ final class StationPowerVrmResilienceTest extends TestCase
         $bucketRoot = $this->testRoot . '/shared-bucket';
         mkdir($bucketRoot, 0755, true);
         mkdir($this->testRoot . '/isolated-cache', 0755, true);
+        mkdir($this->testRoot . '/worker-logs', 0755, true);
+
+        // The child logs through lib/logger.php, whose forwarding gate
+        // calls isContributionsEnabled() and loads the airport config
+        // through CONFIG_PATH. Point it at a fixture so the child never
+        // reads the real config/airports.json. The fetch uses the explicit
+        // installation id, so the airport list stays minimal.
+        $raceConfig = $this->testRoot . '/airports-race.json';
+        file_put_contents($raceConfig, json_encode([
+            'airports' => [
+                'vrmrace' => [
+                    'name' => 'VRM Race Test Site',
+                    'enabled' => true,
+                    'limited_availability' => true,
+                ],
+            ],
+        ]));
 
         $script = $this->writeBucketRaceWorkerScript();
         $env = [
@@ -425,6 +442,10 @@ final class StationPowerVrmResilienceTest extends TestCase
             // so breaker and log paths resolve there and the suite's real
             // cache stays untouched.
             'TEST_CACHE_DIR' => $this->testRoot . '/isolated-cache',
+            // Sandbox redirects the child cannot pick up from the bootstrap:
+            // fixture config and a disposable log dir.
+            'CONFIG_PATH' => $raceConfig,
+            'TEST_LOG_DIR' => $this->testRoot . '/worker-logs',
             'SPW_PROVIDER_SCRIPT' => dirname(__DIR__, 2) . '/lib/station-power/provider/VrmStationPowerProvider.php',
             'SPW_BUCKET_ROOT' => $bucketRoot,
             'SPW_PINNED_NOW' => (string) self::PINNED_NOW,
@@ -700,6 +721,16 @@ if (is_string($testCacheDir) && $testCacheDir !== '' && !defined('CACHE_BASE_DIR
     define('CACHE_BASE_DIR', rtrim($testCacheDir, '/'));
 }
 
+// The child does not load tests/bootstrap.php, so it needs the sandbox
+// redirects the bootstrap provides. Without AVIATIONWX_LOG_DIR, provider
+// warnings land in the production /var/log/aviationwx default. The parent
+// also points CONFIG_PATH at a fixture, so the logger's config-gated
+// forwarding never reads the real config/airports.json.
+$testLogDir = getenv('TEST_LOG_DIR');
+if (is_string($testLogDir) && $testLogDir !== '' && !defined('AVIATIONWX_LOG_DIR')) {
+    define('AVIATIONWX_LOG_DIR', rtrim($testLogDir, '/'));
+}
+
 require_once getenv('SPW_PROVIDER_SCRIPT');
 
 $GLOBALS['upstreamRateLimitTestRoot'] = getenv('SPW_BUCKET_ROOT');
@@ -754,12 +785,19 @@ PHP;
         // bootstrap, so it honors TEST_CACHE_DIR itself (see the worker's seam).
         // Passing the resolved constant, not getenv('TEST_CACHE_DIR'), keeps the
         // two in step whether or not the suite runs with a disposable cache.
+        // TEST_LOG_DIR does the same for the log dir: without it the worker
+        // appends to the production /var/log/aviationwx default.
+        $workerLogDir = $this->testRoot . '/worker-logs';
+        if (!is_dir($workerLogDir)) {
+            mkdir($workerLogDir, 0755, true);
+        }
         $env = [
             'PATH' => getenv('PATH') !== false ? (string) getenv('PATH') : '/usr/local/bin:/usr/bin:/bin',
             'HOME' => getenv('HOME') !== false ? (string) getenv('HOME') : '/tmp',
             'CONFIG_PATH' => $configFile,
             'APP_ENV' => 'testing',
             'TEST_CACHE_DIR' => CACHE_BASE_DIR,
+            'TEST_LOG_DIR' => $workerLogDir,
         ];
 
         $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
