@@ -628,15 +628,23 @@ jobs:
       - name: Clean up failed Buildx builder
         if: steps.setup-buildx.outcome == 'failure'
         run: |
-          docker buildx ls -q 2>/dev/null | while read -r builder; do
-            docker buildx rm -f "$builder" 2>/dev/null || true
+          # docker buildx ls has no -q flag. --format '{{.Name}}' prints one
+          # name per line (builders and their nodes). Best effort: rm fails
+          # harmlessly on node names, and the default builder stays.
+          docker buildx ls --format '{{.Name}}' 2>/dev/null | while read -r builder; do
+            if [ "$builder" != "default" ]; then
+              docker buildx rm -f "$builder" 2>/dev/null || true
+            fi
           done
           image="moby/buildkit:buildx-stable-1"
           for attempt in 1 2 3 4 5; do
             if docker pull "$image"; then
               exit 0
             fi
-            sleep $((attempt * 15))
+            # No point sleeping after the final failed attempt; fail fast.
+            if [ "$attempt" -lt 5 ]; then
+              sleep $((attempt * 15))
+            fi
           done
           echo "❌ Failed to re-pull $image before Buildx retry"
           exit 1
