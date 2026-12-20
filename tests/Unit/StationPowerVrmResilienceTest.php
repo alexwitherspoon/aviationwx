@@ -42,9 +42,43 @@ final class StationPowerVrmResilienceTest extends TestCase
     private string $breakerKey = '';
     private int $httpCalls = 0;
 
+    /**
+     * Process globals this class mutates. setUp captures each one's presence
+     * and value before touching them; tearDown restores that exact state.
+     *
+     * @var list<string>
+     */
+    private const MUTATED_GLOBALS = [
+        'upstreamRateLimitTestRoot',
+        'stationPowerTestNow',
+        'stationPowerTestSkipSleep',
+        'stationPowerTestSleepAccumulatedSeconds',
+        'stationPowerTestVrmHttpGetHandler',
+        '_aviationwx_worker_start_time',
+        '_aviationwx_worker_timeout',
+    ];
+
+    /**
+     * Original presence and value of every mutated global, captured in setUp.
+     *
+     * @var array<string, array{exists: bool, value: mixed}>
+     */
+    private array $originalGlobals = [];
+
     protected function setUp(): void
     {
         parent::setUp();
+
+        // Capture the exact prior state of every global this class touches,
+        // including keys that are not set at all. tearDown restores this, so
+        // no test inherits this class's state and none of its state leaks.
+        $this->originalGlobals = [];
+        foreach (self::MUTATED_GLOBALS as $key) {
+            $this->originalGlobals[$key] = [
+                'exists' => array_key_exists($key, $GLOBALS),
+                'value' => $GLOBALS[$key] ?? null,
+            ];
+        }
 
         $this->testRoot = sys_get_temp_dir() . '/spw-vrm-resilience-' . bin2hex(random_bytes(4));
         mkdir($this->testRoot, 0755, true);
@@ -84,40 +118,43 @@ final class StationPowerVrmResilienceTest extends TestCase
 
     protected function tearDown(): void
     {
-        if ($this->backoffBackup !== null) {
-            file_put_contents(CACHE_BACKOFF_FILE, $this->backoffBackup);
-            $this->backoffBackup = null;
-        } elseif (is_file(CACHE_BACKOFF_FILE)) {
-            @unlink(CACHE_BACKOFF_FILE);
-        }
-
-        unset(
-            $GLOBALS['upstreamRateLimitTestRoot'],
-            $GLOBALS['stationPowerTestNow'],
-            $GLOBALS['stationPowerTestSkipSleep'],
-            $GLOBALS['stationPowerTestSleepAccumulatedSeconds'],
-            $GLOBALS['stationPowerTestVrmHttpGetHandler']
-        );
-        $GLOBALS['_aviationwx_worker_start_time'] = null;
-        $GLOBALS['_aviationwx_worker_timeout'] = null;
-
-        if ($this->testRoot !== null && is_dir($this->testRoot)) {
-            $files = new RecursiveIteratorIterator(
-                new RecursiveDirectoryIterator($this->testRoot, FilesystemIterator::SKIP_DOTS),
-                RecursiveIteratorIterator::CHILD_FIRST
-            );
-            foreach ($files as $file) {
-                if ($file->isDir()) {
-                    rmdir($file->getPathname());
-                } else {
-                    unlink($file->getPathname());
-                }
+        // Restore process globals before any file cleanup: even if the file
+        // work below fails, no later test should inherit this class's state.
+        foreach ($this->originalGlobals as $key => $original) {
+            if ($original['exists']) {
+                $GLOBALS[$key] = $original['value'];
+            } else {
+                unset($GLOBALS[$key]);
             }
-            rmdir($this->testRoot);
-            $this->testRoot = null;
         }
+        $this->originalGlobals = [];
 
-        parent::tearDown();
+        try {
+            if ($this->backoffBackup !== null) {
+                file_put_contents(CACHE_BACKOFF_FILE, $this->backoffBackup);
+                $this->backoffBackup = null;
+            } elseif (is_file(CACHE_BACKOFF_FILE)) {
+                @unlink(CACHE_BACKOFF_FILE);
+            }
+
+            if ($this->testRoot !== null && is_dir($this->testRoot)) {
+                $files = new RecursiveIteratorIterator(
+                    new RecursiveDirectoryIterator($this->testRoot, FilesystemIterator::SKIP_DOTS),
+                    RecursiveIteratorIterator::CHILD_FIRST
+                );
+                foreach ($files as $file) {
+                    if ($file->isDir()) {
+                        rmdir($file->getPathname());
+                    } else {
+                        unlink($file->getPathname());
+                    }
+                }
+                rmdir($this->testRoot);
+                $this->testRoot = null;
+            }
+        } finally {
+            parent::tearDown();
+        }
     }
 
     // ------------------------------------------------------------------
