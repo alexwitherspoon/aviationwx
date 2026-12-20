@@ -610,9 +610,12 @@ jobs:
               echo "✓ Pre-pulled $image"
               exit 0
             fi
-            wait=$((attempt * 15))
-            echo "⚠ BuildKit pull attempt ${attempt} failed; retrying in ${wait}s..."
-            sleep "$wait"
+            # No point sleeping after the final failed attempt; fail fast.
+            if [ "$attempt" -lt 5 ]; then
+              wait=$((attempt * 15))
+              echo "⚠ BuildKit pull attempt ${attempt} failed; retrying in ${wait}s..."
+              sleep "$wait"
+            fi
           done
           echo "❌ Failed to pre-pull $image after 5 attempts"
           exit 1
