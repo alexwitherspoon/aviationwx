@@ -159,4 +159,52 @@ class WebcamVariantManifestTest extends TestCase
             @apcu_delete($frameKey);
         }
     }
+
+    /**
+     * Manifest writes go through a temp file and rename so a reader on a
+     * request path never observes a truncated manifest mid-write. After a
+     * successful store the frame dir holds the complete file and no temp
+     * leftovers.
+     */
+    public function testStoreVariantManifest_TempFileRenameLeavesNoLeftovers(): void
+    {
+        if (!function_exists('apcu_store')) {
+            $this->markTestSkipped('APCu not available to inject manifest state');
+        }
+
+        $camIndex = 0;
+        $ts = 1704326400;
+        $frameKey = 'webcam_variant_manifest:' . $this->airportId . ':' . $camIndex . ':' . $ts;
+        $latestKey = 'webcam_variant_manifest_latest:' . $this->airportId . ':' . $camIndex;
+        @apcu_delete($frameKey);
+        @apcu_delete($latestKey);
+
+        $variantResult = [
+            'metadata' => ['width' => 1920, 'height' => 1080, 'format' => 'jpg'],
+            'original' => '/cache/originals/' . $ts . '_original.jpg',
+            'variants' => [
+                720 => ['jpg' => '/cache/variants/' . $ts . '_720.jpg'],
+            ],
+        ];
+
+        try {
+            $this->assertTrue(storeVariantManifest($this->airportId, $camIndex, $ts, $variantResult));
+
+            $framesDir = getWebcamFramesDir($this->airportId, $camIndex, $ts);
+            $manifestPath = $framesDir . '/' . $ts . '_manifest.json';
+            $this->assertFileExists($manifestPath);
+
+            $decoded = json_decode((string)file_get_contents($manifestPath), true);
+            $this->assertIsArray($decoded);
+            $this->assertSame($ts, $decoded['timestamp']);
+            $this->assertArrayHasKey(720, $decoded['variants']);
+            $this->assertContains('jpg', $decoded['variants'][720]);
+
+            $leftovers = glob($framesDir . '/' . $ts . '_manifest.json.*.tmp');
+            $this->assertEmpty($leftovers);
+        } finally {
+            @apcu_delete($frameKey);
+            @apcu_delete($latestKey);
+        }
+    }
 }

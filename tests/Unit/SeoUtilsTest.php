@@ -533,23 +533,26 @@ class SeoUtilsTest extends TestCase
                 ['name' => 'Camera 2', 'url' => 'https://example.com/cam2.jpg']
             ]
         ];
-        
-        $schema = generateAirportSchema($airport, 'test');
+
+        // Private airport id: the assertions below need the
+        // unknown-dimensions path, and a shared id could carry webcam
+        // state seeded by another test in the suite.
+        $schema = generateAirportSchema($airport, 'seoog_schema');
         
         $this->assertIsArray($schema['image']);
         $this->assertCount(2, $schema['image']);
         
         // JSON-LD image URLs point at the Public API precomputed variants,
         // never the dashboard subdomain webcam endpoint and never an
-        // on-the-fly custom-size transform. With no manifest or metadata
+        // on-the-fly custom-size transform. With no manifest or frames
         // for the fixture airport, the configured variant heights apply
         // and the largest candidate wins.
         $this->assertSame(
-            publicApiV1Url('/airports/test/webcams/0/image', true, ['size' => 1080]),
+            publicApiV1Url('/airports/seoog_schema/webcams/0/image', true, ['size' => 1080]),
             $schema['image'][0]
         );
         $this->assertSame(
-            publicApiV1Url('/airports/test/webcams/1/image', true, ['size' => 1080]),
+            publicApiV1Url('/airports/seoog_schema/webcams/1/image', true, ['size' => 1080]),
             $schema['image'][1]
         );
         foreach ($schema['image'] as $imageUrl) {
@@ -563,14 +566,41 @@ class SeoUtilsTest extends TestCase
      */
     public function testBuildSocialCardImageUrl_FixtureAirport()
     {
-        // No manifest or original on disk for the fixture airport, so the
-        // configured heights apply and the largest candidate wins with
-        // unknown source dimensions.
-        $url = buildSocialCardImageUrl('test', 0);
+        // Private airport id: the assertions need the unknown-dimensions
+        // path, and a shared id could carry webcam state seeded by another
+        // test in the suite. No manifest or frames on disk, so the
+        // configured heights apply and the largest candidate wins.
+        $url = buildSocialCardImageUrl('seoog_fixture', 0);
         $this->assertIsString($url);
-        $this->assertStringContainsString('/airports/test/webcams/0/image', $url);
+        $this->assertStringContainsString('/airports/seoog_fixture/webcams/0/image', $url);
         $this->assertStringContainsString('size=1080', $url);
         $this->assertStringNotContainsString('width=', $url);
+    }
+
+    /**
+     * Remove a seeded private camera fixture and its cache keys.
+     */
+    private function cleanupSeededWebcamFixture(string $airportId): void
+    {
+        $base = CACHE_WEBCAMS_DIR . '/' . $airportId;
+        if (is_dir($base)) {
+            $it = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($base, \FilesystemIterator::SKIP_DOTS),
+                \RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($it as $file) {
+                $path = $file->getPathname();
+                if (is_link($path) || !$file->isDir()) {
+                    @unlink($path);
+                } else {
+                    @rmdir($path);
+                }
+            }
+            @rmdir($base);
+        }
+        @apcu_delete("webcam_meta_{$airportId}_0");
+        @apcu_delete("webcam_variant_manifest_scan:{$airportId}:0");
+        @apcu_delete("webcam_fallback_dims:{$airportId}:0");
     }
 
     /**
@@ -595,24 +625,57 @@ class SeoUtilsTest extends TestCase
             $this->assertStringContainsString('/airports/' . $airportId . '/webcams/0/image', $url);
             $this->assertStringContainsString('size=360', $url);
         } finally {
-            $base = CACHE_WEBCAMS_DIR . '/' . $airportId;
-            if (is_dir($base)) {
-                $it = new \RecursiveIteratorIterator(
-                    new \RecursiveDirectoryIterator($base, \FilesystemIterator::SKIP_DOTS),
-                    \RecursiveIteratorIterator::CHILD_FIRST
-                );
-                foreach ($it as $file) {
-                    $path = $file->getPathname();
-                    if (is_link($path) || !$file->isDir()) {
-                        @unlink($path);
-                    } else {
-                        @rmdir($path);
-                    }
-                }
-                @rmdir($base);
-            }
-            @apcu_delete("webcam_meta_{$airportId}_0");
-            @apcu_delete("webcam_variant_manifest_scan:{$airportId}:0");
+            $this->cleanupSeededWebcamFixture($airportId);
+        }
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - no manifest normalizes ultrawide
+     * candidates to the generator's renamed height
+     */
+    public function testBuildSocialCardImageUrl_NoManifest_UltrawideSource()
+    {
+        // 6000x500 source (12:1): the generator renames the 360 variant to
+        // 320 (360 * 12 = 4320 wide, over the 3840 cap), so the URL must
+        // name size=320, the height the file is actually written at. A
+        // size=360 URL would 400 at the endpoint.
+        $airportId = 'seoog_ultrawide';
+        seedMockWebcamData([$airportId], 1, 6000, 500);
+
+        try {
+            $url = buildSocialCardImageUrl($airportId, 0);
+            $this->assertIsString($url);
+            $this->assertStringContainsString('/airports/' . $airportId . '/webcams/0/image', $url);
+            $this->assertStringContainsString('size=320', $url);
+        } finally {
+            $this->cleanupSeededWebcamFixture($airportId);
+        }
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - no manifest fallback reads the
+     * second-newest frame's dimensions
+     */
+    public function testBuildSocialCardImageUrl_NoManifest_UsesSecondNewestFrame()
+    {
+        // Two frames, no manifests: while the newest frame's variants are
+        // generating, the endpoint serves the older 640x480 frame, so the
+        // pick must come from its dimensions. Reading the newest frame
+        // (1200x800) would pick size=720 and race the generation.
+        $airportId = 'seoog_frames';
+        $olderTs = time() - 3600;
+        $newerTs = time();
+        seedMockWebcamData([$airportId], 1, 640, 480, $olderTs);
+        seedMockWebcamData([$airportId], 1, 1200, 800, $newerTs);
+
+        try {
+            $url = buildSocialCardImageUrl($airportId, 0);
+            $this->assertIsString($url);
+            $this->assertStringContainsString('/airports/' . $airportId . '/webcams/0/image', $url);
+            $this->assertStringContainsString('size=360', $url);
+            $this->assertStringNotContainsString('size=720', $url);
+        } finally {
+            $this->cleanupSeededWebcamFixture($airportId);
         }
     }
 
@@ -693,7 +756,7 @@ class SeoUtilsTest extends TestCase
         $latestKey = 'webcam_variant_manifest_latest:test:0';
         $manifest = [
             'timestamp' => 1700000000,
-            'source_dimensions' => ['width' => 1920, 'height' => 1080],
+            'source_dimensions' => ['width' => 1080, 'height' => 1080],
             'original' => ['format' => 'jpg', 'exists' => true],
             'variants' => [
                 1080 => ['webp'],
@@ -703,9 +766,10 @@ class SeoUtilsTest extends TestCase
 
         try {
             apcu_store($latestKey, ['timestamp' => 1700000000, 'manifest' => $manifest], 86400);
-            // 1080 exists only as webp: the endpoint defaults to fmt=jpg and
-            // would 400 on size=1080, so it is not a candidate. 720 (1280
-            // wide) is the largest jpg height that fits under the cap.
+            // Square 1080x1080 source: the webp-only 1080 would fit under
+            // the cap and win without the jpg filter. The endpoint defaults
+            // to fmt=jpg and would 400 on size=1080, so only the 720 jpg
+            // is a candidate.
             $this->assertSame(
                 publicApiV1Url('/airports/test/webcams/0/image', true, ['size' => 720]),
                 buildSocialCardImageUrl('test', 0)
@@ -840,6 +904,46 @@ class SeoUtilsTest extends TestCase
     public function testFilterGeneratableVariantHeights_NothingEligible()
     {
         $this->assertSame([], filterGeneratableVariantHeights([1080, 720, 360], 200));
+    }
+
+    /**
+     * Test generatorVariantHeightAsWritten() - ultrawide rename
+     */
+    public function testGeneratorVariantHeightAsWritten_UltrawideRename()
+    {
+        // 6000x500 source (12:1): the 360 variant renders 4320 wide, over
+        // the generator's 3840 cap, so it is written at 320 instead
+        $this->assertSame(320, generatorVariantHeightAsWritten(360, 6000, 500));
+    }
+
+    /**
+     * Test generatorVariantHeightAsWritten() - under the cap passes through
+     */
+    public function testGeneratorVariantHeightAsWritten_UnderCapPassesThrough()
+    {
+        // 3200x720 source (4.44:1): the 720 variant renders 3200 wide,
+        // under the cap, so it is written as configured
+        $this->assertSame(720, generatorVariantHeightAsWritten(720, 3200, 720));
+    }
+
+    /**
+     * Test generatorVariantHeightAsWritten() - width exactly at the cap stays
+     */
+    public function testGeneratorVariantHeightAsWritten_CapBoundary()
+    {
+        // 5000x1000 source (5:1): 768 renders exactly 3840 wide and the
+        // generator's strict > keeps it; 769 renders 3845 and renames to 768
+        $this->assertSame(768, generatorVariantHeightAsWritten(768, 5000, 1000));
+        $this->assertSame(768, generatorVariantHeightAsWritten(769, 5000, 1000));
+    }
+
+    /**
+     * Test generatorVariantHeightAsWritten() - unknown dimensions pass through
+     */
+    public function testGeneratorVariantHeightAsWritten_UnknownDimensions()
+    {
+        $this->assertSame(360, generatorVariantHeightAsWritten(360, null, null));
+        $this->assertSame(360, generatorVariantHeightAsWritten(360, 0, 480));
     }
 
     /**

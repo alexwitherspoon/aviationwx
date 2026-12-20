@@ -430,19 +430,22 @@ function cleanTestTempFiles(): void {
  * 
  * Creates the full file structure expected by getWebcamMetadata():
  * - {YYYY-MM-DD}/{HH}/{timestamp}_original.jpg (original image in date/hour subdir)
- * - {YYYY-MM-DD}/{HH}/{timestamp}_480.jpg (variant)
+ * - {YYYY-MM-DD}/{HH}/{timestamp}_{height}.jpg (variant)
  * - original.jpg symlink -> {date}/{hour}/{timestamp}_original.jpg
  * - current.jpg symlink -> {date}/{hour}/{timestamp}_480.jpg
  * - state.json (push webcam state)
  * 
  * @param array $airports List of airport IDs to seed (default: ['kspb'])
  * @param int $webcamsPerAirport Number of webcams to seed per airport
+ * @param int $width Source image width in pixels (default: 640)
+ * @param int $height Source image height in pixels (default: 480)
+ * @param int|null $timestamp Frame timestamp, defaults to now
  */
-function seedMockWebcamData(array $airports = ['kspb'], int $webcamsPerAirport = 2): void {
+function seedMockWebcamData(array $airports = ['kspb'], int $webcamsPerAirport = 2, int $width = 640, int $height = 480, ?int $timestamp = null): void {
     require_once __DIR__ . '/../lib/mock-webcam.php';
     require_once __DIR__ . '/../lib/cache-paths.php';
     
-    $timestamp = time();
+    $timestamp = $timestamp ?? time();
     
     foreach ($airports as $airportId) {
         for ($camIndex = 0; $camIndex < $webcamsPerAirport; $camIndex++) {
@@ -451,14 +454,14 @@ function seedMockWebcamData(array $airports = ['kspb'], int $webcamsPerAirport =
                 @mkdir($camDir, 0755, true);
             }
             
-            $imageData = generateMockWebcamImage($airportId, $camIndex, 640, 480);
+            $imageData = generateMockWebcamImage($airportId, $camIndex, $width, $height);
             $framesDir = getWebcamFramesDir($airportId, $camIndex, $timestamp);
             if (!is_dir($framesDir)) {
                 @mkdir($framesDir, 0755, true);
             }
             $subdir = getWebcamFramesSubdir($timestamp);
             $originalBasename = $timestamp . '_original.jpg';
-            $variantBasename = $timestamp . '_480.jpg';
+            $variantBasename = $timestamp . '_' . $height . '.jpg';
             
             @file_put_contents($framesDir . '/' . $originalBasename, $imageData);
             @file_put_contents($framesDir . '/' . $variantBasename, $imageData);

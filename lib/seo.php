@@ -865,15 +865,122 @@ function filterGeneratableVariantHeights(array $candidateHeights, ?int $sourceHe
 }
 
 /**
+ * Map a configured variant height to the height the generator writes.
+ *
+ * The pipeline caps variant width at 3840px and renames ultrawide outputs
+ * to the recomputed height (see generateVariantsFromOriginal() in
+ * lib/webcam-format-generation.php). A size= URL naming the configured
+ * height would 400 on those sources, so the no-manifest fallback
+ * normalizes candidates to what the generator actually writes. Heights
+ * that stay under the cap pass through unchanged.
+ *
+ * @param int $height Configured variant height
+ * @param int|null $sourceWidth Source image width, null when unknown
+ * @param int|null $sourceHeight Source image height, null when unknown
+ * @return int Height as written, or the input when the cap does not apply
+ */
+function generatorVariantHeightAsWritten(int $height, ?int $sourceWidth, ?int $sourceHeight): int
+{
+    // Unknown or non-positive dimensions: nothing to normalize against,
+    // the configured height is the best available guess.
+    if ($sourceWidth === null || $sourceHeight === null || $sourceWidth <= 0 || $sourceHeight <= 0) {
+        return $height;
+    }
+
+    // Mirrors the cap block in generateVariantsFromOriginal(): the aspect
+    // ratio is a float division and the cap comparison is strict >.
+    $aspectRatio = $sourceWidth / $sourceHeight;
+    $maxWidth = 3840;
+    $targetWidth = (int)round($height * $aspectRatio);
+    if ($targetWidth > $maxWidth) {
+        return (int)round($maxWidth / $aspectRatio);
+    }
+
+    return $height;
+}
+
+/**
+ * Source dimensions for the no-manifest fallback.
+ *
+ * Reads the second-newest frame instead of the newest one. During variant
+ * generation the newest original is already on disk while its variants are
+ * still being written, and the image endpoint serves the last promoted
+ * frame through the original.jpg symlink. The second-newest frame is the
+ * frame the endpoint is serving during that window, and a social card only
+ * needs to be recent, not real time. A single frame leaves no older
+ * candidate, so the newest is used. Returns null dimensions when no frame
+ * has a readable original: the picker then takes the largest candidate.
+ *
+ * Depends on collectWebcamFrameTimestampsFromFiles (webcam-metadata.php),
+ * getImageDimensions (webcam-format-generation.php), and the scan-cache
+ * TTL constant; buildSocialCardImageUrl's lazy require of
+ * webcam-variant-manifest.php pulls in all of them.
+ *
+ * @param string $airportId Airport identifier
+ * @param int $camIndex Camera index (0-based)
+ * @return array Pair of [width, height]; entries are null when unknown
+ */
+function getFallbackSourceDimensions(string $airportId, int $camIndex): array
+{
+    // This runs on request paths whenever the manifest lookup comes up
+    // empty, so cache the scan briefly with the same TTL as the manifest
+    // scan: dimensions only change when a frame is promoted, and a social
+    // card only needs to be recent, not real time.
+    $dimsKey = "webcam_fallback_dims:{$airportId}:{$camIndex}";
+    if (function_exists('apcu_fetch')) {
+        $cached = @apcu_fetch($dimsKey, $success);
+        if ($success && is_array($cached) && count($cached) === 2) {
+            return $cached;
+        }
+    }
+
+    $dimensions = [null, null];
+    $timestamps = collectWebcamFrameTimestampsFromFiles($airportId, $camIndex);
+
+    // Second-newest first: it is the last fully promoted frame while the
+    // newest frame's variants are still generating. The newest is the
+    // fallback for a one-frame camera or an unreadable older original.
+    $candidates = [];
+    if (isset($timestamps[1])) {
+        $candidates[] = $timestamps[1];
+    }
+    if (isset($timestamps[0])) {
+        $candidates[] = $timestamps[0];
+    }
+
+    foreach ($candidates as $timestamp) {
+        $framesDir = getWebcamFramesDir($airportId, $camIndex, $timestamp);
+        $originals = @glob($framesDir . '/' . $timestamp . '_original.*');
+        if ($originals === false) {
+            continue;
+        }
+        foreach ($originals as $original) {
+            $dims = getImageDimensions($original);
+            if ($dims !== null) {
+                $dimensions = [(int)$dims['width'], (int)$dims['height']];
+                break 2;
+            }
+        }
+    }
+
+    if (function_exists('apcu_store')) {
+        @apcu_store($dimsKey, $dimensions, WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS);
+    }
+
+    return $dimensions;
+}
+
+/**
  * Build the Open Graph / social card image URL for a webcam.
  *
  * Points at the largest precomputed variant whose long edge stays under the
  * cap, so social crawlers get a bounded image without triggering an
  * on-the-fly transform. Candidates come from the latest variant manifest
  * when one exists, otherwise the configured variant heights the generator
- * could produce for this source. Returns null when nothing usable is
- * found, including a manifest that lists no variants; callers fall back
- * to the brand image.
+ * could produce for this source. When no candidate stays under the cap,
+ * the smallest one wins: an oversized card still renders, a dead URL does
+ * not. Returns null when nothing usable is found, including a manifest
+ * that lists no variants; callers fall back to the brand image.
  *
  * @param string $airportId Airport identifier
  * @param int $camIndex Camera index (0-based)
@@ -922,21 +1029,22 @@ function buildSocialCardImageUrl(string $airportId, int $camIndex, int $maxEdge 
         }
     } else {
         $candidateHeights = getVariantHeights($airportId, $camIndex);
-        $metadata = getWebcamMetadata($airportId, $camIndex);
-        if (is_array($metadata)) {
-            if (isset($metadata['width']) && is_numeric($metadata['width'])
-                && (int)$metadata['width'] > 0) {
-                $sourceWidth = (int)$metadata['width'];
-            }
-            if (isset($metadata['height']) && is_numeric($metadata['height'])
-                && (int)$metadata['height'] > 0) {
-                $sourceHeight = (int)$metadata['height'];
-            }
-        }
-        // Mirror the generator's rule: only heights at or below the source
-        // are ever written, so a configured height above the source would
-        // render a size= URL that 400s.
+        // Second-newest frame: the one the image endpoint serves while
+        // the newest frame's variants are still generating.
+        [$sourceWidth, $sourceHeight] = getFallbackSourceDimensions($airportId, $camIndex);
+        // Mirror the generator's write rules so a size= URL always names a
+        // file the pipeline produces: heights above the source are never
+        // written, and ultrawide outputs are renamed under the 3840px
+        // width cap. A rename only fires when the configured width is over
+        // the cap and always lands below the source height, so this never
+        // re-admits a candidate the filter dropped.
         $candidateHeights = filterGeneratableVariantHeights($candidateHeights, $sourceHeight);
+        $candidateHeights = array_values(array_unique(array_map(
+            function ($height) use ($sourceWidth, $sourceHeight) {
+                return generatorVariantHeightAsWritten($height, $sourceWidth, $sourceHeight);
+            },
+            $candidateHeights
+        )));
     }
 
     $chosen = pickSocialCardVariantHeight($candidateHeights, $sourceWidth, $sourceHeight, $maxEdge);

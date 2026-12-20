@@ -18,7 +18,8 @@ require_once __DIR__ . '/webcam-metadata.php';
  * Store variant manifest for an image
  * 
  * Called by the processing pipeline after generating variants.
- * Stores the manifest in APCu with a long TTL and also writes to disk.
+ * Stores the manifest in APCu with a long TTL and also writes to disk
+ * through a temp file and rename, so readers never observe a partial file.
  * 
  * @param string $airportId Airport identifier
  * @param int $camIndex Camera index (0-based)
@@ -82,7 +83,20 @@ function storeVariantManifest(string $airportId, int $camIndex, int $timestamp, 
         return false;
     }
     
-    return @file_put_contents($manifestFile, $jsonData) !== false;
+    // Write through a temp file and rename: a reader on a request path must
+    // never observe a truncated manifest mid-write. The .tmp suffix keeps
+    // the temp file out of every manifest glob readers use.
+    $tmpFile = $manifestFile . '.' . uniqid() . '.tmp';
+    if (@file_put_contents($tmpFile, $jsonData) === false) {
+        @unlink($tmpFile);
+        return false;
+    }
+    if (!@rename($tmpFile, $manifestFile)) {
+        @unlink($tmpFile);
+        return false;
+    }
+    
+    return true;
 }
 
 /**
@@ -136,8 +150,9 @@ if (!defined('WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS')) {
 /**
  * Get latest variant manifest for a camera
  * 
- * Returns the manifest for the most recent image.
- * First checks APCu "latest" pointer, then scans disk.
+ * Returns the manifest for the most recent image. Three lookups, cheapest
+ * first: the APCu "latest" pointer, a short-lived scan cache, then a full
+ * directory scan.
  * 
  * @param string $airportId Airport identifier
  * @param int $camIndex Camera index (0-based)
