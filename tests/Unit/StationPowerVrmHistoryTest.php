@@ -24,8 +24,10 @@ final class StationPowerVrmHistoryTest extends TestCase
 
     /**
      * Query window handed to normalizeHistoryBuckets. Mirrors the provider's
-     * 48h STATS_WINDOW_SECONDS around BASE_TS; every row ts used in this file
-     * falls inside it.
+     * 48h STATS_WINDOW_SECONDS around BASE_TS. Every row ts used in this file
+     * falls inside it, except the deliberate boundary rows in
+     * testRowsOutsideTheQueryWindowAreRejectedBeforeCasting, which sit one
+     * second outside on purpose.
      */
     private const WINDOW_START = self::BASE_TS - 172800;
     private const WINDOW_END = self::BASE_TS + 172800;
@@ -337,9 +339,10 @@ final class StationPowerVrmHistoryTest extends TestCase
         // 1e21 ms is is_numeric and parses to a float, but lands a bucket
         // eons past any query window. A pre-cast window check must reject it.
         // "1e999999" also passes is_numeric but casts to INF; is_finite must
-        // catch it. Both would otherwise slip past a post-cast check, since
-        // (int) saturates to PHP_INT_MAX and reads as "after the window" only
-        // if the window check runs after the cast, which it does not.
+        // catch it. The check has to run on the float, before the (int) cast:
+        // casting an out-of-range float to int is undefined behavior. On
+        // PHP 8.4 the cast happens to wrap (1e21 becomes 3875820019684212736,
+        // INF becomes 0), but a correctness check cannot lean on that.
         $records = [
             'Pc' => [
                 [self::BASE_TS * 1000, 10.0, 10.0, 10.0],       // in window, kept
