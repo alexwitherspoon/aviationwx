@@ -15,6 +15,8 @@ class PublicApiWebcamTest extends TestCase
     private static $testAirport = 'wcfx';
     private static $testCam = 0;
     private static bool $fixtureReady = false;
+    /** Partner key from tests/Fixtures/airports.json.test, enabled in the test stack. */
+    private const PARTNER_API_KEY = 'ak_test_key_1234567890';
     
     /**
      * Establish the API base URL and gate the suite on the isolated test cache.
@@ -807,6 +809,51 @@ class PublicApiWebcamTest extends TestCase
         }
     }
 
+    public function testTransform_AnonymousCustomSize_RequiresPartnerKey(): void
+    {
+        $response = $this->apiRequest(
+            '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image?width=320'
+        );
+
+        $this->assertSame(401, $response['status']);
+        $this->assertStringContainsString('application/json', $response['content_type']);
+        $this->assertSame(
+            'PARTNER_KEY_REQUIRED',
+            $response['json']['error']['code'] ?? null
+        );
+        $this->assertStringContainsString(
+            'size=',
+            $response['json']['error']['message'] ?? ''
+        );
+    }
+
+    public function testTransform_InvalidApiKey_Rejected(): void
+    {
+        $response = $this->apiRequest(
+            '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image?width=320',
+            ['X-API-Key: ak_test_bogus_key_0000000000']
+        );
+
+        $this->assertSame(401, $response['status']);
+        $this->assertSame(
+            'INVALID_API_KEY',
+            $response['json']['error']['code'] ?? null
+        );
+    }
+
+    public function testTransform_PartnerKey_ServesCustomWidth(): void
+    {
+        $response = $this->apiRequest(
+            '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image?width=320',
+            ['X-API-Key: ' . self::PARTNER_API_KEY]
+        );
+
+        $this->assertSame(200, $response['status']);
+        $dimensions = getimagesizefromstring($response['body']);
+        $this->assertIsArray($dimensions);
+        $this->assertSame(320, $dimensions[0]);
+    }
+
     public function testTransform_CorruptNewestOriginal_UsesNewestServableCapture(): void
     {
         $timestamp = time() + 120;
@@ -819,7 +866,8 @@ class PublicApiWebcamTest extends TestCase
 
         try {
             $response = $this->apiRequest(
-                '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image?width=320'
+                '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image?width=320',
+                ['X-API-Key: ' . self::PARTNER_API_KEY]
             );
 
             $this->assertSame(200, $response['status']);
