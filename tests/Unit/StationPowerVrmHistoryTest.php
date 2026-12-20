@@ -22,6 +22,14 @@ final class StationPowerVrmHistoryTest extends TestCase
     /** A grid-aligned bucket ts (1700000100 / 900 = 1888889). */
     private const BASE_TS = 1700000100;
 
+    /**
+     * Query window handed to normalizeHistoryBuckets. Mirrors the provider's
+     * 48h STATS_WINDOW_SECONDS around BASE_TS; every row ts used in this file
+     * falls inside it.
+     */
+    private const WINDOW_START = self::BASE_TS - 172800;
+    private const WINDOW_END = self::BASE_TS + 172800;
+
     public function testAlignToBucketGridFloorsUnalignedTimestamps(): void
     {
         $this->assertSame(1700000100, VrmStationPowerProvider::alignToBucketGrid(1700000123));
@@ -51,7 +59,7 @@ final class StationPowerVrmHistoryTest extends TestCase
         // Sag bucket from live data: only [ts, avg, min, max] satisfies min <= avg <= max.
         $records = ['bv' => [[1700000100000, 24.50375, 9.81, 26.63]]];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         $bucket = $buckets[0];
@@ -69,7 +77,7 @@ final class StationPowerVrmHistoryTest extends TestCase
     {
         $records = ['bp' => [[1700000100000, -12.4]]];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         // bp arrives in watts; no conversion. Single sample: no fabricated min/max.
@@ -84,7 +92,7 @@ final class StationPowerVrmHistoryTest extends TestCase
             'cRelay1' => false,
         ];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         $this->assertSame(['avg' => 85.0, 'min' => 84.0, 'max' => 86.0], $buckets[0]['bs']);
@@ -100,7 +108,7 @@ final class StationPowerVrmHistoryTest extends TestCase
             'bs' => [[1700000100000, 50.0, 49.0, 51.0]],
         ];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         // A row that reported nothing numeric is no data, same as an absent series.
@@ -120,7 +128,7 @@ final class StationPowerVrmHistoryTest extends TestCase
             true
         );
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         $this->assertNull($buckets[0]['bs'], 'INF values must become no data, not a failed ring write');
@@ -136,7 +144,7 @@ final class StationPowerVrmHistoryTest extends TestCase
         // path: the derived value is checked, not just the input.
         $records = ['Pc' => [[1700000100000, 1.0, 1.8e305, 1.8e305]]];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         $this->assertSame(['avg' => 1000.0, 'min' => null, 'max' => null], $buckets[0]['pc']);
@@ -156,7 +164,7 @@ final class StationPowerVrmHistoryTest extends TestCase
             ],
         ];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         $this->assertSame(['avg' => null, 'min' => 1.7e308, 'max' => 1.7e308], $buckets[0]['bs']);
@@ -178,7 +186,7 @@ final class StationPowerVrmHistoryTest extends TestCase
             ],
         ];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         $this->assertSame(['avg' => 20.0, 'min' => 9.0, 'max' => 31.0], $buckets[0]['bs']);
@@ -198,7 +206,7 @@ final class StationPowerVrmHistoryTest extends TestCase
             'cRelay1' => [[1700000100000, 1]],
         ];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         $bucket = $buckets[0];
@@ -231,7 +239,7 @@ final class StationPowerVrmHistoryTest extends TestCase
             ],
         ];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(3, $buckets);
         $this->assertSame(1700000100, $buckets[0]['ts']);
@@ -254,7 +262,7 @@ final class StationPowerVrmHistoryTest extends TestCase
             'bs' => [[1700000100000, 85.0, 84.0, 86.0]],
         ];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         $this->assertNull($buckets[0]['bv']);
@@ -267,7 +275,7 @@ final class StationPowerVrmHistoryTest extends TestCase
         // rather than guess which column is missing.
         $records = ['bp' => [[1700000100000, -8.2, 99.0]]];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         $this->assertSame(['avg' => -8.2, 'min' => null, 'max' => null], $buckets[0]['bp']);
@@ -280,7 +288,7 @@ final class StationPowerVrmHistoryTest extends TestCase
         // min/max; the primary value at index 1 is all that survives.
         $records = ['bp' => [[1700000100000, 10.0, 20.0, 30.0, 40.0]]];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertCount(1, $buckets);
         $this->assertSame(['avg' => 10.0, 'min' => null, 'max' => null], $buckets[0]['bp']);
@@ -296,7 +304,7 @@ final class StationPowerVrmHistoryTest extends TestCase
             ],
         ];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         // Both rows land in the same grid bucket: min takes the lower, max the
         // higher, avg averages the samples. One bucket, not two.
@@ -318,7 +326,7 @@ final class StationPowerVrmHistoryTest extends TestCase
             ],
         ];
 
-        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
 
         $this->assertSame(
             [1700000100, 1700001000, 1700001900],
@@ -328,8 +336,36 @@ final class StationPowerVrmHistoryTest extends TestCase
 
     public function testEmptyRecordsYieldNoBuckets(): void
     {
-        $this->assertSame([], VrmStationPowerProvider::normalizeHistoryBuckets([]));
-        $this->assertSame([], VrmStationPowerProvider::normalizeHistoryBuckets(['Pc' => false, 'Pb' => false]));
+        $this->assertSame([], VrmStationPowerProvider::normalizeHistoryBuckets([], self::WINDOW_START, self::WINDOW_END));
+        $this->assertSame([], VrmStationPowerProvider::normalizeHistoryBuckets(['Pc' => false, 'Pb' => false], self::WINDOW_START, self::WINDOW_END));
+    }
+
+    public function testRowsOutsideTheQueryWindowAreRejectedBeforeCasting(): void
+    {
+        // 1e21 ms is is_numeric and parses to a float, but lands a bucket
+        // eons past any query window. A pre-cast window check must reject it.
+        // "1e999999" also passes is_numeric but casts to INF; is_finite must
+        // catch it. Both would otherwise slip past a post-cast check, since
+        // (int) saturates to PHP_INT_MAX and reads as "after the window" only
+        // if the window check runs after the cast, which it does not.
+        $records = [
+            'Pc' => [
+                [self::BASE_TS * 1000, 10.0, 10.0, 10.0],       // in window, kept
+                [self::WINDOW_START * 1000, 11.0, 11.0, 11.0],  // exactly start, kept
+                [self::WINDOW_END * 1000, 12.0, 12.0, 12.0],    // exactly end, kept
+                [self::WINDOW_START * 1000 - 1000, 13.0, 13.0, 13.0], // 1s before, rejected
+                [self::WINDOW_END * 1000 + 1000, 14.0, 14.0, 14.0],   // 1s after, rejected
+                [1e21, 15.0, 15.0, 15.0],                       // huge float ms, rejected
+                ['1e999999', 16.0, 16.0, 16.0],                 // casts to INF, rejected
+            ],
+        ];
+
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records, self::WINDOW_START, self::WINDOW_END);
+
+        $this->assertSame(
+            [self::WINDOW_START, self::BASE_TS, self::WINDOW_END],
+            array_column($buckets, 'ts')
+        );
     }
 
     public function testStatsUrlRequestsAllNineAttributes(): void

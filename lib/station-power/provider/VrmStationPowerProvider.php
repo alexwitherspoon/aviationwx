@@ -386,7 +386,7 @@ final class VrmStationPowerProvider
 
         return [
             'canonical' => $merged,
-            'history_buckets' => self::normalizeHistoryBuckets($statsRecords),
+            'history_buckets' => self::normalizeHistoryBuckets($statsRecords, $start, $end),
         ];
     }
 
@@ -1094,12 +1094,15 @@ final class VrmStationPowerProvider
      * single-value rows; malformed rows are skipped.
      *
      * @param array<string,mixed> $records records.* from the 15-minute stats response
+     * @param int $windowStart Unix seconds of the query start (inclusive)
+     * @param int $windowEnd Unix seconds of the query end (inclusive)
      * @return array<int,array<string,mixed>> Buckets sorted by ts ascending, each with keys
      *         ts, bv, bs, bp, pvp, pc, pb, consumption, solar_yield, relay; every attribute
      *         field is {avg, min, max} (floats or nulls) or null when the attribute reported
-     *         nothing in that window
+     *         nothing in that window. Rows whose timestamp is non-finite or outside
+     *         [$windowStart, $windowEnd] are rejected before casting and flooring.
      */
-    public static function normalizeHistoryBuckets(array $records): array
+    public static function normalizeHistoryBuckets(array $records, int $windowStart, int $windowEnd): array
     {
         /** @var array<int,array<string,array{avg: float|null, min: float|null, max: float|null, count: int}>> $byTs */
         $byTs = [];
@@ -1122,7 +1125,17 @@ final class VrmStationPowerProvider
                     continue;
                 }
 
-                $ts = self::alignToBucketGrid((int) ((float) $row[0] / 1000));
+                $tsSeconds = (float) $row[0] / 1000;
+                // A numeric timestamp can still be nonsense: 1e21 ms parses
+                // fine but lands a bucket eons past the requested window, and
+                // a value that overflows float becomes INF. Reject non-finite
+                // or out-of-window rows before the cast and floor, so no
+                // phantom bucket reaches the ring.
+                if (!is_finite($tsSeconds) || $tsSeconds < $windowStart || $tsSeconds > $windowEnd) {
+                    continue;
+                }
+
+                $ts = self::alignToBucketGrid((int) $tsSeconds);
                 $avg = self::historyRowValue($row[1], $convertKw);
                 // Only the documented four-element shape carries min/max at
                 // positions 2 and 3. Every other length (two, three, five, ...)
