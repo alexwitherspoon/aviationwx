@@ -613,7 +613,7 @@ jobs:
             # No point sleeping after the final failed attempt; fail fast.
             if [ "$attempt" -lt 5 ]; then
               wait=$((attempt * 15))
-              echo "⚠ BuildKit pull attempt ${attempt} failed; retrying in ${wait}s..."
+              echo "⚠️  BuildKit pull attempt ${attempt} failed; retrying in ${wait}s..."
               sleep "$wait"
             fi
           done
