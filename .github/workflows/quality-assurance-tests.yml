@@ -657,15 +657,16 @@ jobs:
           driver: docker-container
           driver-opts: image=moby/buildkit:buildx-stable-1
 
+      # If both attempts failed, the retry step itself failed the job before
+      # this point (it has no continue-on-error), so only two states are
+      # reachable here: first attempt succeeded, or first failed and the
+      # retry succeeded.
       - name: Verify Docker Buildx is ready
         run: |
           if [ "${{ steps.setup-buildx.outcome }}" = "success" ]; then
             echo "✓ Buildx ready (first attempt)"
-          elif [ "${{ steps.setup-buildx-retry.outcome }}" = "success" ]; then
-            echo "✓ Buildx ready (retry)"
           else
-            echo "❌ Docker Buildx setup failed after retry"
-            exit 1
+            echo "✓ Buildx ready (retry)"
           fi
           docker buildx version
           docker buildx ls
