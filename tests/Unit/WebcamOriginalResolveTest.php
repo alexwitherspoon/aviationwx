@@ -531,6 +531,26 @@ private function writeVariant(int $timestamp, int $height, string $format, strin
         );
     }
 
+    public function testCleanupOldTimestampFiles_SweepsOrphanedManifestTempFiles(): void
+    {
+        $frameTs = time() - 30;
+        $originalPath = $this->writeOriginal($frameTs, 'png', $this->pngBytes());
+
+        // A crash between the manifest temp write and its rename leaves
+        // this behind. The retention sweep reclaims it while it walks the
+        // hour directory, so the frame list itself never sees it.
+        $framesDir = getWebcamFramesDir($this->airportId, $this->camIndex, $frameTs);
+        $orphan = $framesDir . '/' . $frameTs . '_manifest.json.6581234512abc.tmp';
+        file_put_contents($orphan, '{}');
+        touch($orphan, time() - 7200);
+
+        $cleaned = cleanupOldTimestampFiles($this->airportId, $this->camIndex, 1);
+
+        $this->assertSame(0, $cleaned);
+        $this->assertFileDoesNotExist($orphan);
+        $this->assertFileExists($originalPath);
+    }
+
     public function testResolveWebcamOriginalAtTimestamp_PngFile_ReturnsPng(): void
     {
         $ts = 1704067200;

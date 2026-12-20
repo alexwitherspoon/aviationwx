@@ -76,6 +76,7 @@ require_once __DIR__ . '/../lib/logger.php';
 require_once __DIR__ . '/../lib/config.php';
 require_once __DIR__ . '/../lib/cache-paths.php';
 require_once __DIR__ . '/../lib/webcam-format-generation.php';
+require_once __DIR__ . '/../lib/webcam-variant-manifest.php';
 
 // ============================================================================
 // CONFIGURATION - Cleanup Thresholds (in seconds)
@@ -726,6 +727,7 @@ function cleanupWebcamHistoryFrames(
                     continue;
                 }
                 foreach ($hourDirs as $hourDir) {
+                    $deleted += cleanupOrphanedManifestTempFiles($hourDir, 3600, $dryRun);
                     $files = globWebcamHourDirImageFiles($hourDir);
                     foreach ($files as $file) {
                         $stats['files_checked']++;

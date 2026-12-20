@@ -722,12 +722,16 @@ function getWebcamLiveSymlinkTargets(string $cacheDir): array
  * - retention_hours = 0: Only latest image kept, history player disabled
  * - retention_hours > 0: History player enabled with frames within retention period
  * 
+ * Also sweeps orphaned manifest temp files (crash leftovers from
+ * storeVariantManifest's temp+rename write) older than one hour.
+ * 
  * @param string $airportId Airport ID (e.g., 'kspb')
  * @param int $camIndex Camera index (0-based)
  * @param int|null $keepCount Legacy override for max frames (null = use time-based config)
- * @return int Number of files cleaned up
+ * @return int Number of image files cleaned up (swept temp files are not counted)
  */
 function cleanupOldTimestampFiles(string $airportId, int $camIndex, ?int $keepCount = null): int {
+    require_once __DIR__ . '/webcam-variant-manifest.php';
     $cacheDir = getWebcamCacheDir($airportId, $camIndex);
     
     // Get retention configuration
@@ -759,6 +763,7 @@ function cleanupOldTimestampFiles(string $airportId, int $camIndex, ?int $keepCo
             $hourDirs = glob($dateDir . '/[0-2][0-9]', GLOB_ONLYDIR);
             if ($hourDirs !== false) {
                 foreach ($hourDirs as $hourDir) {
+                    cleanupOrphanedManifestTempFiles($hourDir);
                     $allFiles = array_merge($allFiles, globWebcamHourDirImageFiles($hourDir));
                 }
             }
