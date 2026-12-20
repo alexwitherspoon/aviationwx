@@ -533,7 +533,7 @@ $attribution = getPublicApiAttributionText();
         
         <p>To use an API key, include it in the <code>X-API-Key</code> header:</p>
         <pre><code>curl -H "X-API-Key: your_api_key" https://api.aviationwx.org/v1/airports</code></pre>
-        <p>Anonymous requests count against a shared IP bucket. To reach the partner tier, send <code>X-API-Key</code> on every request, image requests included. An invalid key returns 401 and does not fall back to anonymous.</p>
+        <p>Anonymous requests count against a shared IP bucket. To reach the partner tier, send <code>X-API-Key</code> on every request, image requests included. An invalid key returns 401 and does not fall back to anonymous. Custom-size webcam transforms (<code>width</code>/<code>height</code>) are partner-only; anonymous callers get 401 and should use the precomputed <code>size</code> variants.</p>
         <p>Request a partner key through the <a href="https://aviationwx.org#contact">contact</a> link.</p>
         
         <h2>Endpoints</h2>
@@ -682,8 +682,8 @@ $attribution = getPublicApiAttributionText();
                     <tr><td><code>profile</code></td><td>string</td><td><code>faa</code> returns a FAA WCPO-compliant image: crop margins to exclude timestamps, 4:3 aspect, quality-capped at 1280x960 or 640x480, always JPG. Other parameters are ignored when set.</td></tr>
                     <tr><td><code>fmt</code></td><td>string</td><td><code>jpg</code> or <code>webp</code> for generated size variants and dimension transforms. Ignored when profile is set. Omit for the native original.</td></tr>
                     <tr><td><code>size</code></td><td>string</td><td>Pre-generated height variant such as <code>1080</code> or <code>720</code>. Omit for the native original. A size never generated for this camera returns 400 listing the available sizes. Not combined with width or height.</td></tr>
-                    <tr><td><code>width</code></td><td>integer</td><td>Target width in pixels, 16 through 3840. With height, center-crops to the aspect ratio then scales. Ignored when profile is set.</td></tr>
-                    <tr><td><code>height</code></td><td>integer</td><td>Target height in pixels, 16 through 2160. With width, center-crops to the aspect ratio then scales. Ignored when profile is set.</td></tr>
+                    <tr><td><code>width</code></td><td>integer</td><td>Target width in pixels, 16 through 3840. With height, center-crops to the aspect ratio then scales. Ignored when profile is set. Requires a partner API key; anonymous requests return 401.</td></tr>
+                    <tr><td><code>height</code></td><td>integer</td><td>Target height in pixels, 16 through 2160. With width, center-crops to the aspect ratio then scales. Ignored when profile is set. Requires a partner API key; anonymous requests return 401.</td></tr>
                     <tr><td><code>metadata</code></td><td>string</td><td><code>1</code> returns JSON describing the available formats and variants instead of the image.</td></tr>
                     <tr><td><code>download</code></td><td>string</td><td><code>1</code> serves the native original as a download with an attachment filename instead of inline.</td></tr>
                 </table>
@@ -786,6 +786,7 @@ $attribution = getPublicApiAttributionText();
             <tr><th>Code</th><th>Meaning</th></tr>
             <tr><td><code>INVALID_REQUEST</code></td><td>Malformed request, unknown endpoint, or invalid parameter.</td></tr>
             <tr><td><code>INVALID_API_KEY</code></td><td>The API key is invalid or disabled.</td></tr>
+            <tr><td><code>PARTNER_KEY_REQUIRED</code></td><td>Custom webcam <code>width</code>/<code>height</code> transforms need a partner API key.</td></tr>
             <tr><td><code>AIRPORT_NOT_FOUND</code></td><td>The airport identifier does not exist.</td></tr>
             <tr><td><code>WEBCAM_NOT_FOUND</code></td><td>The webcam index does not exist for this airport.</td></tr>
             <tr><td><code>RATE_LIMITED</code></td><td>Rate limit exceeded. <code>retry_after</code> says when to try again.</td></tr>
