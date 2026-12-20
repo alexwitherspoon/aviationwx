@@ -273,6 +273,19 @@ final class StationPowerVrmHistoryTest extends TestCase
         $this->assertSame(['avg' => -8.2, 'min' => null, 'max' => null], $buckets[0]['bp']);
     }
 
+    public function testFiveElementRowCarriesNoMinMax(): void
+    {
+        // Only the documented four-element shape carries min/max at positions 2
+        // and 3. A five-element row must not have its extra columns mistaken for
+        // min/max; the primary value at index 1 is all that survives.
+        $records = ['bp' => [[1700000100000, 10.0, 20.0, 30.0, 40.0]]];
+
+        $buckets = VrmStationPowerProvider::normalizeHistoryBuckets($records);
+
+        $this->assertCount(1, $buckets);
+        $this->assertSame(['avg' => 10.0, 'min' => null, 'max' => null], $buckets[0]['bp']);
+    }
+
     public function testUnalignedRowTimestampsFloorToGridAndMerge(): void
     {
         $base = self::BASE_TS;
