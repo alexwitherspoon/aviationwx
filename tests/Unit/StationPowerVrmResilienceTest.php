@@ -365,6 +365,27 @@ final class StationPowerVrmResilienceTest extends TestCase
         $this->assertLessThanOrEqual(60, $slept);
     }
 
+    public function testSharedTokenPollNeverSleepsPastTheDeadline(): void
+    {
+        // The wait loop truncates its sleep to whole seconds and stops on a
+        // sub-second remainder. The old floor of 1 second meant a 0.4s
+        // remainder slept a full second, carrying the wait past the deadline.
+        // This pins the decision the loop makes every iteration.
+        $method = new ReflectionMethod(VrmStationPowerProvider::class, 'sharedTokenPollSleepSeconds');
+        $method->setAccessible(true);
+
+        // Sub-second remainders stop instead of sleeping past the deadline.
+        $this->assertSame(0, $method->invoke(null, 0.0));
+        $this->assertSame(0, $method->invoke(null, 0.4));
+        $this->assertSame(0, $method->invoke(null, 0.999));
+        // Whole seconds never round up: 1.9s sleeps 1s and rechecks.
+        $this->assertSame(1, $method->invoke(null, 1.0));
+        $this->assertSame(1, $method->invoke(null, 1.9));
+        // Poll interval caps any single sleep.
+        $this->assertSame(2, $method->invoke(null, 2.0));
+        $this->assertSame(2, $method->invoke(null, 59.5));
+    }
+
     // ------------------------------------------------------------------
     // Worker exit-2 seam (subprocess)
     // ------------------------------------------------------------------

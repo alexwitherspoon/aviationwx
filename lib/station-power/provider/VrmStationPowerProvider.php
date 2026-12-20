@@ -543,18 +543,13 @@ final class VrmStationPowerProvider
         // budget on every attempt.
         $deadline = self::vrmNow() + $budget;
         while (true) {
-            $remaining = $deadline - self::vrmNow();
-            if ($remaining <= 0.0) {
+            $sleepSeconds = self::sharedTokenPollSleepSeconds($deadline - self::vrmNow());
+            if ($sleepSeconds <= 0) {
                 break;
             }
-            // Sleep bounded by the remaining time, floored to whole seconds
-            // (no round up). A sub-second remainder would floor to 0 and stall
-            // the fake clock in tests, so the floor is 1 second; the recheck
-            // after the sleep is what actually keeps a token from being taken
-            // past the deadline.
-            self::vrmSleep(max(1, (int) min(self::SHARED_TOKEN_POLL_SECONDS, $remaining)));
-            // The sleep can overshoot a sub-second remainder. Recheck before
-            // taking so no request is permitted past the wait deadline.
+            self::vrmSleep($sleepSeconds);
+            // Real sleeps can run a hair long. Recheck before taking so no
+            // request is permitted past the wait deadline.
             if (self::vrmNow() >= $deadline) {
                 break;
             }
@@ -569,6 +564,25 @@ final class VrmStationPowerProvider
         ], 'app');
 
         return false;
+    }
+
+    /**
+     * Whole seconds this poll may sleep, or 0 to stop waiting.
+     *
+     * Truncates to whole seconds, never rounds up, so a sleep always ends at
+     * or before the deadline. A sub-second remainder stops instead: sleeping
+     * a full second on a 0.4s remainder would carry the wait past the
+     * deadline it is meant to respect. Whole seconds also keep the
+     * skipped-sleep seam advancing the fake clock in whole seconds, so a
+     * zero-length wait cannot stall a test loop.
+     */
+    private static function sharedTokenPollSleepSeconds(float $remaining): int
+    {
+        if ($remaining < 1.0) {
+            return 0;
+        }
+
+        return (int) min(self::SHARED_TOKEN_POLL_SECONDS, $remaining);
     }
 
     /**
