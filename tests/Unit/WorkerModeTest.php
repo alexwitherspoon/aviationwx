@@ -8,6 +8,30 @@ use PHPUnit\Framework\TestCase;
 
 class WorkerModeTest extends TestCase
 {
+    // Disposable log dir for worker subprocesses. Without it the weather and
+    // webcam workers write structured logs into the production app.log.
+    private string $logDir = '';
+
+    protected function setUp(): void
+    {
+        $this->logDir = sys_get_temp_dir() . '/worker-mode-log-' . getmypid() . '-' . bin2hex(random_bytes(4));
+        if (!mkdir($this->logDir, 0755, true) && !is_dir($this->logDir)) {
+            $this->fail("cannot create disposable log dir {$this->logDir}");
+        }
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->logDir !== '' && is_dir($this->logDir)) {
+            foreach (scandir($this->logDir) ?: [] as $entry) {
+                if ($entry !== '.' && $entry !== '..') {
+                    @unlink($this->logDir . '/' . $entry);
+                }
+            }
+            @rmdir($this->logDir);
+        }
+    }
+
     /**
      * Test that fetch-weather.php detects worker mode and exits with error for invalid airport
      */
@@ -20,7 +44,7 @@ class WorkerModeTest extends TestCase
             return;
         }
         
-        $cmd = sprintf('php %s --worker invalid_airport 2>&1', escapeshellarg($script));
+        $cmd = sprintf('TEST_LOG_DIR=%s php %s --worker invalid_airport 2>&1', escapeshellarg($this->logDir), escapeshellarg($script));
         $output = [];
         $exitCode = 0;
         exec($cmd, $output, $exitCode);
@@ -42,7 +66,7 @@ class WorkerModeTest extends TestCase
             return;
         }
         
-        $cmd = sprintf('php %s --worker invalid_airport 2>&1', escapeshellarg($script));
+        $cmd = sprintf('TEST_LOG_DIR=%s php %s --worker invalid_airport 2>&1', escapeshellarg($this->logDir), escapeshellarg($script));
         $output = [];
         exec($cmd, $output, $exitCode);
         $outputStr = implode("\n", $output);
@@ -63,7 +87,7 @@ class WorkerModeTest extends TestCase
             return;
         }
         
-        $cmd = sprintf('php %s --worker invalid_airport 0 2>&1', escapeshellarg($script));
+        $cmd = sprintf('TEST_LOG_DIR=%s php %s --worker invalid_airport 0 2>&1', escapeshellarg($this->logDir), escapeshellarg($script));
         $output = [];
         $exitCode = 0;
         exec($cmd, $output, $exitCode);
@@ -83,7 +107,7 @@ class WorkerModeTest extends TestCase
             return;
         }
         
-        $cmd = sprintf('php %s --worker invalid_airport 0 2>&1', escapeshellarg($script));
+        $cmd = sprintf('TEST_LOG_DIR=%s php %s --worker invalid_airport 0 2>&1', escapeshellarg($this->logDir), escapeshellarg($script));
         $output = [];
         exec($cmd, $output, $exitCode);
         $outputStr = implode("\n", $output);
@@ -104,7 +128,7 @@ class WorkerModeTest extends TestCase
             return;
         }
 
-        $env = 'APP_ENV=testing CONFIG_PATH=' . escapeshellarg(__DIR__ . '/../Fixtures/airports.json.test');
+        $env = 'APP_ENV=testing TEST_LOG_DIR=' . escapeshellarg($this->logDir) . ' CONFIG_PATH=' . escapeshellarg(__DIR__ . '/../Fixtures/airports.json.test');
         $baseUrl = getenv('TEST_API_URL') ?: 'http://localhost:8080';
         $cmd = sprintf('%s WEATHER_REFRESH_URL=%s php %s --worker pdx 2>/dev/null', $env, escapeshellarg($baseUrl), escapeshellarg($script));
         exec($cmd, $output, $exitCode);
@@ -125,7 +149,7 @@ class WorkerModeTest extends TestCase
             return;
         }
 
-        $env = 'APP_ENV=testing CONFIG_PATH=' . escapeshellarg(__DIR__ . '/../Fixtures/airports.json.test');
+        $env = 'APP_ENV=testing TEST_LOG_DIR=' . escapeshellarg($this->logDir) . ' CONFIG_PATH=' . escapeshellarg(__DIR__ . '/../Fixtures/airports.json.test');
         $baseUrl = getenv('TEST_API_URL') ?: 'http://localhost:8080';
         $cmd = sprintf('%s WEATHER_REFRESH_URL=%s php %s --worker test 2>/dev/null', $env, escapeshellarg($baseUrl), escapeshellarg($script));
         exec($cmd, $output, $exitCode);
