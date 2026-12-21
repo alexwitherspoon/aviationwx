@@ -11,6 +11,54 @@ require_once __DIR__ . '/cache-paths.php';
 require_once __DIR__ . '/weather-backoff-headers.php';
 
 /**
+ * Read the backoff file with a shared lock.
+ *
+ * Writers hold LOCK_EX across the whole read-modify-write cycle (truncate,
+ * rewrite), so an unlocked file_get_contents racing that cycle can catch the
+ * file mid-write. Empty or partial content decodes to null, which reads as
+ * "no state" and silently closes a breaker that should be open. LOCK_SH
+ * blocks until the in-flight writer finishes, so the read sees the old
+ * contents or the new ones, never a fragment.
+ *
+ * @param string $backoffFile Path to backoff.json file
+ * @return array<string, mixed>|null Decoded state map, or null when the file
+ *   is missing, unreadable, or undecodable (callers treat null as "no state")
+ */
+function readCircuitBreakerBackoffFileLocked($backoffFile): ?array
+{
+    $fp = @fopen($backoffFile, 'rb');
+    if ($fp === false) {
+        // Fall back to the plain read: if the file cannot be opened at all
+        // there is nothing left to try, and file_get_contents fails the same
+        // way, but keep the fallback path identical to the pre-lock reader.
+        $content = @file_get_contents($backoffFile);
+        if ($content === false || $content === '') {
+            return null;
+        }
+        $data = @json_decode($content, true);
+
+        return is_array($data) ? $data : null;
+    }
+
+    // If the shared lock cannot be taken, read anyway: that degrades to the
+    // pre-lock behavior instead of losing the read entirely.
+    $locked = @flock($fp, LOCK_SH);
+    $content = @stream_get_contents($fp);
+    if ($locked) {
+        @flock($fp, LOCK_UN);
+    }
+    @fclose($fp);
+
+    if ($content === false || $content === '') {
+        return null;
+    }
+
+    $data = @json_decode($content, true);
+
+    return is_array($data) ? $data : null;
+}
+
+/**
  * Base circuit breaker check
  * 
  * Checks if a resource should be skipped due to circuit breaker backoff.
@@ -36,7 +84,10 @@ function checkCircuitBreakerBase($key, $backoffFile) {
     
     // Clear stat cache to ensure we read the latest file contents
     clearstatcache(true, $backoffFile);
-    $backoffData = @json_decode(@file_get_contents($backoffFile), true) ?: [];
+    // Locked read: a writer rewrites this file under LOCK_EX, so an unlocked
+    // read can catch it mid-cycle, decode empty content to null, and treat a
+    // live breaker as "no state".
+    $backoffData = readCircuitBreakerBackoffFileLocked($backoffFile) ?? [];
     
     if (!isset($backoffData[$key])) {
         return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => 0, 'failure_generation' => 0, 'last_failure_reason' => null];

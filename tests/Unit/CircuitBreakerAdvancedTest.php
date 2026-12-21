@@ -419,5 +419,188 @@ class CircuitBreakerAdvancedTest extends TestCase
             $this->cleanupBackoffKey($key);
         }
     }
+
+    /**
+     * A reader racing a writer's truncate-and-rewrite must see a complete
+     * state, not a half-written file.
+     *
+     * checkCircuitBreakerBase used to read the backoff file with an unlocked
+     * file_get_contents while recordCircuitBreakerFailureBase rewrites it
+     * under LOCK_EX. A reader catching the file mid-cycle decoded the empty
+     * content to null and treated it as "no state", silently closing an open
+     * breaker: the next HTTP call went out during cooldown. The check now
+     * takes a shared lock, so it blocks until the writer finishes and reads
+     * complete contents.
+     *
+     * The test simulates a writer mid-cycle: the parent holds LOCK_EX over a
+     * truncated file while a child process runs the check. An unlocked reader
+     * finishes immediately with skip=false (empty file reads as no state). A
+     * locked reader blocks until the parent writes the new state and releases,
+     * then reports the open circuit.
+     */
+    public function testCheckBlocksUntilMidCycleWriterFinishes()
+    {
+        $key = 'test_locked_read_midflight';
+        $this->cleanupBackoffKey($key);
+
+        $tmp = sys_get_temp_dir() . '/cb-locked-read-' . getmypid() . '-' . bin2hex(random_bytes(6));
+        $this->assertTrue(mkdir($tmp, 0755, true), 'Could not create the marker directory');
+
+        $proc = null;
+        $lockFp = null;
+        try {
+            // Seed an open circuit: threshold failures, backoff still running.
+            $threshold = CIRCUIT_BREAKER_FAILURE_THRESHOLD;
+            for ($i = 0; $i < $threshold; $i++) {
+                recordCircuitBreakerFailureBase($key, $this->backoffFile, 'transient', 503, "seed {$i}");
+            }
+
+            // Writer mid-cycle: truncate the file, then hold LOCK_EX across
+            // the gap until the new state is written below.
+            $lockFp = @fopen($this->backoffFile, 'r+');
+            $this->assertIsResource($lockFp);
+            $this->assertTrue(flock($lockFp, LOCK_EX), 'Test writer must hold the lock');
+            $this->assertTrue(ftruncate($lockFp, 0), 'Test writer must be able to truncate');
+
+            // Reader child process: runs the real check against the file.
+            $proc = $this->spawnCheckChild($tmp, $key);
+            $this->waitForMarker($tmp . '/reader-started', 5000, 'Reader must start');
+
+            // Give the reader time to reach the file read. An unlocked reader
+            // finishes here (empty file reads as no state, skip=false) and
+            // leaves its result marker. A locked reader is still blocked on
+            // the parent's LOCK_EX and must not have produced a result yet.
+            usleep(500000);
+            $this->assertFileDoesNotExist(
+                $tmp . '/reader-result',
+                'The check must block while a writer holds the backoff file mid-cycle'
+            );
+
+            // Writer completes its cycle: new state, then release.
+            $newState = [$key => [
+                'failures' => $threshold,
+                'failure_generation' => $threshold,
+                'next_allowed_time' => time() + 300,
+                'last_attempt' => time(),
+                'backoff_seconds' => 10,
+                'last_failure_reason' => 'mid-cycle rewrite',
+            ]];
+            $this->assertNotFalse(fwrite($lockFp, json_encode($newState, JSON_PRETTY_PRINT)));
+            $this->assertTrue(fflush($lockFp));
+            flock($lockFp, LOCK_UN);
+            fclose($lockFp);
+            $lockFp = null;
+
+            $this->waitForMarker($tmp . '/reader-result', 5000, 'Reader must finish once the writer releases');
+            $result = json_decode((string) file_get_contents($tmp . '/reader-result'), true);
+            $this->assertIsArray($result);
+            $this->assertTrue(
+                $result['skip'] ?? false,
+                'A blocked reader must see the completed write, not the empty file'
+            );
+            $this->assertSame('circuit_open', $result['reason'] ?? '');
+            $this->assertSame('mid-cycle rewrite', $result['last_failure_reason'] ?? null);
+
+            $status = proc_close($proc);
+            $proc = null;
+            $this->assertSame(0, $status, 'Reader must exit cleanly');
+        } finally {
+            // An assertion above can fail with the writer lock still held and
+            // the reader still blocked. Release and reap so no child is stuck
+            // on the lock when the marker directory goes.
+            if ($lockFp !== null) {
+                @flock($lockFp, LOCK_UN);
+                @fclose($lockFp);
+            }
+            if ($proc !== null) {
+                $status = proc_get_status($proc);
+                if ($status !== false && $status['running']) {
+                    proc_terminate($proc);
+                }
+                proc_close($proc);
+            }
+            $this->removeTree($tmp);
+            $this->cleanupBackoffKey($key);
+        }
+    }
+
+    /**
+     * Spawn a child that runs checkCircuitBreakerBase once against the given
+     * backoff file and writes the result to a marker.
+     *
+     * @return resource
+     */
+    private function spawnCheckChild(string $tmp, string $key)
+    {
+        $circuitBreakerPhp = dirname(__DIR__, 2) . '/lib/circuit-breaker.php';
+        $script = $tmp . '/child-check.php';
+        file_put_contents($script, <<<'PHP'
+<?php
+if (!defined('AVIATIONWX_LOG_DIR')) {
+    define('AVIATIONWX_LOG_DIR', sys_get_temp_dir() . '/aviationwx_test_logs');
+}
+require_once $argv[1];
+
+$key = $argv[2];
+$backoffFile = $argv[3];
+$markerDir = $argv[4];
+
+file_put_contents($markerDir . '/reader-started', (string) microtime(true));
+$result = checkCircuitBreakerBase($key, $backoffFile);
+file_put_contents($markerDir . '/reader-result', json_encode($result));
+exit(0);
+PHP);
+
+        $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+            . ' ' . escapeshellarg($circuitBreakerPhp)
+            . ' ' . escapeshellarg($key)
+            . ' ' . escapeshellarg($this->backoffFile)
+            . ' ' . escapeshellarg($tmp);
+
+        $env = [
+            'PATH' => getenv('PATH') !== false ? (string) getenv('PATH') : '/usr/local/bin:/usr/bin:/bin',
+            'HOME' => getenv('HOME') !== false ? (string) getenv('HOME') : '/tmp',
+            'APP_ENV' => 'testing',
+        ];
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['file', $tmp . '/reader.out', 'w'],
+            2 => ['file', $tmp . '/reader.err', 'w'],
+        ];
+        $pipes = [];
+        $proc = proc_open($cmd, $descriptors, $pipes, null, $env);
+        $this->assertIsResource($proc, 'Reader child must start');
+        fclose($pipes[0]);
+
+        return $proc;
+    }
+
+    private function waitForMarker(string $path, int $timeoutMs, string $message): void
+    {
+        $deadline = microtime(true) + $timeoutMs / 1000;
+        while (!file_exists($path)) {
+            if (microtime(true) > $deadline) {
+                $this->fail($message . " (marker never appeared: {$path})");
+            }
+            usleep(20000);
+        }
+        $this->assertFileExists($path, $message);
+    }
+
+    private function removeTree(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        foreach (scandir($dir) as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $dir . '/' . $entry;
+            is_dir($path) ? $this->removeTree($path) : @unlink($path);
+        }
+        @rmdir($dir);
+    }
 }
 
