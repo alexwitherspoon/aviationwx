@@ -1,18 +1,42 @@
 <?php
 /**
- * VRM API provider: fetches stats and BatterySummary, returns canonical station-power field arrays.
+ * VRM API provider: fetches stats and BatterySummary, returns canonical station-power field arrays
+ * plus rolling ring history buckets.
  *
  * Canonical energy fields are watt-hours. VRM /overallstats mixes Wh (solar_yield, consumption) with
  * kWh (Pc, Pb), so this provider normalizes everything to Wh on ingest.
  *
  * Airport page copy lives outside this module. Hour-based time-to-go strings parse to a whole-hour integer
  * string when the text includes an hours unit.
+ *
+ * Resilience: one VRM access_token is shared by every site on the account, so outbound calls
+ * coordinate through a shared token bucket keyed on the token fingerprint and one credential
+ * breaker (global_station_power_vrm_*). 429 responses get a single budget-aware in-flight
+ * retry; the raw token never appears in logs, breaker keys, or bucket paths.
  */
 
 declare(strict_types=1);
 
 require_once __DIR__ . '/../../constants.php';
 require_once __DIR__ . '/../../logger.php';
+require_once __DIR__ . '/../../cache-paths.php';
+require_once __DIR__ . '/../../weather-backoff-headers.php';
+require_once __DIR__ . '/../../circuit-breaker.php';
+require_once __DIR__ . '/../../upstream-rate-limit.php';
+require_once __DIR__ . '/../../worker-timeout.php';
+
+/**
+ * Thrown when a local skip decision stops the stats fetch before any request
+ * goes out: the shared VRM bucket stays empty within budget, or the credential
+ * breaker is open at the provider's entry check.
+ *
+ * These are skip decisions, not upstream failures: no request went out and no
+ * breaker failure is recorded. The worker catches this and exits 2 (skip)
+ * instead of counting the fetch as failed.
+ */
+class StationPowerVrmThrottledException extends \RuntimeException
+{
+}
 
 /**
  * VRM REST API (v2) integration for station power metrics.
@@ -31,8 +55,21 @@ final class VrmStationPowerProvider
      */
     private const STATS_INTERVAL_HOURLY = 'hours';
 
-    /** Minimum gap between stats GET and BatterySummary GET (Node-RED convention). */
-    private const MIN_REQUEST_SPACING_SECONDS = 5;
+    /**
+     * Shared-bucket and breaker keys. One VRM access_token serves every site on
+     * the account, so all coordination keys on the token fingerprint, never the
+     * installation id. The scope prefix keeps bucket paths clear of weather
+     * credential buckets. Raw token never appears in logs or file names.
+     */
+    private const RATE_LIMIT_FINGERPRINT_PROVIDER = 'station_power';
+    private const RATE_LIMIT_FINGERPRINT_SCOPE = 'vrm_access_token';
+    private const BREAKER_KEY_PREFIX = 'global_station_power_vrm_';
+
+    /** Poll gap when waiting on an empty shared bucket (30 RPM refills 0.5/s). */
+    private const SHARED_TOKEN_POLL_SECONDS = 2.0;
+
+    /** Seconds held back from the worker deadline so SIGALRM cannot fire mid-wait. */
+    private const SHARED_TOKEN_WAIT_RESERVE_SECONDS = 5;
 
     /** Stats query window must stay within API max for 15mins interval (31 days). */
     private const STATS_WINDOW_SECONDS = 172800; // 48 hours; enough for latest bucket and local day
@@ -43,6 +80,36 @@ final class VrmStationPowerProvider
      */
     private const KW_TO_W = 1000.0;
 
+    /**
+     * Stats bucket grid: 15 minutes. Query windows and ring buckets both align to
+     * this boundary, so every bucket ts a worker run can produce is a multiple of
+     * the grid regardless of when the run happens.
+     */
+    private const STATS_BUCKET_GRID_SECONDS = 900;
+
+    /**
+     * VRM attribute code to ring bucket field. One stats call collects all nine;
+     * a series that is absent or `false` (site without that hardware, e.g. Pc, Pb,
+     * or cRelay1) simply leaves its field null.
+     *
+     * Pc and Pb arrive in kW and convert to watts, same as the canonical snapshot.
+     * bp and PVP already arrive in watts (probed 2026-12-18: bp equals
+     * -consumption exactly at night; PVP tracks solar_yield during the day), so
+     * they are stored as reported. consumption and solar_yield are stored as
+     * reported too.
+     */
+    private const HISTORY_ATTRIBUTE_FIELDS = [
+        'bv' => 'bv',
+        'bs' => 'bs',
+        'bp' => 'bp',
+        'PVP' => 'pvp',
+        'Pc' => 'pc',
+        'Pb' => 'pb',
+        'consumption' => 'consumption',
+        'solar_yield' => 'solar_yield',
+        'cRelay1' => 'relay',
+    ];
+
     /** Default BatterySummary meta keys for voltage and TTG in widget `records.data`. */
     private const META_VOLTAGE = 47;
 
@@ -52,6 +119,16 @@ final class VrmStationPowerProvider
      * Volts strictly below this value satisfy the suspect-bank-voltage branch that requests /diagnostics.
      */
     private const BATTERY_BANK_VOLTS_SUSPECT_MAX = 10.0;
+
+    /**
+     * Credential-breaker failures this fetch has recorded so far. Reset when a
+     * fetch starts, read when it records success, so the success record can tell
+     * its own 429s (safe to clear) from a different worker's failure recorded
+     * mid-flight (must survive). One worker process handles one fetch, so a
+     * static counter is fetch-scoped in practice; it is reset before any request
+     * goes out and only ever read on the success path.
+     */
+    private static int $credentialFailuresThisFetch = 0;
 
     /**
      * Normalize decoded stats JSON (+ optional widget JSON) into canonical station-power fields.
@@ -112,11 +189,39 @@ final class VrmStationPowerProvider
     /**
      * Fetch from VRM and return canonical array, or null on hard failure (caller retains prior cache).
      *
+     * Snapshot-only view; delegates to fetchWithHistory and drops the ring buckets.
+     *
      * @param array<string,mixed> $vrmConfig Keys: installation_id (int), access_token (string)
      * @param string|null $airportTimezone PHP timezone id for local-calendar-day energy (e.g. America/Boise); UTC if null/invalid
      * @return array<string,mixed>|null
+     * @throws StationPowerVrmThrottledException propagates from fetchWithHistory on a local rate-limit throttle
      */
     public static function fetchCanonical(array $vrmConfig, ?string $airportTimezone = null): ?array
+    {
+        $result = self::fetchWithHistory($vrmConfig, $airportTimezone);
+        return $result === null ? null : $result['canonical'];
+    }
+
+    /**
+     * Fetch from VRM and return the canonical snapshot plus rolling ring history buckets,
+     * or null on hard failure (caller retains prior cache and prior ring).
+     *
+     * One stats call feeds both: the 15-minute response carries all nine ring attributes,
+     * grid-aligned so every bucket ts is a multiple of STATS_BUCKET_GRID_SECONDS. The
+     * 48h window is deliberately wider than retention: a missed worker run self-heals
+     * from the next run's window. Do not narrow it.
+     *
+     * A local throttle decision is not a hard failure: when the shared bucket
+     * stays empty within budget, or the credential breaker is open, the stats
+     * call is skipped and this throws, so the worker can exit 2 (skip) instead
+     * of logging an upstream failure.
+     *
+     * @param array<string,mixed> $vrmConfig Keys: installation_id (int), access_token (string)
+     * @param string|null $airportTimezone PHP timezone id for local-calendar-day energy (e.g. America/Boise); UTC if null/invalid
+     * @return array{canonical: array<string,mixed>, history_buckets: array<int,array<string,mixed>>, installation_id: int}|null
+     * @throws StationPowerVrmThrottledException when the credential breaker is open or the shared rate-limit bucket stays empty within budget
+     */
+    public static function fetchWithHistory(array $vrmConfig, ?string $airportTimezone = null): ?array
     {
         $id = isset($vrmConfig['installation_id']) ? (int) $vrmConfig['installation_id'] : 0;
         $token = isset($vrmConfig['access_token']) && is_string($vrmConfig['access_token'])
@@ -127,11 +232,52 @@ final class VrmStationPowerProvider
             return null;
         }
 
-        $end = time();
+        $fingerprint = self::vrmCredentialFingerprint($token);
+
+        // Credential breaker: a hot or failing token pauses every site on the
+        // account together. Checked before any HTTP call. An open breaker is a
+        // provider signal, so the provider says so by throwing instead of
+        // returning null: the worker exits 2 (skip) rather than counting a
+        // fetch failure. No request went out.
+        $breaker = checkCircuitBreakerBase(self::vrmSharedBreakerKey($token), CACHE_BACKOFF_FILE);
+        // Baseline for the guarded success reset at the end of the fetch: the
+        // failure generation now, plus whatever this fetch records itself, is
+        // the most a successful fetch may clear. A higher generation means
+        // another worker's failure landed mid-flight and must survive. The
+        // generation never resets, so it stays true even when an intervening
+        // success clears the raw count back below this baseline.
+        $startGeneration = (int) ($breaker['failure_generation'] ?? 0);
+        self::$credentialFailuresThisFetch = 0;
+        if ($breaker['skip']) {
+            aviationwx_log('warning', 'station_power vrm: credential circuit open, skipping fetch', [
+                'installation_id' => $id,
+                'credential_fingerprint_prefix' => substr($fingerprint, 0, 8),
+                'breaker_backoff_remaining' => (int) $breaker['backoff_remaining'],
+            ], 'app');
+            throw new StationPowerVrmThrottledException('VRM credential breaker open before stats fetch');
+        }
+
+        $end = self::alignToBucketGrid(time());
         $start = $end - self::STATS_WINDOW_SECONDS;
         $statsUrl = self::buildStatsUrl($id, $start, $end, self::STATS_INTERVAL_15MIN);
-        [$code, $body] = self::httpGet($statsUrl, $token);
+
+        // Stats hard-fails the fetch, so the 429 retry budget reserves all four
+        // calls that can follow it (widget, overallstats, conditional
+        // diagnostics, hourly).
+        [$code, $body, , $attempted] = self::httpGetRateLimited($statsUrl, $token, 'stats', 4);
+        if (!$attempted) {
+            // No request went out and no breaker failure is recorded. Two
+            // causes, both local throttle decisions: the shared bucket stayed
+            // empty within budget, or another worker opened the credential
+            // breaker after the token was taken. Either way the worker exits
+            // 2 (skip), not an upstream failure. Only stats throws; secondary
+            // calls degrade to null and let the fetch finish.
+            throw new StationPowerVrmThrottledException('shared VRM throttle: rate-limit bucket empty or credential breaker open');
+        }
         if ($code !== HTTP_STATUS_OK || $body === null || $body === '') {
+            // 429 failures are already recorded against the credential breaker
+            // inside httpGetRateLimited. Per-site failures (5xx, network, bad
+            // iid) must not open the shared credential breaker, so they log only.
             aviationwx_log('warning', 'station_power vrm: stats request failed', [
                 'http_code' => $code,
                 'installation_id' => $id,
@@ -144,12 +290,10 @@ final class VrmStationPowerProvider
             return null;
         }
 
-        sleep(self::MIN_REQUEST_SPACING_SECONDS);
-
         $widgetUrl = self::API_BASE . '/installations/' . $id . '/widgets/BatterySummary';
-        [$wCode, $wBody] = self::httpGet($widgetUrl, $token);
+        [$wCode, $wBody, , $wAttempted] = self::httpGetRateLimited($widgetUrl, $token, 'BatterySummary widget', 3);
         $widgetJson = null;
-        if ($wCode === HTTP_STATUS_OK && $wBody !== null && $wBody !== '') {
+        if ($wAttempted && $wCode === HTTP_STATUS_OK && $wBody !== null && $wBody !== '') {
             $decoded = json_decode($wBody, true);
             if (is_array($decoded)) {
                 $widgetJson = $decoded;
@@ -160,17 +304,15 @@ final class VrmStationPowerProvider
             }
         } else {
             aviationwx_log('warning', 'station_power vrm: BatterySummary widget request failed', [
-                'http_code' => $wCode,
+                'http_code' => $wAttempted ? $wCode : 'no-request',
                 'installation_id' => $id,
             ], 'app');
         }
 
-        sleep(self::MIN_REQUEST_SPACING_SECONDS);
-
         $overallUrl = self::buildOverallstatsUrl($id);
-        [$oCode, $oBody] = self::httpGet($overallUrl, $token);
+        [$oCode, $oBody, , $oAttempted] = self::httpGetRateLimited($overallUrl, $token, 'overallstats', 2);
         $overallJson = null;
-        if ($oCode === HTTP_STATUS_OK && $oBody !== null && $oBody !== '') {
+        if ($oAttempted && $oCode === HTTP_STATUS_OK && $oBody !== null && $oBody !== '') {
             $decodedOverall = json_decode($oBody, true);
             $overallJson = is_array($decodedOverall) ? $decodedOverall : null;
         }
@@ -188,11 +330,11 @@ final class VrmStationPowerProvider
             || $bvCanon === null || !is_numeric($bvCanon)
             || $suspectBankVolts;
         if ($needsDiagnostics) {
-            sleep(self::MIN_REQUEST_SPACING_SECONDS);
+            // Diagnostics degrades gracefully; one call (hourly) remains after it.
             $diagUrl = self::buildDiagnosticsUrl($id);
-            [$dCode, $dBody] = self::httpGet($diagUrl, $token);
+            [$dCode, $dBody, , $dAttempted] = self::httpGetRateLimited($diagUrl, $token, 'diagnostics', 1);
             $diagJson = null;
-            if ($dCode === HTTP_STATUS_OK && $dBody !== null && $dBody !== '') {
+            if ($dAttempted && $dCode === HTTP_STATUS_OK && $dBody !== null && $dBody !== '') {
                 $decodedDiag = json_decode($dBody, true);
                 if (is_array($decodedDiag)) {
                     $diagJson = $decodedDiag;
@@ -203,19 +345,17 @@ final class VrmStationPowerProvider
                 }
             } else {
                 aviationwx_log('warning', 'station_power vrm: diagnostics request failed', [
-                    'http_code' => $dCode,
+                    'http_code' => $dAttempted ? $dCode : 'no-request',
                     'installation_id' => $id,
                 ], 'app');
             }
             $canonical = self::mergeDiagnosticsBatteryFields($canonical, $diagJson);
         }
 
-        sleep(self::MIN_REQUEST_SPACING_SECONDS);
-
         $hourlyUrl = self::buildStatsUrl($id, $start, $end, self::STATS_INTERVAL_HOURLY);
-        [$hCode, $hBody] = self::httpGet($hourlyUrl, $token);
+        [$hCode, $hBody, , $hAttempted] = self::httpGetRateLimited($hourlyUrl, $token, 'hourly stats', 0);
         $hourlyJson = null;
-        if ($hCode === HTTP_STATUS_OK && $hBody !== null && $hBody !== '') {
+        if ($hAttempted && $hCode === HTTP_STATUS_OK && $hBody !== null && $hBody !== '') {
             $decodedHourly = json_decode($hBody, true);
             if (is_array($decodedHourly)) {
                 $hourlyJson = $decodedHourly;
@@ -226,7 +366,7 @@ final class VrmStationPowerProvider
             }
         } else {
             aviationwx_log('warning', 'station_power vrm: hourly stats request failed', [
-                'http_code' => $hCode,
+                'http_code' => $hAttempted ? $hCode : 'no-request',
                 'installation_id' => $id,
             ], 'app');
         }
@@ -239,7 +379,416 @@ final class VrmStationPowerProvider
                 : null;
         }
 
-        return $merged;
+        $statsRecords = isset($statsJson['records']) && is_array($statsJson['records'])
+            ? $statsJson['records']
+            : [];
+
+        self::recordVrmCredentialSuccess($token, $startGeneration);
+
+        return [
+            'canonical' => $merged,
+            'history_buckets' => self::normalizeHistoryBuckets($statsRecords, $start, $end),
+            'installation_id' => $id,
+        ];
+    }
+
+    // ------------------------------------------------------------------
+    // Resilience at the credential boundary
+    //
+    // One VRM access_token serves every site on the account, so all
+    // coordination keys on the token fingerprint: a shared token bucket
+    // (cross-process, file-backed) and one credential breaker. The raw
+    // token never reaches logs, breaker keys, or bucket paths.
+    // ------------------------------------------------------------------
+
+    /**
+     * Fingerprint for the shared VRM credential bucket and breaker.
+     *
+     * Scoped fingerprint under its own canonical prefix, so bucket paths
+     * never collide with weather credential buckets.
+     */
+    private static function vrmCredentialFingerprint(string $token): string
+    {
+        return upstreamRateFingerprintForScope(
+            self::RATE_LIMIT_FINGERPRINT_PROVIDER,
+            self::RATE_LIMIT_FINGERPRINT_SCOPE,
+            ['access_token' => $token],
+            ['access_token']
+        );
+    }
+
+    private static function vrmSharedBreakerKey(string $token): string
+    {
+        return self::BREAKER_KEY_PREFIX . self::vrmCredentialFingerprint($token);
+    }
+
+    /**
+     * Whether the shared VRM credential breaker is open.
+     *
+     * Public so the worker script can exit 2 (skip) before any HTTP call;
+     * fetchWithHistory checks the same state as defense in depth.
+     */
+    public static function isCredentialBreakerOpen(string $token): bool
+    {
+        $breaker = checkCircuitBreakerBase(self::vrmSharedBreakerKey($token), CACHE_BACKOFF_FILE);
+
+        return !empty($breaker['skip']);
+    }
+
+    private static function recordVrmCredentialFailure(string $token, ?int $httpCode, array $headers, string $reason): void
+    {
+        // Counted so the guarded success reset at the end of the fetch knows
+        // which failures are this fetch's own and may be cleared.
+        self::$credentialFailuresThisFetch++;
+        recordCircuitBreakerFailureBase(
+            self::vrmSharedBreakerKey($token),
+            CACHE_BACKOFF_FILE,
+            'transient',
+            $httpCode,
+            $reason,
+            $headers === [] ? null : $headers
+        );
+    }
+
+    /**
+     * Record credential success with a guarded reset.
+     *
+     * $startGeneration is the breaker failure generation captured when the
+     * fetch began. The reset only clears failures up to $startGeneration plus
+     * the ones this fetch recorded itself; a higher current generation means
+     * another worker's failure landed mid-flight and must survive. The
+     * generation never resets, so it stays true even when an intervening
+     * success clears the raw count back below this baseline.
+     */
+    private static function recordVrmCredentialSuccess(string $token, int $startGeneration): void
+    {
+        recordCircuitBreakerSuccessBase(
+            self::vrmSharedBreakerKey($token),
+            CACHE_BACKOFF_FILE,
+            $startGeneration + self::$credentialFailuresThisFetch
+        );
+    }
+
+    /**
+     * One rate-limited VRM GET with a budget-aware 429 retry.
+     *
+     * $callsRemaining is how many calls can still follow this one in the
+     * worst case; the 429 retry only proceeds when the wait, the retry call
+     * itself, the calls that can still follow, and the reserve all fit
+     * inside the remaining worker budget.
+     *
+     * @return array{int, string|null, array<string, string>, bool} code, body,
+     *   lowercase headers, attempted. attempted=false means no request went
+     *   out: either the shared bucket stayed empty within budget, or the
+     *   credential breaker was found open after the token was taken. No
+     *   breaker failure is recorded either way; both are local throttle
+     *   decisions.
+     */
+    private static function httpGetRateLimited(string $url, string $token, string $label, int $callsRemaining): array
+    {
+        if (!self::acquireSharedVrmToken($token, $label, $callsRemaining)) {
+            return [0, null, [], false];
+        }
+
+        // The entry breaker check and this send are not atomic: a parallel
+        // worker can open the shared credential breaker in between (a 429
+        // from another site on the same token). Re-check before sending so a
+        // token taken after the breaker opened does not slip past the
+        // cooldown. No request goes out, so this stays a local throttle
+        // decision (attempted=false, no failure recorded).
+        if (self::isCredentialBreakerOpen($token)) {
+            return [0, null, [], false];
+        }
+
+        [$code, $body, $headers] = self::performVrmHttpGet($url, $token);
+
+        if ($code === HTTP_STATUS_TOO_MANY_REQUESTS) {
+            $wait = self::vrm429RetryWaitSeconds($headers);
+            // A null wait means the upstream hint exceeds the in-flight retry
+            // cap; retrying sooner would just earn another 429.
+            if ($wait !== null && self::vrm429RetryBudgetFits($wait, $callsRemaining)) {
+                self::vrmSleep($wait);
+                // The retry is a real outbound request; take another token so
+                // it cannot sneak past the shared bucket, and re-check the
+                // breaker: the wait is a window for another worker to open
+                // it. Skip the retry send if it did; the 429 already taken is
+                // still recorded below.
+                if (self::acquireSharedVrmToken($token, $label . ' retry', $callsRemaining)
+                    && !self::isCredentialBreakerOpen($token)) {
+                    [$retryCode, $retryBody, $retryHeaders] = self::performVrmHttpGet($url, $token);
+                    if ($retryCode !== HTTP_STATUS_TOO_MANY_REQUESTS) {
+                        return [$retryCode, $retryBody, $retryHeaders, true];
+                    }
+                    $code = $retryCode;
+                    $body = $retryBody;
+                    $headers = $retryHeaders;
+                }
+            }
+            // Retry skipped (hint over cap or budget, no budget fit, breaker
+            // opened during the wait, or the retry was also rate limited):
+            // record one credential failure. This only counts toward the
+            // breaker when the fetch fails on this call; a secondary call lets
+            // the fetch finish, and the success record at the end resets the
+            // breaker, because a completed fetch means the token works.
+            self::recordVrmCredentialFailure($token, $code, $headers, $label . ' rate limited');
+        }
+
+        return [$code, $body, $headers, true];
+    }
+
+    /**
+     * One shared-bucket take, with fail-open pacing.
+     *
+     * When the bucket's state cannot be persisted the rate limiter fails
+     * open: the take is allowed but no token is consumed, so nothing paces
+     * calls. While that is broken, sleep the pre-bucket fixed spacing so
+     * calls keep their gap instead of running back to back. The limiter has
+     * already logged the fail-open; no second log here.
+     */
+    private static function takeSharedVrmToken(string $fingerprint): bool
+    {
+        $consumed = false;
+        if (!upstreamRateTryTake(
+            $fingerprint,
+            STATION_POWER_VRM_SHARED_RPM,
+            STATION_POWER_VRM_SHARED_BURST,
+            self::vrmNow(),
+            $consumed
+        )) {
+            return false;
+        }
+
+        if (!$consumed) {
+            self::vrmSleep(STATION_POWER_VRM_FAIL_OPEN_SPACING_SECONDS);
+        }
+
+        return true;
+    }
+
+    /**
+     * Acquire one token from the shared credential bucket, waiting only as
+     * long as the worker budget allows. Returns false when the bucket stays
+     * empty within budget; the caller must not send the request.
+     */
+    private static function acquireSharedVrmToken(string $token, string $label, int $callsRemaining): bool
+    {
+        $fingerprint = self::vrmCredentialFingerprint($token);
+
+        if (self::takeSharedVrmToken($fingerprint)) {
+            return true;
+        }
+
+        $budget = self::vrmWaitBudgetSeconds($callsRemaining);
+        if ($budget <= 0.0) {
+            aviationwx_log('warning', 'station_power vrm: shared token bucket empty, skipping request', [
+                'label' => $label,
+                'calls_remaining' => $callsRemaining,
+                'credential_fingerprint_prefix' => substr($fingerprint, 0, 8),
+            ], 'app');
+
+            return false;
+        }
+
+        // Constant deadline per iteration is intentional: the budget comes
+        // from the shared token bucket (vrmWaitBudgetSeconds), a fixed
+        // quantity for this request. Retrying the same call uses the same
+        // budget on every attempt.
+        $deadline = self::vrmNow() + $budget;
+        while (true) {
+            $sleepSeconds = self::sharedTokenPollSleepSeconds($deadline - self::vrmNow());
+            if ($sleepSeconds <= 0) {
+                break;
+            }
+            self::vrmSleep($sleepSeconds);
+            // Real sleeps can run a hair long. Recheck before taking so no
+            // request is permitted past the wait deadline.
+            if (self::vrmNow() >= $deadline) {
+                break;
+            }
+            if (self::takeSharedVrmToken($fingerprint)) {
+                return true;
+            }
+        }
+        aviationwx_log('warning', 'station_power vrm: shared token bucket still empty after wait, skipping request', [
+            'label' => $label,
+            'waited_seconds' => $budget,
+            'credential_fingerprint_prefix' => substr($fingerprint, 0, 8),
+        ], 'app');
+
+        return false;
+    }
+
+    /**
+     * Whole seconds this poll may sleep, or 0 to stop waiting.
+     *
+     * Truncates to whole seconds, never rounds up, so a sleep always ends at
+     * or before the deadline. A sub-second remainder stops instead: sleeping
+     * a full second on a 0.4s remainder would carry the wait past the
+     * deadline it is meant to respect. Whole seconds also keep the
+     * skipped-sleep seam advancing the fake clock in whole seconds, so a
+     * zero-length wait cannot stall a test loop.
+     */
+    private static function sharedTokenPollSleepSeconds(float $remaining): int
+    {
+        if ($remaining < 1.0) {
+            return 0;
+        }
+
+        return (int) min(self::SHARED_TOKEN_POLL_SECONDS, $remaining);
+    }
+
+    /**
+     * Seconds we may wait on an empty shared bucket.
+     *
+     * With a worker timeout: remaining time minus the reserve, and the worst
+     * case for the call this budget gates plus the calls that can still
+     * follow it (CURL_TIMEOUT plus the fail-open spacing each). Without one
+     * (manual run, tests): the absolute cap.
+     */
+    private static function vrmWaitBudgetSeconds(int $callsRemaining): float
+    {
+        $remaining = getWorkerTimeRemaining();
+        if ($remaining === PHP_INT_MAX) {
+            return (float) STATION_POWER_VRM_TOKEN_WAIT_MAX_SECONDS;
+        }
+
+        // +1 covers the call this budget gates, on top of the calls that can
+        // still follow it. Each may also pay the fail-open spacing: when the
+        // limiter cannot persist, every take sleeps that gap before the
+        // request goes out. Reserving it too keeps a degraded run inside the
+        // worker timeout instead of dying on SIGALRM.
+        $budget = (float) $remaining - self::SHARED_TOKEN_WAIT_RESERVE_SECONDS
+            - ($callsRemaining + 1) * (CURL_TIMEOUT + STATION_POWER_VRM_FAIL_OPEN_SPACING_SECONDS);
+
+        return max(0.0, $budget);
+    }
+
+    /**
+     * 429 retry wait: upstream hint when present, breaker default otherwise.
+     * A hint over the in-flight retry maximum returns null: retrying before the
+     * upstream delay expires just earns another 429. The cap decides whether a
+     * retry is allowed, not a shortened wait for it.
+     *
+     * @return int|null Seconds to wait, or null to skip the retry
+     */
+    private static function vrm429RetryWaitSeconds(array $headers): ?int
+    {
+        $hint = weatherBackoffOverrideSeconds(HTTP_STATUS_TOO_MANY_REQUESTS, $headers);
+        if ($hint !== null) {
+            if ($hint > STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS) {
+                return null;
+            }
+
+            return $hint;
+        }
+
+        return BACKOFF_BASE_RATE_LIMIT;
+    }
+
+    /**
+     * Whether a 429 in-flight retry fits the remaining worker budget:
+     * wait plus the retry call itself plus the calls that can still follow it
+     * (CURL_TIMEOUT plus the fail-open spacing each) plus the SIGALRM reserve
+     * must fit inside getWorkerTimeRemaining(). Without a configured worker
+     * timeout, the wait is capped at the retry maximum.
+     *
+     * Public pure function: the budget math is load bearing (a retry that
+     * overruns the worker dies on SIGALRM mid-request), so tests pin it
+     * directly by setting the worker timeout globals.
+     */
+    public static function vrm429RetryBudgetFits(int $waitSeconds, int $callsRemaining): bool
+    {
+        $remaining = getWorkerTimeRemaining();
+        if ($remaining === PHP_INT_MAX) {
+            return $waitSeconds <= STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS;
+        }
+
+        // +1 covers the retry call itself, on top of the calls that can
+        // still follow it. Each may also pay the fail-open spacing while
+        // the limiter cannot persist, so reserve that too.
+        $budget = $remaining - self::SHARED_TOKEN_WAIT_RESERVE_SECONDS
+            - ($callsRemaining + 1) * (CURL_TIMEOUT + STATION_POWER_VRM_FAIL_OPEN_SPACING_SECONDS);
+
+        return $waitSeconds <= $budget;
+    }
+
+    /**
+     * Monotonic clock for bucket waits. Tests pin $GLOBALS['stationPowerTestNow'];
+     * with $GLOBALS['stationPowerTestSkipSleep'] the skipped sleep seconds keep
+     * the clock advancing so wait loops terminate deterministically.
+     */
+    private static function vrmNow(): float
+    {
+        if (isset($GLOBALS['stationPowerTestNow']) && is_numeric($GLOBALS['stationPowerTestNow'])) {
+            return (float) $GLOBALS['stationPowerTestNow'];
+        }
+
+        return microtime(true) + (float) ($GLOBALS['stationPowerTestSleepAccumulatedSeconds'] ?? 0);
+    }
+
+    private static function vrmSleep(int $seconds): void
+    {
+        if ($seconds <= 0) {
+            return;
+        }
+
+        if (!empty($GLOBALS['stationPowerTestSkipSleep'])) {
+            $GLOBALS['stationPowerTestSleepAccumulatedSeconds'] = (int) ($GLOBALS['stationPowerTestSleepAccumulatedSeconds'] ?? 0) + $seconds;
+            if (isset($GLOBALS['stationPowerTestNow'])) {
+                $GLOBALS['stationPowerTestNow'] = (float) $GLOBALS['stationPowerTestNow'] + $seconds;
+            }
+
+            return;
+        }
+
+        sleep($seconds);
+    }
+
+    /**
+     * One VRM GET with response header capture (HEADERFUNCTION collects into
+     * lowercase-keyed headers for breaker backoff hints). Overridable in
+     * tests via $GLOBALS['stationPowerTestVrmHttpGetHandler'].
+     *
+     * @return array{int, string|null, array<string, string>} code, body, headers
+     */
+    private static function performVrmHttpGet(string $url, string $token): array
+    {
+        if (isset($GLOBALS['stationPowerTestVrmHttpGetHandler']) && is_callable($GLOBALS['stationPowerTestVrmHttpGetHandler'])) {
+            $result = ($GLOBALS['stationPowerTestVrmHttpGetHandler'])($url, $token);
+            if (!is_array($result)) {
+                return [0, null, []];
+            }
+
+            return [
+                (int) ($result['http_code'] ?? 0),
+                isset($result['body']) && $result['body'] !== false ? (string) $result['body'] : null,
+                is_array($result['headers'] ?? null) ? $result['headers'] : [],
+            ];
+        }
+
+        $headers = [];
+        $ch = curl_init();
+        curl_setopt_array($ch, [
+            CURLOPT_URL => $url,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => CURL_CONNECT_TIMEOUT,
+            CURLOPT_TIMEOUT => CURL_TIMEOUT,
+            CURLOPT_HTTPHEADER => [
+                'Accept: application/json',
+                'X-Authorization: Token ' . $token,
+            ],
+            CURLOPT_HEADERFUNCTION => static function ($ch, $line) use (&$headers): int {
+                return circuitBreakerCollectCurlHeaderLine($headers, $line);
+            },
+        ]);
+        $body = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        if ($body === false) {
+            $body = null;
+        }
+        curl_close($ch);
+
+        return [$code, $body, $headers];
     }
 
     /**
@@ -452,8 +1001,8 @@ final class VrmStationPowerProvider
             if ($ts < $windowStartMs || $ts > $windowEndMs) {
                 continue;
             }
-            $idx = count($row) >= 4 ? 3 : 1;
-            $p = $row[$idx] ?? null;
+            // Primary (average) power is index 1 in both row shapes.
+            $p = $row[1] ?? null;
             if (!is_numeric($p)) {
                 continue;
             }
@@ -461,10 +1010,17 @@ final class VrmStationPowerProvider
             if ($valuesAreKw) {
                 $pW *= self::KW_TO_W;
             }
+            // Skip non-finite rows: 1e400 parses numeric but casts to INF, and a
+            // near-max value scaled by kW_TO_W can overflow. INF is not
+            // json_encode-able and would fail the cache write, so it is no data.
+            if (!is_finite($pW)) {
+                continue;
+            }
             $sum += $pW * $bucketHours;
             $any = true;
         }
-        return $any ? $sum : null;
+        // The running sum can overflow to INF even when every row is finite.
+        return $any && is_finite($sum) ? $sum : null;
     }
 
     /**
@@ -485,18 +1041,37 @@ final class VrmStationPowerProvider
         } elseif (isset($overallJson['records']['today']['totals']) && is_array($overallJson['records']['today']['totals'])) {
             $totals = $overallJson['records']['today']['totals'];
         }
+        // Intentional: $overallJson is only set after a successful (HTTP 200)
+        // overallstats decode, so a missing totals block here means a response
+        // shape change, not a throttled or rate-limited call. The breaker only
+        // records 429s; this path stays silent and yields no energy data.
         if ($totals === null) {
             return [null, null];
         }
 
         $solarWh = null;
-        if (isset($totals['solar_yield']) && is_numeric($totals['solar_yield'])) {
+        // A solar_yield that is present but non-finite (1e400 casts to INF) falls
+        // through to the Pc/Pb sum instead of masking it. The sum below discards a
+        // non-finite contribution rather than losing the whole reading.
+        if (
+            isset($totals['solar_yield'])
+            && is_numeric($totals['solar_yield'])
+            && is_finite((float) $totals['solar_yield'])
+        ) {
             $solarWh = (float) $totals['solar_yield'];
         } elseif (
             (isset($totals['Pc']) && is_numeric($totals['Pc']))
             || (isset($totals['Pb']) && is_numeric($totals['Pb']))
         ) {
-            $solarWh = ((float) ($totals['Pc'] ?? 0.0) + (float) ($totals['Pb'] ?? 0.0)) * self::KW_TO_W;
+            // Convert Pc and Pb separately so a non-finite value in one is
+            // discarded without taking the other's contribution down with it.
+            $pcW = self::solarKwToWatts(
+                isset($totals['Pc']) && is_numeric($totals['Pc']) ? (float) $totals['Pc'] : null
+            );
+            $pbW = self::solarKwToWatts(
+                isset($totals['Pb']) && is_numeric($totals['Pb']) ? (float) $totals['Pb'] : null
+            );
+            $solarWh = self::sumOptionalWatts($pcW, $pbW);
         }
 
         $loadWh = null;
@@ -504,12 +1079,23 @@ final class VrmStationPowerProvider
             $loadWh = (float) $totals['consumption'];
         }
 
+        // Non-finite totals (1e400 parses numeric but casts to INF) are not
+        // json_encode-able and would fail the cache write. Treat as no data.
+        if ($solarWh !== null && !is_finite($solarWh)) {
+            $solarWh = null;
+        }
+        if ($loadWh !== null && !is_finite($loadWh)) {
+            $loadWh = null;
+        }
+
         return [$solarWh, $loadWh];
     }
 
     /**
-     * Primary value from the last bucket row. VRM stats rows use `[timestamp_ms, min, max, avg]`; index 3 is
-     * the primary value when four or more elements exist, otherwise index 1.
+     * Primary value from the last bucket row. VRM stats four-element rows are
+     * `[timestamp_ms, avg, min, max]` and two-element rows are `[timestamp_ms, value]`;
+     * the primary (average) value is index 1 in both shapes. Confirmed against live
+     * VRM data across all six sites (2026-12-19).
      *
      * @param array<int,mixed>|null $rows Series rows from VRM stats
      */
@@ -522,12 +1108,239 @@ final class VrmStationPowerProvider
         if (!is_array($last) || count($last) < 2) {
             return null;
         }
-        $idx = count($last) >= 4 ? 3 : 1;
-        $v = $last[$idx] ?? null;
+        $v = $last[1] ?? null;
         if (!is_numeric($v)) {
             return null;
         }
-        return (float) $v;
+        $f = (float) $v;
+        // Same non-finite defense as the ring: a value like 1e400 parses as
+        // numeric but casts to float INF, which is not json_encode-able and
+        // would fail the whole cache write. Non-finite is no data.
+        if (!is_finite($f)) {
+            return null;
+        }
+        return $f;
+    }
+
+    /**
+     * Floor a Unix timestamp to the stats bucket grid. Query windows use this so every
+     * bucket ts a run can produce is grid-aligned regardless of when the worker runs.
+     *
+     * @param int $timestamp Unix seconds
+     * @return int Aligned Unix seconds, less than or equal to the input
+     */
+    public static function alignToBucketGrid(int $timestamp): int
+    {
+        return (int) (floor($timestamp / self::STATS_BUCKET_GRID_SECONDS) * self::STATS_BUCKET_GRID_SECONDS);
+    }
+
+    /**
+     * Normalize one 15-minute stats response's records into ring history buckets.
+     *
+     * Observed VRM row shapes: `[ts_ms, avg, min, max]` (four elements) and `[ts_ms, value]`
+     * (two elements, value is avg, no min/max). The four-element order is empirical: real
+     * rows satisfy min <= avg <= max only in this arrangement (e.g. a sag bucket reading
+     * [ts, 24.50375, 9.81, 26.63]), confirmed against live data 2026-12-19.
+     * Series may be `false` on sites without that hardware; those fields stay null.
+     *
+     * Bucket ts is floored to the stats grid, so rows from different attributes merge on
+     * the same key. Attributes with fewer rows simply leave their field null; a bucket is
+     * never zero-filled. Unexpected row lengths other than four are treated as
+     * single-value rows; malformed rows are skipped.
+     *
+     * @param array<string,mixed> $records records.* from the 15-minute stats response
+     * @param int $windowStart Unix seconds of the query start (inclusive)
+     * @param int $windowEnd Unix seconds of the query end (inclusive)
+     * @return array<int,array<string,mixed>> Buckets sorted by ts ascending, each with keys
+     *         ts, bv, bs, bp, pvp, pc, pb, consumption, solar_yield, relay; every attribute
+     *         field is {avg, min, max} (floats or nulls) or null when the attribute reported
+     *         nothing in that window. Rows whose timestamp is non-finite or outside
+     *         [$windowStart, $windowEnd] are rejected before casting and flooring.
+     */
+    public static function normalizeHistoryBuckets(array $records, int $windowStart, int $windowEnd): array
+    {
+        /** @var array<int,array<string,array{avg: float|null, min: float|null, max: float|null, count: int}>> $byTs */
+        $byTs = [];
+
+        foreach (self::HISTORY_ATTRIBUTE_FIELDS as $attr => $field) {
+            $rows = $records[$attr] ?? null;
+            if (!is_array($rows)) {
+                // Absent or false series: field stays null everywhere.
+                continue;
+            }
+
+            // Pc and Pb arrive in kW; the ring stores watts like the canonical snapshot.
+            $convertKw = $field === 'pc' || $field === 'pb';
+
+            foreach ($rows as $row) {
+                if (!is_array($row) || count($row) < 2) {
+                    continue;
+                }
+                if (!isset($row[0]) || !is_numeric($row[0])) {
+                    continue;
+                }
+
+                $tsSeconds = (float) $row[0] / 1000;
+                // A numeric timestamp can still be nonsense: 1e21 ms parses
+                // fine but lands a bucket eons past the requested window, and
+                // a value that overflows float becomes INF. Reject non-finite
+                // or out-of-window rows before the cast and floor, so no
+                // phantom bucket reaches the ring.
+                if (!is_finite($tsSeconds) || $tsSeconds < $windowStart || $tsSeconds > $windowEnd) {
+                    continue;
+                }
+
+                $ts = self::alignToBucketGrid((int) $tsSeconds);
+                $avg = self::historyRowValue($row[1], $convertKw);
+                // Only the documented four-element shape carries min/max at
+                // positions 2 and 3. Every other length (two, three, five, ...)
+                // is a single-value row: avg at index 1, no min/max.
+                $min = count($row) === 4 ? self::historyRowValue($row[2], $convertKw) : null;
+                $max = count($row) === 4 ? self::historyRowValue($row[3], $convertKw) : null;
+
+                // A row that reported nothing numeric is no data for this field,
+                // same as an absent series. Never fabricate or zero-fill.
+                if ($avg === null && $min === null && $max === null) {
+                    continue;
+                }
+
+                // count tracks how many avg samples are merged into this field so
+                // duplicate rows weight their averages by sample count. A row with
+                // a null avg contributes no sample to the average.
+                $incoming = ['avg' => $avg, 'min' => $min, 'max' => $max, 'count' => $avg !== null ? 1 : 0];
+                $byTs[$ts][$field] = self::mergeHistoryBucketStats(
+                    $byTs[$ts][$field] ?? null,
+                    $incoming
+                );
+            }
+        }
+
+        if ($byTs === []) {
+            return [];
+        }
+
+        ksort($byTs, SORT_NUMERIC);
+
+        $fieldOrder = array_values(self::HISTORY_ATTRIBUTE_FIELDS);
+        $buckets = [];
+        foreach ($byTs as $ts => $fields) {
+            $bucket = ['ts' => $ts];
+            foreach ($fieldOrder as $field) {
+                $stats = $fields[$field] ?? null;
+                // Strip the internal sample count; the ring stores {avg, min, max} only.
+                $bucket[$field] = $stats === null ? null : [
+                    'avg' => $stats['avg'],
+                    'min' => $stats['min'],
+                    'max' => $stats['max'],
+                ];
+            }
+            $buckets[] = $bucket;
+        }
+
+        return $buckets;
+    }
+
+    /**
+     * One numeric stat from a row element. JSON `false`, null, and non-numeric values are
+     * null; kW values convert to watts when the attribute arrives in kW.
+     *
+     * @param mixed $v Raw row element
+     * @param bool $convertKw True when the attribute arrives in kW and the ring stores watts
+     * @return float|null
+     */
+    private static function historyRowValue($v, bool $convertKw): ?float
+    {
+        if ($v === false || $v === null || !is_numeric($v)) {
+            return null;
+        }
+        $f = (float) $v;
+        // A value like 1e400 parses as numeric but casts to float INF. INF is
+        // not json_encode-able, so one malformed row would fail the whole ring
+        // write. Treat non-finite as no data, never zero-fill.
+        if (!is_finite($f)) {
+            return null;
+        }
+        $w = $convertKw ? $f * self::KW_TO_W : $f;
+        // The kW-to-W multiply can push a near-max finite input to INF.
+        return is_finite($w) ? $w : null;
+    }
+
+    /**
+     * Merge a new row's stats into an existing bucket field's stats.
+     *
+     * Grid-aligned queries return at most one row per bucket, so this merge only fires on
+     * unexpected duplicate rows: min takes the lower value, max the higher, avg is the
+     * sample-count-weighted mean so every sample counts equally. A merged average is never
+     * allowed to double-weight an earlier collapse. Nulls never overwrite values.
+     *
+     * @param array{avg: float|null, min: float|null, max: float|null, count: int}|null $existing
+     * @param array{avg: float|null, min: float|null, max: float|null, count: int} $incoming
+     * @return array{avg: float|null, min: float|null, max: float|null, count: int}
+     */
+    private static function mergeHistoryBucketStats(?array $existing, array $incoming): array
+    {
+        if ($existing === null) {
+            return $incoming;
+        }
+
+        $existingAvg = $existing['avg'];
+        $existingCount = (int) $existing['count'];
+        $incomingAvg = $incoming['avg'];
+        $incomingCount = (int) $incoming['count'];
+
+        if ($incomingAvg === null) {
+            // This row reported no average; it still feeds min/max but adds no
+            // average sample, so the existing average and count stand.
+            $newAvg = $existingAvg;
+            $newCount = $existingCount;
+        } elseif ($existingAvg === null) {
+            $newAvg = $incomingAvg;
+            $newCount = $incomingCount;
+        } else {
+            // Weighted mean: each sample carries equal weight regardless of the
+            // order rows arrived. (10 + 20) / 2 = 15 then (15 + 30) / 2 = 22.5 is
+            // wrong; (10*1 + 20*1 + 30*1) / 3 = 20 is right.
+            $totalCount = $existingCount + $incomingCount;
+            $weighted = ($existingAvg * $existingCount + $incomingAvg * $incomingCount) / $totalCount;
+            // Two near-max finite averages can overflow to INF; that is no data.
+            $newAvg = is_finite($weighted) ? $weighted : null;
+            $newCount = $newAvg === null ? 0 : $totalCount;
+        }
+
+        return [
+            'avg' => $newAvg,
+            'min' => self::lowerOptionalFloat($existing['min'], $incoming['min']),
+            'max' => self::higherOptionalFloat($existing['max'], $incoming['max']),
+            'count' => $newCount,
+        ];
+    }
+
+    /**
+     * Lower of the non-null inputs, or null when both are null.
+     */
+    private static function lowerOptionalFloat(?float $a, ?float $b): ?float
+    {
+        if ($a === null) {
+            return $b;
+        }
+        if ($b === null) {
+            return $a;
+        }
+        return min($a, $b);
+    }
+
+    /**
+     * Higher of the non-null inputs, or null when both are null.
+     */
+    private static function higherOptionalFloat(?float $a, ?float $b): ?float
+    {
+        if ($a === null) {
+            return $b;
+        }
+        if ($b === null) {
+            return $a;
+        }
+        return max($a, $b);
     }
 
     /**
@@ -541,22 +1354,30 @@ final class VrmStationPowerProvider
         if ($kw === null) {
             return null;
         }
-        return $kw * self::KW_TO_W;
+        $w = $kw * self::KW_TO_W;
+        // The kW-to-W multiply can push a near-max finite input to INF. INF is
+        // not json_encode-able and would fail the cache write, so it is no data.
+        if (!is_finite($w)) {
+            return null;
+        }
+        return $w;
     }
 
     /**
-     * Sum of Pc and Pb in watts (or Wh after integration). Null inputs count as zero; the result is null only when both inputs are null.
+     * Sum of Pc and Pb in watts (or Wh after integration). Null inputs count as zero; the result is null when both inputs are null or the sum is non-finite.
      *
      * @param float|null $pcW Solar to loads (W), or integrated Pc contribution (Wh)
      * @param float|null $pbW Solar to battery (W), or integrated Pb contribution (Wh)
-     * @return float|null Sum, or null when both inputs are unknown
+     * @return float|null Sum, or null when both inputs are unknown or the sum is non-finite
      */
     private static function sumOptionalWatts(?float $pcW, ?float $pbW): ?float
     {
         if ($pcW === null && $pbW === null) {
             return null;
         }
-        return (float) ($pcW ?? 0.0) + (float) ($pbW ?? 0.0);
+        $sum = (float) ($pcW ?? 0.0) + (float) ($pbW ?? 0.0);
+        // Two near-max finite values can sum to INF, which is not json_encode-able.
+        return is_finite($sum) ? $sum : null;
     }
 
     /**
@@ -577,7 +1398,18 @@ final class VrmStationPowerProvider
             if (!is_array($last) || !isset($last[0]) || !is_numeric($last[0])) {
                 continue;
             }
-            $t = (int) $last[0];
+            // is_numeric also admits INF and NAN, and PHP casts both to 0, so a
+            // non-finite timestamp would zero-fill sample_time_ms and read as
+            // real data. Reject non-finite and non-positive values up front, and
+            // re-check after the cast so it can never land on a usable 0.
+            $tsFloat = (float) $last[0];
+            if (!is_finite($tsFloat) || $tsFloat <= 0) {
+                continue;
+            }
+            $t = (int) $tsFloat;
+            if ($t <= 0) {
+                continue;
+            }
             if ($max === null || $t > $max) {
                 $max = $t;
             }
@@ -724,7 +1556,10 @@ final class VrmStationPowerProvider
         if ($candidates === []) {
             return null;
         }
-        return max($candidates);
+        // Drop non-finite candidates: a malformed widget reading (1e400 casts to
+        // INF) is not json_encode-able and would fail the cache write.
+        $finite = array_filter($candidates, 'is_finite');
+        return $finite === [] ? null : max($finite);
     }
 
     /**
@@ -809,12 +1644,20 @@ final class VrmStationPowerProvider
     {
         foreach (['rawValue', 'value'] as $k) {
             if (isset($row[$k]) && is_numeric($row[$k])) {
-                return (float) $row[$k];
+                $f = (float) $row[$k];
+                // Non-finite is no data: 1e400 parses numeric but casts to INF,
+                // which is not json_encode-able and would fail the cache write.
+                // A non-finite candidate does not end the search, though: a finite
+                // sibling (value, then formattedValue) may still carry the reading.
+                if (is_finite($f)) {
+                    return $f;
+                }
             }
         }
         $fv = $row['formattedValue'] ?? null;
         if (is_string($fv) && $fv !== '' && preg_match('/([\d.]+)/', $fv, $m)) {
-            return (float) $m[1];
+            $f = (float) $m[1];
+            return is_finite($f) ? $f : null;
         }
         return null;
     }
@@ -843,7 +1686,8 @@ final class VrmStationPowerProvider
         }
         $v = $entry['value'] ?? null;
         if (is_numeric($v)) {
-            return (string) $v;
+            // Non-finite is no data here too: 1e400 would stringify to "INF".
+            return is_finite((float) $v) ? (string) $v : null;
         }
         return null;
     }
@@ -877,7 +1721,8 @@ final class VrmStationPowerProvider
         }
         $v = $data[$key]['value'] ?? null;
         if (is_numeric($v)) {
-            return (string) $v;
+            // Non-finite is no data here too: 1e400 would stringify to "INF".
+            return is_finite((float) $v) ? (string) $v : null;
         }
         return null;
     }
@@ -892,7 +1737,7 @@ final class VrmStationPowerProvider
             'end' => (string) $end,
         ];
         $q = http_build_query($parts, '', '&', PHP_QUERY_RFC3986);
-        foreach (['bs', 'consumption', 'solar_yield', 'Pc', 'Pb'] as $code) {
+        foreach (array_keys(self::HISTORY_ATTRIBUTE_FIELDS) as $code) {
             $q .= '&attributeCodes%5B%5D=' . rawurlencode($code);
         }
         return $base . '?' . $q;
@@ -918,30 +1763,5 @@ final class VrmStationPowerProvider
     {
         $base = self::API_BASE . '/installations/' . $installationId . '/diagnostics';
         return $base . '?' . http_build_query(['count' => '500'], '', '&', PHP_QUERY_RFC3986);
-    }
-
-    /**
-     * @return array{0:int,1:string|null} HTTP status code and body
-     */
-    private static function httpGet(string $url, string $token): array
-    {
-        $ch = curl_init();
-        curl_setopt_array($ch, [
-            CURLOPT_URL => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => CURL_CONNECT_TIMEOUT,
-            CURLOPT_TIMEOUT => CURL_TIMEOUT,
-            CURLOPT_HTTPHEADER => [
-                'Accept: application/json',
-                'X-Authorization: Token ' . $token,
-            ],
-        ]);
-        $body = curl_exec($ch);
-        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        if ($body === false) {
-            $body = null;
-        }
-        curl_close($ch);
-        return [$code, $body];
     }
 }

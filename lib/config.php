@@ -2118,6 +2118,7 @@ function isValidCanonicalPublicApiBaseUrl(string $url): bool
  * - rate_limits (anonymous and partner)
  * - bulk_max_airports
  * - weather_history settings
+ * - station_power_history settings
  * - partner_keys
  * - canonical_base_url (optional; absolute http(s) URL ending in /v1, with host, no query/fragment/userinfo)
  * 
@@ -2164,6 +2165,14 @@ function validatePublicApiConfig(mixed $publicApi): array {
     if (isset($publicApi['weather_history_retention_hours'])) {
         if (!is_int($publicApi['weather_history_retention_hours']) || $publicApi['weather_history_retention_hours'] < 1) {
             $errors[] = "config.public_api.weather_history_retention_hours must be a positive integer";
+        }
+    }
+    
+    // station_power_history_retention_hours: positive integer; array_key_exists
+    // rejects an explicit null instead of treating it as absent
+    if (array_key_exists('station_power_history_retention_hours', $publicApi)) {
+        if (!is_int($publicApi['station_power_history_retention_hours']) || $publicApi['station_power_history_retention_hours'] < 1) {
+            $errors[] = "config.public_api.station_power_history_retention_hours must be a positive integer";
         }
     }
     
@@ -2317,14 +2326,74 @@ function getDefaultPreferencesForAirport(string $airportId): array {
 }
 
 /**
+ * Validate an airport's optional station_power block.
+ *
+ * A malformed block fails the load for a live airport but downgrades to a
+ * warning for one in maintenance, so a single maintenance airport's bad
+ * station_power cannot take down config for every airport. Both the runtime
+ * and offline validators call this so the two cannot drift.
+ *
+ * @param array $airport Airport config row
+ * @param string $airportCode Airport identifier for messages
+ * @return array{errors: list<string>, warnings: list<string>}
+ */
+function validateStationPowerBlock(array $airport, string $airportCode): array {
+    $errors = [];
+    $warnings = [];
+    if (!isset($airport['station_power'])) {
+        return ['errors' => $errors, 'warnings' => $warnings];
+    }
+
+    $problems = [];
+    $sp = $airport['station_power'];
+    if (!is_array($sp)) {
+        $problems[] = 'station_power must be an object';
+    } else {
+        if (!isset($sp['provider']) || !is_string($sp['provider']) || $sp['provider'] === '') {
+            $problems[] = 'station_power.provider is required';
+        } elseif ($sp['provider'] !== 'vrm') {
+            $problems[] = "station_power.provider must be 'vrm' (only supported provider)";
+        } else {
+            if (!isset($sp['config']) || !is_array($sp['config'])) {
+                $problems[] = 'station_power.config is required for provider vrm';
+            } else {
+                $vc = $sp['config'];
+                if (!isset($vc['installation_id']) || !is_numeric($vc['installation_id']) || (int) $vc['installation_id'] <= 0) {
+                    $problems[] = 'station_power.config.installation_id must be a positive integer';
+                }
+                if (!isset($vc['access_token']) || !is_string($vc['access_token']) || trim($vc['access_token']) === '') {
+                    $problems[] = 'station_power.config.access_token must be a non-empty string';
+                }
+            }
+        }
+        if (!isset($airport['limited_availability']) || $airport['limited_availability'] !== true) {
+            $problems[] = 'station_power requires limited_availability true';
+        }
+    }
+
+    $inMaintenance = isAirportInMaintenance($airport);
+    foreach ($problems as $problem) {
+        $message = "Airport '{$airportCode}' {$problem}";
+        if ($inMaintenance) {
+            $warnings[] = $message;
+        } else {
+            $errors[] = $message;
+        }
+    }
+
+    return ['errors' => $errors, 'warnings' => $warnings];
+}
+
+/**
  * Validate config against the same rules loadConfig() enforces after JSON decode.
  * Use in CI and local scripts so push webcam / airport-key errors fail before deploy.
  *
  * @param array $config Decoded root object (must contain airports per schema)
- * @return array{valid: bool, errors: list<string>}
+ * @return array{valid: bool, errors: list<string>, warnings: list<string>}
  */
 function validateRuntimeConfigSchema(array $config): array {
     $errors = [];
+    $warnings = [];
 
     if (isset($config['config']) && !is_array($config['config'])) {
         $errors[] = 'Root.config must be an object';
@@ -2370,6 +2439,14 @@ function validateRuntimeConfigSchema(array $config): array {
                     }
                 }
             }
+
+            // Same shared helper the offline validator uses, so the two agree.
+            // Runs before the webcams guard: a station_power airport may have
+            // no cameras. Maintenance airports downgrade to warnings so one
+            // bad block cannot take down config for every airport.
+            $stationPowerValidation = validateStationPowerBlock($ap, (string) $aid);
+            $errors = array_merge($errors, $stationPowerValidation['errors']);
+            $warnings = array_merge($warnings, $stationPowerValidation['warnings']);
 
             if (!isset($ap['webcams']) || !is_array($ap['webcams'])) {
                 continue;
@@ -2437,9 +2514,27 @@ function validateRuntimeConfigSchema(array $config): array {
         $errors = array_merge($errors, $uploadResult['errors']);
     }
 
+    // config.public_api.station_power_history_retention_hours is consumed on
+    // every history write: a 0 makes the prune cutoff "now" and wipes the
+    // ring on the next save. validatePublicApiConfig covers this offline, but
+    // runtime loading is the path that actually serves traffic, so it must
+    // reject bad values too. Fail fast here; never silently wipe the ring.
+    // array_key_exists, not isset: an explicit null must fail the type check
+    // below instead of slipping through as "absent".
+    if (isset($config['config']['public_api']) && is_array($config['config']['public_api'])) {
+        $publicApiSection = $config['config']['public_api'];
+        if (array_key_exists('station_power_history_retention_hours', $publicApiSection)) {
+            $retentionHours = $publicApiSection['station_power_history_retention_hours'];
+            if (!is_int($retentionHours) || $retentionHours < 1) {
+                $errors[] = 'config.public_api.station_power_history_retention_hours must be a positive integer';
+            }
+        }
+    }
+
     return [
         'valid' => $errors === [],
         'errors' => $errors,
+        'warnings' => $warnings,
     ];
 }
 
@@ -2590,6 +2685,14 @@ function loadConfig(bool $useCache = true): ?array {
     }
 
     $schemaResult = validateRuntimeConfigSchema($config);
+
+    // Surface warnings before the validity check so a config that fails to
+    // load for another reason still shows its maintenance-downgraded
+    // station_power problems. Never silently swallow them.
+    if (!empty($schemaResult['warnings'])) {
+        aviationwx_log('warning', 'config schema warnings', ['warnings' => $schemaResult['warnings']], 'app');
+    }
+
     if (!$schemaResult['valid']) {
         aviationwx_log('error', 'config schema errors', ['errors' => $schemaResult['errors']], 'app', true);
         return null;
@@ -4667,33 +4770,12 @@ function validateAirportsJsonStructure(array $config): array {
         }
 
         // station_power (optional): facility power telemetry; requires limited_availability
-        if (isset($airport['station_power'])) {
-            if (!is_array($airport['station_power'])) {
-                $errors[] = "Airport '{$airportCode}' station_power must be an object";
-            } else {
-                $sp = $airport['station_power'];
-                if (!isset($sp['provider']) || !is_string($sp['provider']) || $sp['provider'] === '') {
-                    $errors[] = "Airport '{$airportCode}' station_power.provider is required";
-                } elseif ($sp['provider'] !== 'vrm') {
-                    $errors[] = "Airport '{$airportCode}' station_power.provider must be 'vrm' (only supported provider)";
-                } else {
-                    if (!isset($sp['config']) || !is_array($sp['config'])) {
-                        $errors[] = "Airport '{$airportCode}' station_power.config is required for provider vrm";
-                    } else {
-                        $vc = $sp['config'];
-                        if (!isset($vc['installation_id']) || !is_numeric($vc['installation_id']) || (int) $vc['installation_id'] <= 0) {
-                            $errors[] = "Airport '{$airportCode}' station_power.config.installation_id must be a positive integer";
-                        }
-                        if (!isset($vc['access_token']) || !is_string($vc['access_token']) || trim($vc['access_token']) === '') {
-                            $errors[] = "Airport '{$airportCode}' station_power.config.access_token must be a non-empty string";
-                        }
-                    }
-                }
-                if (!isset($airport['limited_availability']) || $airport['limited_availability'] !== true) {
-                    $errors[] = "Airport '{$airportCode}' station_power requires limited_availability true";
-                }
-            }
-        }
+        // Same shared helper the runtime validator calls, so the two cannot
+        // drift. A maintenance airport's bad block downgrades to a warning
+        // instead of failing the whole structure validation.
+        $stationPowerValidation = validateStationPowerBlock($airport, $airportCode);
+        $errors = array_merge($errors, $stationPowerValidation['errors']);
+        $warnings = array_merge($warnings, $stationPowerValidation['warnings']);
         
         // Track airport name for uniqueness (case-insensitive)
         if (isset($airport['name']) && is_string($airport['name'])) {

@@ -118,7 +118,7 @@ Use an absolute path: a relative value resolves against the working directory of
 | `unlisted` | `false` | Hide from discovery (map, search, sitemap). When true, worker failures (webcam/weather/NOTAM) are treated as expected during commissioning; logged at info, exit 2 (skip) so process pool does not log "worker failed". Unlisted airports are also excluded from the discover kiosk, even when a scope names one directly. |
 | `limited_availability` | `false` | Off-grid/solar/battery site; shows informational banner when data unavailable |
 | `limited_availability_outage_seconds` | `1800` | When to show outage banner for limited_availability sites (default 30 min); override per-airport or globally |
-| `station_power` | - | Optional facility power telemetry for `limited_availability` sites. Object shape: `provider` (string, e.g. `vrm`) and `config` (provider-specific). **Requires** `limited_availability: true`. Staleness for this block is **not** tied to METAR/weather fail-closed rules. The dashboard uses neutral **Station Power** labels only (no vendor branding in the UI). **Manual refresh:** same command as the scheduler: `php scripts/fetch-station-power.php --worker <airport_id>`; with local Docker: `make station-power-fetch AIRPORT=<airport_id>` (containers must be running). |
+| `station_power` | - | Optional facility power telemetry for `limited_availability` sites. Object shape: `provider` (must be `vrm`; the only supported provider) and `config` (provider-specific). **Requires** `limited_availability: true`. Staleness for this block is **not** tied to METAR/weather fail-closed rules. The dashboard uses neutral **Station Power** labels only (no vendor branding in the UI). **Manual refresh:** same command as the scheduler: `php scripts/fetch-station-power.php --worker <airport_id>`; with local Docker: `make station-power-fetch AIRPORT=<airport_id>` (containers must be running). Running the php command directly in the container: `docker compose -f docker/docker-compose.local.yml exec -u www-data -T web php /var/www/html/scripts/fetch-station-power.php --worker <airport_id>` (the same compose file `make station-power-fetch` uses; add `-f docker/docker-compose.override.yml` when you have one). The worker writes shared token-bucket and breaker state files and the scheduler runs as www-data, so root-owned state files would leave the scheduler unable to update them. |
 | `station_power_refresh_seconds` | `config.station_power_refresh_seconds` or 900 | Per-airport override for how often the browser polls `/api/station-power.php` (minimum 60). Scheduler fetch interval for upstream data is separate (`STATION_POWER_FETCH_INTERVAL_SECONDS`, default 10 minutes). |
 | **Refresh Overrides** |||
 | `webcam_refresh_seconds` | global default | Override webcam refresh for this airport |
@@ -1952,6 +1952,7 @@ Example:
       "enabled": true,
       "weather_history_enabled": true,
       "weather_history_retention_hours": 24,
+      "station_power_history_retention_hours": 24,
       "wind_rose_window_hours": 3,
       "wind_rose_period_label": "last 3 hours"
     }
@@ -1995,6 +1996,8 @@ curl http://localhost:8080/api/weather.php?airport=kspb
 | `config/airports.json` | All configuration |
 | `cache/weather/{airport}.json` | Cached weather data |
 | `cache/weather/history/{airport}.json` | Weather history (24h) |
+| `cache/station-power/{airport}.json` | Canonical station power snapshot |
+| `cache/station-power-history/{airport}.json` | Rolling station power history ring (default 24h retention) |
 | `cache/webcams/{airport}/{cam}/` | Webcam images (current and historical) |
 | `cache/webcams/{airport}/{cam}/{YYYY-MM-DD}/{HH}/` | Date/hour subdirs (~500 files each) |
 | `cache/webcams/{airport}/{cam}/{YYYY-MM-DD}/{HH}/{ts}_original.{ext}` | Original timestamped images |

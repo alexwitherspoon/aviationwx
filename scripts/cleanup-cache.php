@@ -71,10 +71,26 @@ HELP;
 // Change to project root
 chdir(__DIR__ . '/..');
 
+// Test seam, mirrors scripts/fetch-station-power.php: the PHPUnit bootstrap
+// may redirect the cache base and log dir via TEST_CACHE_DIR / TEST_LOG_DIR,
+// but a cleanup subprocess does not load that bootstrap. Honor the same
+// variables here, before lib/logger.php and lib/cache-paths.php lock their
+// defaults, so a test can run the script against a disposable cache.
+// Production never sets these, so this is a no-op outside tests.
+$testCacheDir = getenv('TEST_CACHE_DIR');
+if (is_string($testCacheDir) && $testCacheDir !== '' && !defined('CACHE_BASE_DIR')) {
+    define('CACHE_BASE_DIR', rtrim($testCacheDir, '/'));
+}
+$testLogDir = getenv('TEST_LOG_DIR');
+if (is_string($testLogDir) && $testLogDir !== '' && !defined('AVIATIONWX_LOG_DIR')) {
+    define('AVIATIONWX_LOG_DIR', rtrim($testLogDir, '/'));
+}
+
 // Load required files
 require_once __DIR__ . '/../lib/logger.php';
 require_once __DIR__ . '/../lib/config.php';
 require_once __DIR__ . '/../lib/cache-paths.php';
+require_once __DIR__ . '/../lib/circuit-breaker.php';
 require_once __DIR__ . '/../lib/webcam-format-generation.php';
 require_once __DIR__ . '/../lib/webcam-variant-manifest.php';
 
@@ -836,67 +852,6 @@ function cleanupDailyTrackingEntries(
 }
 
 /**
- * Cleanup stale entries in backoff.json
- */
-function cleanupBackoffEntries(
-    string $file,
-    int $maxAge,
-    array &$stats,
-    bool $dryRun,
-    bool $verbose
-): void {
-    if (!file_exists($file)) {
-        if ($verbose) {
-            echo "  Backoff entries: File not found\n";
-        }
-        return;
-    }
-    
-    $content = @file_get_contents($file);
-    if ($content === false) {
-        return;
-    }
-    
-    $data = @json_decode($content, true);
-    if (!is_array($data)) {
-        return;
-    }
-    
-    $now = time();
-    $removed = 0;
-    $modified = false;
-    
-    foreach ($data as $key => $entry) {
-        if (!is_array($entry)) {
-            continue;
-        }
-        
-        // Check last_attempt timestamp
-        $lastAttempt = $entry['last_attempt'] ?? 0;
-        $nextAllowed = $entry['next_allowed_time'] ?? 0;
-        
-        // Remove if both are old and circuit is not open
-        if ($lastAttempt > 0 && ($now - $lastAttempt) > $maxAge && $nextAllowed <= $now) {
-            unset($data[$key]);
-            $removed++;
-            $modified = true;
-            if ($verbose) {
-                echo "  🗑️  Backoff entry: {$key} (last attempt: " . formatAge($now - $lastAttempt) . " ago)\n";
-            }
-        }
-    }
-    
-    if ($modified && !$dryRun) {
-        @file_put_contents($file, json_encode($data, JSON_PRETTY_PRINT), LOCK_EX);
-    }
-    
-    if ($removed > 0 || $verbose) {
-        $action = $dryRun ? 'Would remove' : 'Removed';
-        echo "  Backoff entries (backup): {$action} {$removed} entries\n";
-    }
-}
-
-/**
  * Cleanup files for airports no longer in configuration
  */
 function cleanupOrphanedAirportFiles(
@@ -922,6 +877,24 @@ function cleanupOrphanedAirportFiles(
         [CACHE_WEATHER_DIR . '/*.json', '/\/([a-z0-9]+)\.json$/i'],
         // New structure: cache/weather/history/{airport}.json
         [CACHE_WEATHER_HISTORY_DIR . '/*.json', '/\/([a-z0-9]+)\.json$/i'],
+        // Station power snapshot: cache/station-power/{airport}.json
+        // The id class allows hyphens: validateAirportId's grammar accepts
+        // them, so a hyphenated id is a legitimate airport, not debris.
+        [CACHE_STATION_POWER_DIR . '/*.json', '/\/([a-z0-9-]+)\.json$/i'],
+        // Snapshot atomic-write temps: a killed writer leaves these behind
+        // and a later pid never cleans them; reclaim orphans by age.
+        [CACHE_STATION_POWER_DIR . '/*.tmp.*', '/\/([a-z0-9-]+)\.json\.tmp\.\d+$/i'],
+        // Station power history ring: cache/station-power-history/{airport}.json
+        [CACHE_STATION_POWER_HISTORY_DIR . '/*.json', '/\/([a-z0-9-]+)\.json$/i'],
+        // History writer locks: locks for configured airports are skipped
+        // by the configured-airport check below. A removed airport has no
+        // live writer, so any lock found there is dead-process debris.
+        // The age gate is a second guard, not the safeguard: mtime is
+        // creation-time, not acquisition-time, so the gate alone would
+        // not protect a lock a live writer still holds.
+        [CACHE_STATION_POWER_HISTORY_DIR . '/*.lock', '/\/([a-z0-9-]+)\.lock$/i'],
+        // History ring atomic-write temps, same leak shape as snapshots.
+        [CACHE_STATION_POWER_HISTORY_DIR . '/*.tmp.*', '/\/([a-z0-9-]+)\.json\.tmp\.\d+$/i'],
         // Outage files in cache root
         [CACHE_BASE_DIR . '/outage_*.json', '/outage_([a-z0-9]+)\.json$/i'],
         // NOTAM files

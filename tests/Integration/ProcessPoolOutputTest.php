@@ -9,11 +9,32 @@ use PHPUnit\Framework\TestCase;
 class ProcessPoolOutputTest extends TestCase
 {
     private $baseUrl;
+
+    // Disposable log dir so weather worker subprocesses stay out of the
+    // production app.log. Pool children inherit the parent env, so one
+    // TEST_LOG_DIR prefix covers the whole tree.
+    private string $logDir = '';
     
     protected function setUp(): void
     {
         parent::setUp();
         $this->baseUrl = getenv('TEST_API_URL') ?: 'http://localhost:8080';
+        $this->logDir = sys_get_temp_dir() . '/integration-log-' . getmypid() . '-' . bin2hex(random_bytes(4));
+        if (!mkdir($this->logDir, 0755, true) && !is_dir($this->logDir)) {
+            $this->fail("cannot create disposable log dir {$this->logDir}");
+        }
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->logDir !== '' && is_dir($this->logDir)) {
+            foreach (scandir($this->logDir) ?: [] as $entry) {
+                if ($entry !== '.' && $entry !== '..') {
+                    @unlink($this->logDir . '/' . $entry);
+                }
+            }
+            @rmdir($this->logDir);
+        }
     }
     
     /**
@@ -31,7 +52,7 @@ class ProcessPoolOutputTest extends TestCase
             return;
         }
         
-        $cmd = sprintf('WEATHER_REFRESH_URL=%s php %s 2>&1', escapeshellarg($this->baseUrl), escapeshellarg($script));
+        $cmd = sprintf('TEST_LOG_DIR=%s WEATHER_REFRESH_URL=%s php %s 2>&1', escapeshellarg($this->logDir), escapeshellarg($this->baseUrl), escapeshellarg($script));
         $output = [];
         exec($cmd, $output, $exitCode);
         $outputStr = implode("\n", $output);
@@ -57,7 +78,7 @@ class ProcessPoolOutputTest extends TestCase
             return;
         }
         
-        $cmd = sprintf('WEATHER_REFRESH_URL=%s php %s 2>&1', escapeshellarg($this->baseUrl), escapeshellarg($script));
+        $cmd = sprintf('TEST_LOG_DIR=%s WEATHER_REFRESH_URL=%s php %s 2>&1', escapeshellarg($this->logDir), escapeshellarg($this->baseUrl), escapeshellarg($script));
         $output = [];
         exec($cmd, $output, $exitCode);
         $outputStr = implode("\n", $output);
@@ -79,7 +100,7 @@ class ProcessPoolOutputTest extends TestCase
             return;
         }
         
-        $cmd = sprintf('php %s --worker invalid_airport 2>&1', escapeshellarg($script));
+        $cmd = sprintf('TEST_LOG_DIR=%s php %s --worker invalid_airport 2>&1', escapeshellarg($this->logDir), escapeshellarg($script));
         $output = [];
         exec($cmd, $output, $exitCode);
         $outputStr = implode("\n", $output);
@@ -104,7 +125,7 @@ class ProcessPoolOutputTest extends TestCase
             return;
         }
         
-        $cmd = sprintf('WEATHER_REFRESH_URL=%s php %s 2>&1', escapeshellarg($this->baseUrl), escapeshellarg($script));
+        $cmd = sprintf('TEST_LOG_DIR=%s WEATHER_REFRESH_URL=%s php %s 2>&1', escapeshellarg($this->logDir), escapeshellarg($this->baseUrl), escapeshellarg($script));
         $output = [];
         exec($cmd, $output, $exitCode);
         $outputStr = implode("\n", $output);
@@ -131,7 +152,7 @@ class ProcessPoolOutputTest extends TestCase
         }
         
         // Running without --worker should error
-        $cmd = sprintf('php %s 2>&1', escapeshellarg($script));
+        $cmd = sprintf('TEST_LOG_DIR=%s php %s 2>&1', escapeshellarg($this->logDir), escapeshellarg($script));
         $output = [];
         exec($cmd, $output, $exitCode);
         $outputStr = implode("\n", $output);

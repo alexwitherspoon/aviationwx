@@ -708,6 +708,9 @@ if (!defined('BACKGROUND_REFRESH_MAX_TIME')) {
 if (!defined('HTTP_STATUS_OK')) {
     define('HTTP_STATUS_OK', 200);
 }
+if (!defined('HTTP_STATUS_TOO_MANY_REQUESTS')) {
+    define('HTTP_STATUS_TOO_MANY_REQUESTS', 429);
+}
 if (!defined('HTTP_STATUS_NOT_FOUND')) {
     define('HTTP_STATUS_NOT_FOUND', 404);
 }
@@ -1015,6 +1018,33 @@ if (!defined('UPSTREAM_RATE_LIMIT_MADIS_HFMETAR_RPM')) {
 }
 if (!defined('UPSTREAM_RATE_LIMIT_MADIS_HFMETAR_BURST')) {
     define('UPSTREAM_RATE_LIMIT_MADIS_HFMETAR_BURST', 2);
+}
+// Station power VRM: one access_token is shared by every site on the account,
+// so the shared bucket bounds all workers together. Conservative numbers until
+// VRM documents its real limits; the credential breaker catches overages.
+if (!defined('STATION_POWER_VRM_SHARED_RPM')) {
+    define('STATION_POWER_VRM_SHARED_RPM', 30);
+}
+if (!defined('STATION_POWER_VRM_SHARED_BURST')) {
+    define('STATION_POWER_VRM_SHARED_BURST', 1);
+}
+// While the shared bucket's state file cannot be persisted the rate limiter
+// fails open: the take is allowed but no token is consumed, so nothing paces
+// calls. Fall back to the pre-bucket fixed spacing instead of letting workers
+// run back to back against the VRM API. 5s matches the unconditional spacing
+// this bucket replaced. The worker wait and 429 retry budgets reserve this
+// spacing per call, so a degraded run still fits inside the worker timeout.
+if (!defined('STATION_POWER_VRM_FAIL_OPEN_SPACING_SECONDS')) {
+    define('STATION_POWER_VRM_FAIL_OPEN_SPACING_SECONDS', 5);
+}
+// Cap in-fetch sleep before one 429 retry, same convention as NOTAM.
+if (!defined('STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS')) {
+    define('STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS', 15);
+}
+// Absolute cap on waiting for a shared-bucket token, so a manual run without a
+// worker timeout cannot spin forever on an empty bucket.
+if (!defined('STATION_POWER_VRM_TOKEN_WAIT_MAX_SECONDS')) {
+    define('STATION_POWER_VRM_TOKEN_WAIT_MAX_SECONDS', 60);
 }
 
 // NWS /points/{lat},{lon} metadata cache (stable grid mapping; reduces repeat calls)

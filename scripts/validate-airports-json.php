@@ -90,6 +90,16 @@ if (!$structureResult['valid']) {
 echo "\n2. Validating runtime schema (production loadConfig rules)...\n";
 $runtimeResult = validateRuntimeConfigSchema($config);
 
+// Print warnings whether or not the schema is valid: loadConfig() logs them
+// the same way. A maintenance airport's broken station_power block downgrades
+// to a warning instead of failing the load, so the script must show it too.
+if (!empty($runtimeResult['warnings'])) {
+    $warnings = array_merge($warnings, $runtimeResult['warnings']);
+    foreach ($runtimeResult['warnings'] as $warning) {
+        echo "  ⚠️  {$warning}\n";
+    }
+}
+
 if (!$runtimeResult['valid']) {
     $allValid = false;
     $errors = array_merge($errors, $runtimeResult['errors']);

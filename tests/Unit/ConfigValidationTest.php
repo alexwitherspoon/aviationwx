@@ -5291,6 +5291,7 @@ class ConfigValidationTest extends TestCase
             'bulk_max_airports' => 10,
             'weather_history_enabled' => true,
             'weather_history_retention_hours' => 24,
+            'station_power_history_retention_hours' => 24,
             'attribution_text' => 'Data from AviationWX.org',
             'partner_keys' => [
                 'ak_live_example1234567890abcd' => [
@@ -5469,6 +5470,108 @@ class ConfigValidationTest extends TestCase
         $config['config']['public_api'] = ['wind_rose_period_label' => 'last 3 hours'];
         $result = validateAirportsJsonStructure($config);
         $this->assertTrue($result['valid'], 'Valid wind_rose_period_label should pass: ' . implode(', ', $result['errors']));
+    }
+
+    /**
+     * Test public_api.station_power_history_retention_hours validation - Invalid (zero)
+     */
+    public function testPublicApiStationPowerHistoryRetentionHours_Invalid()
+    {
+        $config = $this->createMinimalConfig();
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 0];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'Zero station_power_history_retention_hours should be invalid');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+
+        // Invalid: non-integer
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => '24'];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'String station_power_history_retention_hours should be invalid');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+    }
+
+    /**
+     * Test public_api.station_power_history_retention_hours validation - Valid
+     */
+    public function testPublicApiStationPowerHistoryRetentionHours_Valid()
+    {
+        $config = $this->createMinimalConfig();
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 48];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertTrue($result['valid'], 'Valid station_power_history_retention_hours should pass: ' . implode(', ', $result['errors']));
+    }
+
+    /**
+     * Runtime loading (the path loadConfig actually takes) also rejects a zero
+     * or non-integer station_power_history_retention_hours, not just the
+     * offline validator. A 0 would make the prune cutoff "now" and wipe the
+     * whole ring on the next history write.
+     */
+    public function testPublicApiStationPowerHistoryRetentionHours_RuntimeValidation_Invalid()
+    {
+        $config = $this->createMinimalConfig();
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 0];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Zero station_power_history_retention_hours should fail runtime validation');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => '24'];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'String station_power_history_retention_hours should fail runtime validation');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+    }
+
+    /**
+     * Runtime loading accepts a positive integer retention window
+     */
+    public function testPublicApiStationPowerHistoryRetentionHours_RuntimeValidation_Valid()
+    {
+        $config = $this->createMinimalConfig();
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 48];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertStringNotContainsString(
+            'station_power_history_retention_hours',
+            implode(' ', $result['errors']),
+            'Valid station_power_history_retention_hours should pass runtime validation: ' . implode(', ', $result['errors'])
+        );
+    }
+
+    /**
+     * An explicit null retention is rejected instead of treated as absent.
+     * isset() let null slip through as "unset", and a null retention then hit
+     * the ring writer as if it were a real value. array_key_exists makes the
+     * type check catch it on both the offline and runtime paths. Omitting the
+     * key entirely stays valid.
+     */
+    public function testPublicApiStationPowerHistoryRetentionHours_NullRejectedOmissionValid()
+    {
+        // Offline validator: explicit null is invalid
+        $config = $this->createMinimalConfig();
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => null];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'Null station_power_history_retention_hours should be invalid');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+
+        // Runtime validator: explicit null is invalid
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Null station_power_history_retention_hours should fail runtime validation');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+
+        // Omission stays valid on both paths
+        $config = $this->createMinimalConfig();
+        $result = validateAirportsJsonStructure($config);
+        $this->assertStringNotContainsString(
+            'station_power_history_retention_hours',
+            implode(' ', $result['errors']),
+            'Omitted station_power_history_retention_hours should be valid offline: ' . implode(', ', $result['errors'])
+        );
+
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertStringNotContainsString(
+            'station_power_history_retention_hours',
+            implode(' ', $result['errors']),
+            'Omitted station_power_history_retention_hours should pass runtime validation: ' . implode(', ', $result['errors'])
+        );
     }
 
     /**
@@ -5746,6 +5849,114 @@ class ConfigValidationTest extends TestCase
         $result = validateAirportsJsonStructure($config);
         $this->assertFalse($result['valid']);
         $this->assertStringContainsString('installation_id', implode(' ', $result['errors']));
+    }
+
+    // station_power credential validation with maintenance branching.
+    // The runtime validator is the gate production loadConfig() uses, so a
+    // bad block here means the airport never loads; maintenance downgrades
+    // it to a warning so one bad airport cannot take down the whole config.
+
+    public function testRuntimeSchemaRejectsBadStationPowerForLiveAirport(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'vrm',
+            'config' => [
+                'installation_id' => 1,
+                // access_token intentionally missing
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Bad station_power on a live airport must fail the load: ' . implode('; ', $result['errors']));
+        $this->assertStringContainsString('access_token', implode(' ', $result['errors']));
+        $this->assertSame([], $result['warnings']);
+    }
+
+    public function testRuntimeSchemaWarnsOnBadStationPowerForMaintenanceAirport(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['maintenance'] = true;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'vrm',
+            'config' => [
+                'installation_id' => 1,
+                // access_token intentionally missing
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertTrue($result['valid'], 'Maintenance airport with bad station_power must still load: ' . implode('; ', $result['errors']));
+        $this->assertSame([], $result['errors']);
+        $this->assertStringContainsString('access_token', implode(' ', $result['warnings']));
+    }
+
+    public function testRuntimeSchemaMaintenanceMustBeStrictlyTrue(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['maintenance'] = false;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'vrm',
+            'config' => [
+                'installation_id' => 1,
+                // access_token intentionally missing
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'maintenance: false must not downgrade to a warning');
+        $this->assertStringContainsString('access_token', implode(' ', $result['errors']));
+        $this->assertSame([], $result['warnings']);
+    }
+
+    public function testRuntimeSchemaAcceptsValidStationPowerBlock(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'vrm',
+            'config' => [
+                'installation_id' => 12345,
+                'access_token' => 'test_token_for_validation_only',
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertTrue($result['valid'], implode('; ', $result['errors']));
+        $this->assertSame([], $result['warnings']);
+    }
+
+    public function testOfflineStructureWarnsOnBadStationPowerForMaintenanceAirport(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['maintenance'] = true;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'vrm',
+            'config' => [
+                'installation_id' => 1,
+                // access_token intentionally missing
+            ],
+        ];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertTrue($result['valid'], 'Offline validator must match production: maintenance airport must still validate: ' . implode('; ', $result['errors']));
+        $this->assertSame([], $result['errors']);
+        $this->assertStringContainsString('access_token', implode(' ', $result['warnings']));
+    }
+
+    public function testBothValidatorsAgreeOnStationPowerMessages(): void
+    {
+        // Drift guard: the same bad block must produce identical error text
+        // from both validators, or CI and production will diverge.
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'other',
+        ];
+        $offline = validateAirportsJsonStructure($config);
+        $runtime = validateRuntimeConfigSchema($config);
+        $this->assertFalse($offline['valid']);
+        $this->assertFalse($runtime['valid']);
+        $this->assertSame($offline['errors'], $runtime['errors']);
     }
 
     /**

@@ -33,6 +33,8 @@
  * │   └── faa-tfr-wfs.json         # Raw FAA TFR WFS GeoJSON cache
  * ├── station-power/
  * │   └── {airport}.json           # Canonical station power snapshot (provider-agnostic)
+ * ├── station-power-history/
+ * │   └── {airport}.json           # Rolling station power history ring (short-term, pruned by retention)
  * ├── bridges/
  * │   └── {airport}/{bridge_id}/
  * │       ├── health.json          # Latest bridge heartbeat (+ inventory)
@@ -722,6 +724,20 @@ if (!defined('CACHE_STATION_POWER_DIR')) {
  */
 function getStationPowerCachePath(string $airportId): string {
     return CACHE_STATION_POWER_DIR . '/' . strtolower($airportId) . '.json';
+}
+
+if (!defined('CACHE_STATION_POWER_HISTORY_DIR')) {
+    define('CACHE_STATION_POWER_HISTORY_DIR', CACHE_BASE_DIR . '/station-power-history');
+}
+
+/**
+ * Path to the rolling station power history JSON for an airport.
+ *
+ * @param string $airportId Airport identifier (e.g. kspb)
+ * @return string Absolute path to cache file
+ */
+function getStationPowerHistoryCachePath(string $airportId): string {
+    return CACHE_STATION_POWER_HISTORY_DIR . '/' . strtolower($airportId) . '.json';
 }
 
 // =============================================================================
@@ -1530,6 +1546,7 @@ function ensureAllCacheDirs(): array {
         CACHE_SFTP_DIR,
         CACHE_NOTAM_DIR,
         CACHE_STATION_POWER_DIR,
+        CACHE_STATION_POWER_HISTORY_DIR,
         CACHE_BRIDGES_DIR,
         CACHE_PARTNERS_DIR,
         CACHE_PARTNERS_LUM_DIR,
@@ -1567,6 +1584,7 @@ function getAirportCachePaths(string $airportId): array {
         'sftp_dir' => CACHE_SFTP_DIR,  // SFTP uses flat structure by username
         'notam' => getNotamCachePath($airportId),
         'station_power' => getStationPowerCachePath($airportId),
+        'station_power_history' => getStationPowerHistoryCachePath($airportId),
         'bridges_dir' => getBridgesCacheRoot() . '/' . $airportId,
         'outage' => getOutageStatePath($airportId),
         'peak_gusts' => getPeakGustTrackingPath($airportId),

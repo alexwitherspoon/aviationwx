@@ -134,13 +134,18 @@ refresh-upload-endpoints: ## Refresh upload endpoint cache (DNS, PASV masquerade
 		php /var/www/html/scripts/refresh-upload-endpoints.php
 
 # Manual refresh of station power cache (same as scheduler worker; needs containers: make up)
+# Runs as www-data, not root: the worker writes the shared token bucket and
+# circuit breaker state files under cache/, and the scheduler runs as
+# www-data (see docker/docker-entrypoint.sh). State files created by root
+# here would leave the scheduler unable to update them, and the limiter
+# fails open: it allows requests without recording a token.
 station-power-fetch: ## Refresh station power for one airport (usage: make station-power-fetch AIRPORT=2u7)
 	@if [ -z "$(AIRPORT)" ]; then \
 		echo "Usage: make station-power-fetch AIRPORT=<airport_id>"; \
 		echo "Example: make station-power-fetch AIRPORT=2u7"; \
 		exit 2; \
 	fi
-	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) exec -T web php /var/www/html/scripts/fetch-station-power.php --worker "$(AIRPORT)"
+	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) exec -u www-data -T web php /var/www/html/scripts/fetch-station-power.php --worker "$(AIRPORT)"
 
 test: ## Run all PHPUnit tests (unit + integration)
 	@echo "Running all tests..."
