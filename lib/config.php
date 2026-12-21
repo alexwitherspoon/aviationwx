@@ -2168,8 +2168,9 @@ function validatePublicApiConfig(mixed $publicApi): array {
         }
     }
     
-    // station_power_history_retention_hours: positive integer
-    if (isset($publicApi['station_power_history_retention_hours'])) {
+    // station_power_history_retention_hours: positive integer; array_key_exists
+    // rejects an explicit null instead of treating it as absent
+    if (array_key_exists('station_power_history_retention_hours', $publicApi)) {
         if (!is_int($publicApi['station_power_history_retention_hours']) || $publicApi['station_power_history_retention_hours'] < 1) {
             $errors[] = "config.public_api.station_power_history_retention_hours must be a positive integer";
         }
@@ -2450,9 +2451,11 @@ function validateRuntimeConfigSchema(array $config): array {
     // ring on the next save. validatePublicApiConfig covers this offline, but
     // runtime loading is the path that actually serves traffic, so it must
     // reject bad values too. Fail fast here; never silently wipe the ring.
+    // array_key_exists, not isset: an explicit null must fail the type check
+    // below instead of slipping through as "absent".
     if (isset($config['config']['public_api']) && is_array($config['config']['public_api'])) {
         $publicApiSection = $config['config']['public_api'];
-        if (isset($publicApiSection['station_power_history_retention_hours'])) {
+        if (array_key_exists('station_power_history_retention_hours', $publicApiSection)) {
             $retentionHours = $publicApiSection['station_power_history_retention_hours'];
             if (!is_int($retentionHours) || $retentionHours < 1) {
                 $errors[] = 'config.public_api.station_power_history_retention_hours must be a positive integer';

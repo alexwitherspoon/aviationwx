@@ -5537,6 +5537,44 @@ class ConfigValidationTest extends TestCase
     }
 
     /**
+     * An explicit null retention is rejected instead of treated as absent.
+     * isset() let null slip through as "unset", and a null retention then hit
+     * the ring writer as if it were a real value. array_key_exists makes the
+     * type check catch it on both the offline and runtime paths. Omitting the
+     * key entirely stays valid.
+     */
+    public function testPublicApiStationPowerHistoryRetentionHours_NullRejectedOmissionValid()
+    {
+        // Offline validator: explicit null is invalid
+        $config = $this->createMinimalConfig();
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => null];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'Null station_power_history_retention_hours should be invalid');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+
+        // Runtime validator: explicit null is invalid
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Null station_power_history_retention_hours should fail runtime validation');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+
+        // Omission stays valid on both paths
+        $config = $this->createMinimalConfig();
+        $result = validateAirportsJsonStructure($config);
+        $this->assertStringNotContainsString(
+            'station_power_history_retention_hours',
+            implode(' ', $result['errors']),
+            'Omitted station_power_history_retention_hours should be valid offline: ' . implode(', ', $result['errors'])
+        );
+
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertStringNotContainsString(
+            'station_power_history_retention_hours',
+            implode(' ', $result['errors']),
+            'Omitted station_power_history_retention_hours should pass runtime validation: ' . implode(', ', $result['errors'])
+        );
+    }
+
+    /**
      * Test public_api.canonical_base_url validation - Valid HTTPS URL
      */
     public function testPublicApiCanonicalBaseUrl_Valid()
