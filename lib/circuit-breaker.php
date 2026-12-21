@@ -325,7 +325,8 @@ function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailureGenerati
     $lockHeld = false;
     $fp = @fopen($backoffFile, 'c+'); // c+ = read/write, create if not exists
     if ($fp === false) {
-        // Can't lock, but we can still try to write (non-critical)
+        // No handle, no lock. Guarded resets bail at the lock check below;
+        // unguarded callers keep the best-effort write.
         $backoffData = [];
         if (file_exists($backoffFile)) {
             $backoffData = @json_decode(@file_get_contents($backoffFile), true) ?: [];
