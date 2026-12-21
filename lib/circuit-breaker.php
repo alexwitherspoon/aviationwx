@@ -322,6 +322,7 @@ function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailureGenerati
     $now = time();
     
     // Use file locking to prevent race conditions
+    $lockHeld = false;
     $fp = @fopen($backoffFile, 'c+'); // c+ = read/write, create if not exists
     if ($fp === false) {
         // Can't lock, but we can still try to write (non-critical)
@@ -332,6 +333,7 @@ function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailureGenerati
     } else {
         // Lock file for exclusive access
         if (@flock($fp, LOCK_EX)) {
+            $lockHeld = true;
             // Read with lock held
             $content = @stream_get_contents($fp);
             if ($content === false || $content === '') {
@@ -357,13 +359,26 @@ function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailureGenerati
         return; // No previous state to reset
     }
 
+    // A guarded reset needs the lock across its whole read-check-write. The
+    // degraded paths above read without the lock, so their guard snapshot is
+    // stale and a failure landing between read and write would be clobbered.
+    // Leave the entry alone instead: the backoff expires on its own and the
+    // next probe re-evaluates. Unguarded callers keep the best-effort write.
+    if ($maxFailureGeneration !== null && !$lockHeld) {
+        if (isset($fp) && $fp !== false) {
+            @flock($fp, LOCK_UN);
+            @fclose($fp);
+        }
+        return;
+    }
+
     // Guarded reset: a higher failure generation than the caller last observed
     // means another worker recorded a failure while this caller was in flight.
     // That backoff is newer than anything this success can vouch for, so leave
     // it alone. Generations, not the raw count: an intervening success can
     // reset the count back below the baseline, hiding a newer failure that the
-    // generation still exposes. The check and the reset below happen under the
-    // same lock.
+    // generation still exposes. For a guarded caller this check and the reset
+    // below run under the same lock; the no-lock degraded path returned above.
     if ($maxFailureGeneration !== null
         && (int) ($backoffData[$key]['failure_generation'] ?? 0) > (int) $maxFailureGeneration) {
         if (isset($fp) && $fp !== false) {
