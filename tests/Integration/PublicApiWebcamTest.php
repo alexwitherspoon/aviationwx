@@ -904,6 +904,12 @@ class PublicApiWebcamTest extends TestCase
         $dimensions = getimagesizefromstring($response['body']);
         $this->assertIsArray($dimensions);
         $this->assertSame(320, $dimensions[0]);
+
+        // Partner-gated custom sizes must stay out of shared caches: private,
+        // never public, so an edge cannot hand a stored copy to an anonymous caller.
+        $cacheControl = $response['headers']['Cache-Control'] ?? '';
+        $this->assertStringContainsString('private', $cacheControl);
+        $this->assertStringNotContainsString('public', $cacheControl);
     }
 
     public function testTransform_PartnerCustomSize_RevalidatesWithIfNoneMatch(): void

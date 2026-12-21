@@ -759,6 +759,13 @@ function sendImageResponse(
         $headers = getNoStoreCacheHeaders(0);
     } else {
         $headers = generateCacheHeaders($webcamRefresh, $webcamRefresh);
+        if ($sizeForMetrics === 'transform') {
+            // Custom sizes are partner-gated, so a shared cache must not store
+            // them: a stored partner response could reach an anonymous caller,
+            // and revoking the key cannot purge it. The origin gate protects
+            // generation; private protects delivery.
+            $headers['Cache-Control'] = 'private, max-age=' . $webcamRefresh;
+        }
     }
     foreach ($headers as $name => $value) {
         header($name . ': ' . $value);
