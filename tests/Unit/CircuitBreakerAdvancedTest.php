@@ -19,6 +19,7 @@ class CircuitBreakerAdvancedTest extends TestCase
     private $backoffFile;
     private $testAirportId = 'test_airport';
     private $testSourceType = 'primary';
+    private $cleanupBackoffTempFiles = [];
     
     protected function setUp(): void
     {
@@ -37,7 +38,39 @@ class CircuitBreakerAdvancedTest extends TestCase
     {
         // Clean up after each test
         $this->cleanupBackoffState();
+        foreach ($this->cleanupBackoffTempFiles as $file) {
+            @unlink($file);
+        }
+        $this->cleanupBackoffTempFiles = [];
         parent::tearDown();
+    }
+
+    // Write a standalone backoff.json for cleanupBackoffEntries tests. Kept
+    // separate from the shared CACHE_BACKOFF_FILE so cleanup runs never touch
+    // state other tests rely on.
+    private function writeCleanupBackoffFile(array $entries): string
+    {
+        $file = tempnam(sys_get_temp_dir(), 'cb-cleanup-');
+        $this->assertIsString($file, 'tempnam must return a path');
+        $this->cleanupBackoffTempFiles[] = $file;
+        file_put_contents($file, json_encode($entries, JSON_PRETTY_PRINT), LOCK_EX);
+
+        return $file;
+    }
+
+    // Run cleanupBackoffEntries with its CLI progress echo suppressed. The
+    // tests assert the file state, not the human-facing summary line.
+    private function runCleanupBackoffEntries(string $file, int $maxAge, bool $dryRun = false): void
+    {
+        $stats = [];
+        ob_start();
+        try {
+            cleanupBackoffEntries($file, $maxAge, $stats, $dryRun, false);
+        } finally {
+            if (ob_get_level() > 0) {
+                ob_end_clean();
+            }
+        }
     }
     
     private function cleanupBackoffState()
@@ -643,6 +676,136 @@ PHP);
             is_dir($path) ? $this->removeTree($path) : @unlink($path);
         }
         @rmdir($dir);
+    }
+
+    /**
+     * A stale entry is tombstoned, not deleted: failures and deadline reset,
+     * failure_generation is kept, and the optional reason fields drop.
+     */
+    public function testCleanupBackoffEntries_StaleEntry_TombstonedWithGenerationKept()
+    {
+        $key = 'cleanup_test_stale';
+        $stale = time() - (8 * 86400);
+        $file = $this->writeCleanupBackoffFile([
+            $key => [
+                'failures' => 3,
+                'failure_generation' => 7,
+                'next_allowed_time' => time() - 100,
+                'last_attempt' => $stale,
+                'backoff_seconds' => 60,
+                'last_failure_reason' => 'HTTP 503',
+            ],
+        ]);
+
+        $this->runCleanupBackoffEntries($file, 604800);
+
+        $data = json_decode(file_get_contents($file), true);
+        $this->assertIsArray($data);
+        $this->assertArrayHasKey($key, $data, 'Stale entry should be tombstoned, not deleted');
+        $entry = $data[$key];
+        $this->assertSame(0, $entry['failures'], 'Tombstone resets the failure count');
+        $this->assertSame(7, $entry['failure_generation'], 'Tombstone keeps failure_generation');
+        $this->assertSame(0, $entry['next_allowed_time'], 'Tombstone clears the deadline');
+        $this->assertSame(0, $entry['backoff_seconds'], 'Tombstone clears backoff');
+        $this->assertGreaterThan($stale, $entry['last_attempt'], 'Tombstone stamps last_attempt');
+        $this->assertArrayNotHasKey('last_failure_reason', $entry, 'Tombstone drops the failure reason');
+    }
+
+    /**
+     * Entries that are not stale are left exactly as they are: a fresh entry
+     * and one whose cooldown is still open.
+     */
+    public function testCleanupBackoffEntries_FreshAndOpenEntriesUntouched()
+    {
+        $now = time();
+        $file = $this->writeCleanupBackoffFile([
+            'fresh' => [
+                'failures' => 1,
+                'failure_generation' => 2,
+                'next_allowed_time' => 0,
+                'last_attempt' => $now,
+                'backoff_seconds' => 0,
+            ],
+            'open' => [
+                'failures' => 3,
+                'failure_generation' => 5,
+                'next_allowed_time' => $now + 120,
+                'last_attempt' => $now - (8 * 86400),
+                'backoff_seconds' => 120,
+            ],
+        ]);
+
+        $this->runCleanupBackoffEntries($file, 604800);
+
+        $data = json_decode(file_get_contents($file), true);
+        $this->assertIsArray($data);
+        $this->assertSame(2, $data['fresh']['failure_generation'], 'Fresh entry untouched');
+        $this->assertSame($now, $data['fresh']['last_attempt'], 'Fresh entry last_attempt untouched');
+        $this->assertSame($now + 120, $data['open']['next_allowed_time'], 'Open circuit entry untouched');
+        $this->assertSame(3, $data['open']['failures'], 'Open circuit entry failures untouched');
+    }
+
+    /**
+     * The race cleanup-cache can hit: a fetch captures the generation, cleanup
+     * tombstones the stale entry, two new failures open the breaker, then the
+     * in-flight fetch records success with its stale baseline. The guard must
+     * catch the newer failures and leave the breaker open.
+     */
+    public function testCleanupBackoffEntries_GuardedSuccessKeepsNewerFailures()
+    {
+        $key = 'cleanup_race';
+        $file = $this->writeCleanupBackoffFile([
+            $key => [
+                'failures' => 5,
+                'failure_generation' => 5,
+                'next_allowed_time' => time() - 100,
+                'last_attempt' => time() - (8 * 86400),
+                'backoff_seconds' => 60,
+            ],
+        ]);
+
+        // An in-flight fetch captures the generation before cleanup runs.
+        $before = checkCircuitBreakerBase($key, $file);
+        $baseline = $before['failure_generation'];
+        $this->assertSame(5, $baseline);
+
+        // Cleanup tombstones the stale entry.
+        $this->runCleanupBackoffEntries($file, 604800);
+
+        // Two new failures land while the fetch is still in flight. The breaker
+        // reaches its threshold and opens.
+        recordCircuitBreakerFailureBase($key, $file, 'transient', 503);
+        recordCircuitBreakerFailureBase($key, $file, 'transient', 503);
+
+        // The in-flight fetch finishes and records success with its stale baseline.
+        recordCircuitBreakerSuccessBase($key, $file, $baseline);
+
+        // The guard must catch the newer failures: breaker stays open.
+        $after = checkCircuitBreakerBase($key, $file);
+        $this->assertTrue($after['skip'], 'Breaker should stay open after a guarded success');
+        $this->assertSame(7, $after['failure_generation'], 'Generation should have advanced to 7');
+        $this->assertSame(2, $after['failures'], 'Newer failures should not be cleared');
+    }
+
+    /**
+     * Dry run counts stale entries without touching the file.
+     */
+    public function testCleanupBackoffEntries_DryRunDoesNotWrite()
+    {
+        $file = $this->writeCleanupBackoffFile([
+            'cleanup_dry' => [
+                'failures' => 3,
+                'failure_generation' => 7,
+                'next_allowed_time' => time() - 100,
+                'last_attempt' => time() - (8 * 86400),
+                'backoff_seconds' => 60,
+            ],
+        ]);
+        $before = file_get_contents($file);
+
+        $this->runCleanupBackoffEntries($file, 604800, true);
+
+        $this->assertSame($before, file_get_contents($file), 'Dry run must not write');
     }
 }
 

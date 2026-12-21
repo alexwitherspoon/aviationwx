@@ -75,6 +75,7 @@ chdir(__DIR__ . '/..');
 require_once __DIR__ . '/../lib/logger.php';
 require_once __DIR__ . '/../lib/config.php';
 require_once __DIR__ . '/../lib/cache-paths.php';
+require_once __DIR__ . '/../lib/circuit-breaker.php';
 require_once __DIR__ . '/../lib/webcam-format-generation.php';
 
 // ============================================================================
@@ -830,67 +831,6 @@ function cleanupDailyTrackingEntries(
     if ($removed > 0 || $verbose) {
         $action = $dryRun ? 'Would remove' : 'Removed';
         echo "  {$description}: {$action} {$removed} entries\n";
-    }
-}
-
-/**
- * Cleanup stale entries in backoff.json
- */
-function cleanupBackoffEntries(
-    string $file,
-    int $maxAge,
-    array &$stats,
-    bool $dryRun,
-    bool $verbose
-): void {
-    if (!file_exists($file)) {
-        if ($verbose) {
-            echo "  Backoff entries: File not found\n";
-        }
-        return;
-    }
-    
-    $content = @file_get_contents($file);
-    if ($content === false) {
-        return;
-    }
-    
-    $data = @json_decode($content, true);
-    if (!is_array($data)) {
-        return;
-    }
-    
-    $now = time();
-    $removed = 0;
-    $modified = false;
-    
-    foreach ($data as $key => $entry) {
-        if (!is_array($entry)) {
-            continue;
-        }
-        
-        // Check last_attempt timestamp
-        $lastAttempt = $entry['last_attempt'] ?? 0;
-        $nextAllowed = $entry['next_allowed_time'] ?? 0;
-        
-        // Remove if both are old and circuit is not open
-        if ($lastAttempt > 0 && ($now - $lastAttempt) > $maxAge && $nextAllowed <= $now) {
-            unset($data[$key]);
-            $removed++;
-            $modified = true;
-            if ($verbose) {
-                echo "  🗑️  Backoff entry: {$key} (last attempt: " . formatAge($now - $lastAttempt) . " ago)\n";
-            }
-        }
-    }
-    
-    if ($modified && !$dryRun) {
-        @file_put_contents($file, json_encode($data, JSON_PRETTY_PRINT), LOCK_EX);
-    }
-    
-    if ($removed > 0 || $verbose) {
-        $action = $dryRun ? 'Would remove' : 'Removed';
-        echo "  Backoff entries (backup): {$action} {$removed} entries\n";
     }
 }
 

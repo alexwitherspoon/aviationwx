@@ -409,6 +409,120 @@ function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailureGenerati
 }
 
 /**
+ * Tombstone stale entries in backoff.json.
+ *
+ * An entry is stale when its last attempt is older than $maxAge and its
+ * cooldown has already expired. Stale entries are reset in place instead of
+ * deleted: failures, deadline, and backoff go to zero while
+ * failure_generation is kept. Deleting the entry would restart the
+ * generation at 1 on the next failure, and a success that captured an older
+ * generation before this cleanup ran would then pass the guard in
+ * recordCircuitBreakerSuccessBase and clear failures recorded after it.
+ *
+ * The read-modify-write holds LOCK_EX, the same exclusive lock the failure
+ * and success writers hold, so cleanup cannot overwrite a concurrent
+ * failure's write with a snapshot taken before the failure landed. If the
+ * lock cannot be taken the file is left alone: a skipped cleanup run is
+ * cheaper than clobbering live breaker state.
+ *
+ * @param string $file Path to backoff.json
+ * @param int $maxAge Seconds an entry must be idle before it counts as stale
+ * @param array &$stats Unused, kept for parity with the other cleanup helpers
+ * @param bool $dryRun Count stale entries without writing
+ * @param bool $verbose Print one line per tombstoned entry
+ * @return void
+ */
+function cleanupBackoffEntries(
+    string $file,
+    int $maxAge,
+    array &$stats,
+    bool $dryRun,
+    bool $verbose
+): void {
+    if (!file_exists($file)) {
+        if ($verbose) {
+            echo "  Backoff entries: File not found\n";
+        }
+        return;
+    }
+
+    $fp = @fopen($file, 'r+');
+    if ($fp === false) {
+        return;
+    }
+
+    if (!@flock($fp, LOCK_EX)) {
+        @fclose($fp);
+        return;
+    }
+
+    $content = @stream_get_contents($fp);
+    if ($content === false || $content === '') {
+        @flock($fp, LOCK_UN);
+        @fclose($fp);
+        return;
+    }
+
+    $data = @json_decode($content, true);
+    if (!is_array($data)) {
+        @flock($fp, LOCK_UN);
+        @fclose($fp);
+        return;
+    }
+
+    $now = time();
+    $removed = 0;
+    $modified = false;
+
+    foreach ($data as $key => $entry) {
+        if (!is_array($entry)) {
+            continue;
+        }
+
+        // Check last_attempt timestamp
+        $lastAttempt = $entry['last_attempt'] ?? 0;
+        $nextAllowed = $entry['next_allowed_time'] ?? 0;
+
+        // Reset if both are old and the circuit is not open
+        if ($lastAttempt > 0 && ($now - $lastAttempt) > $maxAge && $nextAllowed <= $now) {
+            // Tombstone, not delete: keep failure_generation so the guard in
+            // recordCircuitBreakerSuccessBase still catches failures recorded
+            // after a success captured its baseline. The shape matches the
+            // success reset; replacing the whole entry also drops the optional
+            // last_http_code / last_error_time / last_failure_reason fields.
+            $data[$key] = [
+                'failures' => 0,
+                'failure_generation' => (int) ($entry['failure_generation'] ?? 0),
+                'next_allowed_time' => 0,
+                'last_attempt' => $now,
+                'backoff_seconds' => 0
+            ];
+            $removed++;
+            $modified = true;
+            if ($verbose) {
+                $idleDays = (int) floor(($now - $lastAttempt) / 86400);
+                echo "  ♻️  Backoff entry: {$key} (idle {$idleDays}d; reset, generation kept)\n";
+            }
+        }
+    }
+
+    if ($modified && !$dryRun) {
+        @ftruncate($fp, 0);
+        @rewind($fp);
+        @fwrite($fp, json_encode($data, JSON_PRETTY_PRINT));
+        @fflush($fp);
+    }
+
+    @flock($fp, LOCK_UN);
+    @fclose($fp);
+
+    if ($removed > 0 || $verbose) {
+        $action = $dryRun ? 'Would reset' : 'Reset';
+        echo "  Backoff entries (backup): {$action} {$removed} stale entries\n";
+    }
+}
+
+/**
  * Whether HTTP status should update the shared global breaker for this credential.
  */
 function weatherGlobalCircuitBreakerShouldCoordinate(?int $httpCode): bool
