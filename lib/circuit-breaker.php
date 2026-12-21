@@ -522,10 +522,23 @@ function cleanupBackoffEntries(
     }
 
     if ($modified && !$dryRun) {
-        @ftruncate($fp, 0);
-        @rewind($fp);
-        @fwrite($fp, json_encode($data, JSON_PRETTY_PRINT));
-        @fflush($fp);
+        $json = json_encode($data, JSON_PRETTY_PRINT);
+        if ($json !== false) {
+            @ftruncate($fp, 0);
+            @rewind($fp);
+            $written = @fwrite($fp, $json);
+            @fflush($fp);
+            if ($written !== strlen($json)) {
+                // Tombstone write failed or short-wrote (ENOSPC, quota). A
+                // truncated file decodes as "no state" and closes every
+                // breaker, so put the original contents back and log it.
+                @ftruncate($fp, 0);
+                @rewind($fp);
+                @fwrite($fp, $content);
+                @fflush($fp);
+                error_log("cleanupBackoffEntries: backoff rewrite incomplete for {$file}; restored prior contents");
+            }
+        }
     }
 
     @flock($fp, LOCK_UN);
