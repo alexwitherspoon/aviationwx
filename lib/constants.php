@@ -1028,6 +1028,15 @@ if (!defined('STATION_POWER_VRM_SHARED_RPM')) {
 if (!defined('STATION_POWER_VRM_SHARED_BURST')) {
     define('STATION_POWER_VRM_SHARED_BURST', 1);
 }
+// While the shared bucket's state file cannot be persisted the rate limiter
+// fails open: the take is allowed but no token is consumed, so nothing paces
+// calls. Fall back to the pre-bucket fixed spacing instead of letting workers
+// run back to back against the VRM API. 5s matches the unconditional spacing
+// this bucket replaced. The worker wait and 429 retry budgets reserve this
+// spacing per call, so a degraded run still fits inside the worker timeout.
+if (!defined('STATION_POWER_VRM_FAIL_OPEN_SPACING_SECONDS')) {
+    define('STATION_POWER_VRM_FAIL_OPEN_SPACING_SECONDS', 5);
+}
 // Cap in-fetch sleep before one 429 retry, same convention as NOTAM.
 if (!defined('STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS')) {
     define('STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS', 15);

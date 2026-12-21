@@ -51,6 +51,7 @@ final class StationPowerVrmResilienceTest extends TestCase
      */
     private const MUTATED_GLOBALS = [
         'upstreamRateLimitTestRoot',
+        'upstreamRateLimitTestForcePersistFailure',
         'stationPowerTestNow',
         'stationPowerTestSkipSleep',
         'stationPowerTestSleepAccumulatedSeconds',
@@ -335,30 +336,58 @@ final class StationPowerVrmResilienceTest extends TestCase
         $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS, 0));
         $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS + 1, 0));
 
-        // Worker with ~100s left: reserve 5 + the retry call and 4 follow-on
-        // calls x CURL_TIMEOUT leaves 45s for the retry wait. The wall clock can
-        // tick a second between setup and the assertion, so pin both sides of the
-        // boundary with one second of slack instead of the exact edge.
+        // Worker with ~100s left: reserve 5, then the retry call and 4
+        // follow-on calls at CURL_TIMEOUT plus the 5s fail-open spacing
+        // (15s each) leaves 20s for the retry wait. The wall clock can
+        // tick a second between setup and the assertion, so pin both sides of
+        // the boundary with one second of slack instead of the exact edge.
         $GLOBALS['_aviationwx_worker_start_time'] = time();
         $GLOBALS['_aviationwx_worker_timeout'] = 100;
-        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(44, 4), 'One second below the boundary must fit');
-        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(46, 4), 'Above the boundary must not fit');
+        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(19, 4), 'One second below the boundary must fit');
+        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(21, 4), 'Above the boundary must not fit');
         $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(1, 4));
 
-        // Same worker, no calls left after the retry: budget grows by 40s.
-        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(84, 0));
-        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(86, 0));
+        // Same worker, no calls left after the retry: budget grows by 60s.
+        $this->assertTrue(VrmStationPowerProvider::vrm429RetryBudgetFits(79, 0));
+        $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(81, 0));
 
         // Worker almost out of time: even a 1s retry overruns.
         $GLOBALS['_aviationwx_worker_timeout'] = 40;
         $this->assertFalse(VrmStationPowerProvider::vrm429RetryBudgetFits(1, 4));
     }
 
+    public function testWaitAnd429BudgetsReserveFailOpenSpacingPerCall(): void
+    {
+        // Regression: both budget formulas reserved CURL_TIMEOUT per call but
+        // not the fail-open spacing. When the state dir cannot be persisted
+        // every take sleeps 5s before its request, so a retry that fits by
+        // curl alone can still push the run past SIGALRM. 85s worker: reserve
+        // 5, retry call and 4 follow-ons at 15s each leave 5s, so a 15s retry
+        // wait cannot fit. Curl-only math leaves 30s and accepts it.
+        $GLOBALS['_aviationwx_worker_start_time'] = time();
+        $GLOBALS['_aviationwx_worker_timeout'] = 85;
+
+        $this->assertFalse(
+            VrmStationPowerProvider::vrm429RetryBudgetFits(15, 4),
+            'Spacing reservation must reject the retry that curl-only math accepts'
+        );
+
+        // The wait budget is private; pin it through reflection, the same
+        // convention the poll-sleep test uses. Same worker: 5s of wait now,
+        // 30s under curl-only math. One second of wall-clock slack, same
+        // convention as the boundary test above.
+        $method = new ReflectionMethod(VrmStationPowerProvider::class, 'vrmWaitBudgetSeconds');
+        $method->setAccessible(true);
+        $budget = $method->invoke(null, 4);
+        $this->assertLessThanOrEqual(6.0, $budget, 'Wait budget must reserve the spacing band');
+        $this->assertGreaterThanOrEqual(4.0, $budget);
+    }
+
     public function test429SkipsRetryWhenBudgetDoesNotFitAndRecordsOneFailure(): void
     {
         // 40s worker: remaining 40 - reserve 5 - retry call and 4 follow-on
-        // calls x CURL_TIMEOUT = -15. A 3s retry wait cannot fit, so the 429 is
-        // recorded and the fetch fails.
+        // calls at CURL_TIMEOUT plus spacing (15s each) = -40. A 3s retry wait
+        // cannot fit, so the 429 is recorded and the fetch fails.
         $GLOBALS['_aviationwx_worker_start_time'] = time();
         $GLOBALS['_aviationwx_worker_timeout'] = 40;
 
@@ -432,7 +461,7 @@ final class StationPowerVrmResilienceTest extends TestCase
             'Bucket must be empty after the burst token'
         );
 
-        // Worker almost out of time: the stats budget (40 - 5 - 50) cannot
+        // Worker almost out of time: the stats budget (40 - 5 - 75) cannot
         // wait for a refill, so the request is skipped locally.
         $GLOBALS['_aviationwx_worker_start_time'] = time();
         $GLOBALS['_aviationwx_worker_timeout'] = 40;
@@ -455,6 +484,73 @@ final class StationPowerVrmResilienceTest extends TestCase
             'provider' => 'vrm',
             'config' => ['access_token' => self::TOKEN],
         ]));
+    }
+
+    public function testFailOpenBucketKeepsCallsSpacedByFallbackGap(): void
+    {
+        // Force a state-write failure: every take fails open (allowed, not
+        // consumed), so the bucket cannot pace anything. The provider must
+        // keep the pre-bucket fixed spacing between calls instead of letting
+        // them run back to back against the VRM API while storage is broken.
+        $GLOBALS['upstreamRateLimitTestForcePersistFailure'] = true;
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN]
+        );
+
+        $this->assertNotNull($result, 'A fail-open take must still let the fetch proceed');
+        $this->assertGreaterThan(0, $this->httpCalls, 'The request must actually go out');
+        $this->assertGreaterThanOrEqual(
+            STATION_POWER_VRM_FAIL_OPEN_SPACING_SECONDS,
+            (int) $GLOBALS['stationPowerTestSleepAccumulatedSeconds'],
+            'A fail-open take must sleep the fallback spacing instead of racing ahead'
+        );
+    }
+
+    public function testFailOpenSpacingReservationSkipsRetryCurlOnlyMathWouldAccept(): void
+    {
+        // Integration consequence of the budget reservation: with the state
+        // file unwriteable every take pays the 5s fail-open spacing, and the
+        // budgets reserve CURL_TIMEOUT plus that spacing per call. 60s
+        // worker, a 429 on the widget call with a 3s Retry-After: reserve 5,
+        // then the retry call plus its 3 follow-ons at 15s each leaves -5s,
+        // so the retry cannot fit and is skipped. Curl-only math leaves 15s
+        // and would send it. The 429 is on a secondary call, so the fetch
+        // still completes: five calls and 25s of spacing sleeps. Without the
+        // reservation this fetch sends a sixth call and accumulates 33s.
+        $GLOBALS['upstreamRateLimitTestForcePersistFailure'] = true;
+        $GLOBALS['_aviationwx_worker_start_time'] = time();
+        $GLOBALS['_aviationwx_worker_timeout'] = 60;
+
+        $calls = 0;
+        $GLOBALS['stationPowerTestVrmHttpGetHandler'] = function (string $url, string $token) use (&$calls): array {
+            $this->httpCalls++;
+            $calls++;
+
+            if ($calls === 2) {
+                return ['http_code' => 429, 'body' => 'slow down', 'headers' => ['retry-after' => '3']];
+            }
+
+            return ['http_code' => 200, 'body' => '{}', 'headers' => []];
+        };
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN]
+        );
+
+        $this->assertNotNull($result, 'A secondary-call 429 must not abort the fetch');
+        $this->assertSame(5, $this->httpCalls, 'Spacing reservation must reject the retry curl-only math accepts');
+        $this->assertSame(
+            25,
+            (int) $GLOBALS['stationPowerTestSleepAccumulatedSeconds'],
+            'Five takes, five spacing sleeps, no retry wait'
+        );
+
+        // The completed fetch's success record must leave the shared
+        // credential breaker clean even though one call was rate limited.
+        $state = $this->breakerState();
+        $this->assertNotNull($state);
+        $this->assertSame(0, (int) ($state[$this->breakerKey]['failures'] ?? -1));
     }
 
     public function testSixConcurrentWorkersCollectivelyRespectSharedBucket(): void

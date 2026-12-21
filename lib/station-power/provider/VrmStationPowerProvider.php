@@ -473,8 +473,9 @@ final class VrmStationPowerProvider
      * One rate-limited VRM GET with a budget-aware 429 retry.
      *
      * $callsRemaining is how many calls can still follow this one in the
-     * worst case; the 429 retry only proceeds when the wait plus those
-     * calls plus reserve fit inside the remaining worker budget.
+     * worst case; the 429 retry only proceeds when the wait, the retry call
+     * itself, the calls that can still follow, and the reserve all fit
+     * inside the remaining worker budget.
      *
      * @return array{int, string|null, array<string, string>, bool} code, body,
      *   lowercase headers, attempted. attempted=false means no request went
@@ -536,6 +537,35 @@ final class VrmStationPowerProvider
     }
 
     /**
+     * One shared-bucket take, with fail-open pacing.
+     *
+     * When the bucket's state cannot be persisted the rate limiter fails
+     * open: the take is allowed but no token is consumed, so nothing paces
+     * calls. While that is broken, sleep the pre-bucket fixed spacing so
+     * calls keep their gap instead of running back to back. The limiter has
+     * already logged the fail-open; no second log here.
+     */
+    private static function takeSharedVrmToken(string $fingerprint): bool
+    {
+        $consumed = false;
+        if (!upstreamRateTryTake(
+            $fingerprint,
+            STATION_POWER_VRM_SHARED_RPM,
+            STATION_POWER_VRM_SHARED_BURST,
+            self::vrmNow(),
+            $consumed
+        )) {
+            return false;
+        }
+
+        if (!$consumed) {
+            self::vrmSleep(STATION_POWER_VRM_FAIL_OPEN_SPACING_SECONDS);
+        }
+
+        return true;
+    }
+
+    /**
      * Acquire one token from the shared credential bucket, waiting only as
      * long as the worker budget allows. Returns false when the bucket stays
      * empty within budget; the caller must not send the request.
@@ -544,7 +574,7 @@ final class VrmStationPowerProvider
     {
         $fingerprint = self::vrmCredentialFingerprint($token);
 
-        if (upstreamRateTryTake($fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::vrmNow())) {
+        if (self::takeSharedVrmToken($fingerprint)) {
             return true;
         }
 
@@ -575,7 +605,7 @@ final class VrmStationPowerProvider
             if (self::vrmNow() >= $deadline) {
                 break;
             }
-            if (upstreamRateTryTake($fingerprint, STATION_POWER_VRM_SHARED_RPM, STATION_POWER_VRM_SHARED_BURST, self::vrmNow())) {
+            if (self::takeSharedVrmToken($fingerprint)) {
                 return true;
             }
         }
@@ -610,9 +640,10 @@ final class VrmStationPowerProvider
     /**
      * Seconds we may wait on an empty shared bucket.
      *
-     * With a worker timeout: remaining time minus the reserve, the in-flight
-     * call, and the worst case for the calls that can still follow it. Without
-     * one (manual run, tests): the absolute cap.
+     * With a worker timeout: remaining time minus the reserve, and the worst
+     * case for the call this budget gates plus the calls that can still
+     * follow it (CURL_TIMEOUT plus the fail-open spacing each). Without one
+     * (manual run, tests): the absolute cap.
      */
     private static function vrmWaitBudgetSeconds(int $callsRemaining): float
     {
@@ -621,9 +652,13 @@ final class VrmStationPowerProvider
             return (float) STATION_POWER_VRM_TOKEN_WAIT_MAX_SECONDS;
         }
 
-        // +1 reserves CURL_TIMEOUT for the call this budget gates, on top of
-        // the calls that can still follow it.
-        $budget = (float) $remaining - self::SHARED_TOKEN_WAIT_RESERVE_SECONDS - ($callsRemaining + 1) * CURL_TIMEOUT;
+        // +1 covers the call this budget gates, on top of the calls that can
+        // still follow it. Each may also pay the fail-open spacing: when the
+        // limiter cannot persist, every take sleeps that gap before the
+        // request goes out. Reserving it too keeps a degraded run inside the
+        // worker timeout instead of dying on SIGALRM.
+        $budget = (float) $remaining - self::SHARED_TOKEN_WAIT_RESERVE_SECONDS
+            - ($callsRemaining + 1) * (CURL_TIMEOUT + STATION_POWER_VRM_FAIL_OPEN_SPACING_SECONDS);
 
         return max(0.0, $budget);
     }
@@ -653,9 +688,9 @@ final class VrmStationPowerProvider
     /**
      * Whether a 429 in-flight retry fits the remaining worker budget:
      * wait plus the retry call itself plus the calls that can still follow it
-     * (at CURL_TIMEOUT each) plus the SIGALRM reserve must fit inside
-     * getWorkerTimeRemaining(). Without a configured worker timeout, the wait
-     * is capped at the retry maximum.
+     * (CURL_TIMEOUT plus the fail-open spacing each) plus the SIGALRM reserve
+     * must fit inside getWorkerTimeRemaining(). Without a configured worker
+     * timeout, the wait is capped at the retry maximum.
      *
      * Public pure function: the budget math is load bearing (a retry that
      * overruns the worker dies on SIGALRM mid-request), so tests pin it
@@ -668,9 +703,11 @@ final class VrmStationPowerProvider
             return $waitSeconds <= STATION_POWER_VRM_429_RETRY_MAX_WAIT_SECONDS;
         }
 
-        // +1 reserves CURL_TIMEOUT for the retry call itself, on top of the
-        // calls that can still follow it.
-        $budget = $remaining - self::SHARED_TOKEN_WAIT_RESERVE_SECONDS - ($callsRemaining + 1) * CURL_TIMEOUT;
+        // +1 covers the retry call itself, on top of the calls that can
+        // still follow it. Each may also pay the fail-open spacing while
+        // the limiter cannot persist, so reserve that too.
+        $budget = $remaining - self::SHARED_TOKEN_WAIT_RESERVE_SECONDS
+            - ($callsRemaining + 1) * (CURL_TIMEOUT + STATION_POWER_VRM_FAIL_OPEN_SPACING_SECONDS);
 
         return $waitSeconds <= $budget;
     }

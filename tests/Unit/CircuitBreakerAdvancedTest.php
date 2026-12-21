@@ -656,6 +656,103 @@ JSON;
     }
 
     /**
+     * A reader blocked behind a writer must judge the backoff deadline
+     * against the time after the block, not the time it started.
+     *
+     * checkCircuitBreakerBase captures $now before the locked read. The read
+     * blocks behind an in-flight writer; if the backoff expires while the
+     * reader waits, the stale timestamp still compares next_allowed_time as
+     * "in the future" and reports skip=true. The caller stays on cooldown
+     * past the deadline the breaker actually set.
+     *
+     * The parent holds LOCK_EX past the deadline while a child runs the
+     * check. A correct check captures the clock after the blocking read and
+     * reports skip=false; the stale-clock version reports skip=true.
+     */
+    public function testCheckCapturesClockAfterBlockingLockedRead()
+    {
+        $key = 'test_stale_clock_after_block';
+        $this->cleanupBackoffKey($key);
+
+        $tmp = sys_get_temp_dir() . '/cb-stale-clock-' . getmypid() . '-' . bin2hex(random_bytes(6));
+        $this->assertTrue(mkdir($tmp, 0755, true), 'Could not create the marker directory');
+
+        $proc = null;
+        $lockFp = null;
+        try {
+            // Seed an open circuit whose backoff expires a few seconds out.
+            // Written whole, the way the mid-cycle writer test does: this
+            // test owns the entry and asserts on the reader's verdict.
+            $deadline = time() + 3;
+            $state = [$key => [
+                'failures' => CIRCUIT_BREAKER_FAILURE_THRESHOLD,
+                'failure_generation' => CIRCUIT_BREAKER_FAILURE_THRESHOLD,
+                'next_allowed_time' => $deadline,
+                'last_attempt' => $deadline - 10,
+                'backoff_seconds' => 10,
+                'last_failure_reason' => 'stale-clock probe',
+            ]];
+            $this->assertNotFalse(
+                file_put_contents($this->backoffFile, json_encode($state, JSON_PRETTY_PRINT), LOCK_EX)
+            );
+
+            // Writer holds the lock past the deadline: the reader's locked
+            // read blocks until we release below.
+            $lockFp = @fopen($this->backoffFile, 'r+');
+            $this->assertIsResource($lockFp);
+            $this->assertTrue(flock($lockFp, LOCK_EX), 'Test writer must hold the lock');
+
+            $proc = $this->spawnCheckChild($tmp, $key);
+            $this->waitForMarker($tmp . '/reader-started', 5000, 'Reader must start');
+
+            // The reader is inside the check and must be blocked on the lock:
+            // no result marker yet.
+            usleep(500000);
+            $this->assertFileDoesNotExist(
+                $tmp . '/reader-result',
+                'The check must block while a writer holds the backoff file'
+            );
+
+            // Wait past the deadline while the lock is still held.
+            $guard = microtime(true) + 15;
+            while (time() < $deadline + 1) {
+                $this->assertLessThan($guard, microtime(true), 'Test timed out waiting past the deadline');
+                usleep(50000);
+            }
+
+            flock($lockFp, LOCK_UN);
+            fclose($lockFp);
+            $lockFp = null;
+
+            $this->waitForMarker($tmp . '/reader-result', 5000, 'Reader must finish once the writer releases');
+            $result = json_decode((string) file_get_contents($tmp . '/reader-result'), true);
+            $this->assertIsArray($result);
+            $this->assertFalse(
+                $result['skip'] ?? true,
+                'The backoff expired while the reader waited; the check must report skip=false, not judge the deadline with a pre-block timestamp'
+            );
+
+            $status = proc_close($proc);
+            $proc = null;
+            $this->assertSame(0, $status, 'Reader must exit cleanly');
+        } finally {
+            if ($lockFp !== null) {
+                @flock($lockFp, LOCK_UN);
+                @fclose($lockFp);
+            }
+            if ($proc !== null) {
+                $status = proc_get_status($proc);
+                if ($status !== false && $status['running']) {
+                    proc_terminate($proc);
+                }
+                proc_close($proc);
+            }
+            $this->removeTree($tmp);
+            $this->cleanupBackoffKey($key);
+        }
+    }
+
+    /**
      * Spawn a child that runs checkCircuitBreakerBase once against the given
      * backoff file and writes the result to a marker.
      *

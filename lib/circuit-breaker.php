@@ -76,8 +76,6 @@ function readCircuitBreakerBackoffFileLocked($backoffFile): ?array
  * }
  */
 function checkCircuitBreakerBase($key, $backoffFile) {
-    $now = time();
-    
     if (!file_exists($backoffFile)) {
         return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => 0, 'failure_generation' => 0, 'last_failure_reason' => null];
     }
@@ -88,6 +86,12 @@ function checkCircuitBreakerBase($key, $backoffFile) {
     // read can catch it mid-cycle, decode empty content to null, and treat a
     // live breaker as "no state".
     $backoffData = readCircuitBreakerBackoffFileLocked($backoffFile) ?? [];
+    
+    // Capture the clock only after the locked read: that read blocks behind an
+    // in-flight writer, so a timestamp taken before it can be stale by the
+    // time the state lands. Judging next_allowed_time against a pre-block
+    // timestamp reports an already-expired backoff as still open.
+    $now = time();
     
     if (!isset($backoffData[$key])) {
         return ['skip' => false, 'reason' => '', 'backoff_remaining' => 0, 'failures' => 0, 'failure_generation' => 0, 'last_failure_reason' => null];
