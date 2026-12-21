@@ -495,6 +495,7 @@ function cleanupBackoffEntries(
     $now = time();
     $removed = 0;
     $modified = false;
+    $deferredVerboseLines = [];
 
     foreach ($data as $key => $entry) {
         if (!is_array($entry)) {
@@ -523,7 +524,7 @@ function cleanupBackoffEntries(
             $modified = true;
             if ($verbose) {
                 $idleDays = (int) floor(($now - $lastAttempt) / 86400);
-                echo "  ♻️  Backoff entry: {$key} (idle {$idleDays}d; reset, generation kept)\n";
+                $deferredVerboseLines[] = "  ♻️  Backoff entry: {$key} (idle {$idleDays}d; reset, generation kept)\n";
             }
         }
     }
@@ -564,6 +565,16 @@ function cleanupBackoffEntries(
 
     @flock($fp, LOCK_UN);
     @fclose($fp);
+
+    // Per-entry reset lines wait for the write verdict. If the rewrite did
+    // not land, the summary reports the miss and a per-entry "reset" claim
+    // would contradict it in the same run. Dry runs still print them; there
+    // is no write verdict to wait for.
+    if ($verbose && ($dryRun || $rewritten)) {
+        foreach ($deferredVerboseLines as $line) {
+            echo $line;
+        }
+    }
 
     if ($removed > 0 || $verbose) {
         if (!$dryRun && $modified && !$rewritten) {

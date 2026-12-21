@@ -58,15 +58,51 @@ class CircuitBreakerAdvancedTest extends TestCase
         return $file;
     }
 
+    // Write a backoff file carrying an unencodable value (INF via 1e999) in a
+    // live entry alongside one stale entry. Raw JSON by hand: json_encode
+    // cannot produce INF, so the corrupt value must be written directly.
+    // Returns [file path, original contents] so tests can assert the file
+    // was left untouched.
+    private function writeUnencodableBackoffFile(): array
+    {
+        $stale = time() - (8 * 86400);
+        $now = time();
+        $file = tempnam(sys_get_temp_dir(), 'cb-cleanup-');
+        $this->assertIsString($file, 'tempnam must return a path');
+        $this->cleanupBackoffTempFiles[] = $file;
+
+        $original = <<<JSON
+{
+    "stale_key": {
+        "failures": 3,
+        "failure_generation": 7,
+        "next_allowed_time": 0,
+        "last_attempt": {$stale},
+        "backoff_seconds": 0
+    },
+    "live_key": {
+        "failures": 1,
+        "failure_generation": 1,
+        "next_allowed_time": 0,
+        "last_attempt": {$now},
+        "backoff_seconds": 1e999
+    }
+}
+JSON;
+        file_put_contents($file, $original, LOCK_EX);
+
+        return [$file, $original];
+    }
+
     // Run cleanupBackoffEntries, capturing its CLI progress echo. Most tests
     // assert the file state only; tests where the summary line is the contract
     // use the returned output.
-    private function runCleanupBackoffEntries(string $file, int $maxAge, bool $dryRun = false): string
+    private function runCleanupBackoffEntries(string $file, int $maxAge, bool $dryRun = false, bool $verbose = false): string
     {
         $stats = [];
         ob_start();
         try {
-            cleanupBackoffEntries($file, $maxAge, $stats, $dryRun, false);
+            cleanupBackoffEntries($file, $maxAge, $stats, $dryRun, $verbose);
         } finally {
             $output = ob_get_clean();
         }
@@ -739,34 +775,7 @@ PHP);
      */
     public function testCleanupBackoffEntries_EncodeFailure_LeavesFileUntouchedAndLogs()
     {
-        $stale = time() - (8 * 86400);
-        $now = time();
-        $file = tempnam(sys_get_temp_dir(), 'cb-cleanup-');
-        $this->assertIsString($file, 'tempnam must return a path');
-        $this->cleanupBackoffTempFiles[] = $file;
-
-        // Raw JSON on purpose: json_encode cannot produce INF, so the corrupt
-        // value has to be written by hand. The live entry keeps the file from
-        // being encodable once the stale entry is tombstoned.
-        $original = <<<JSON
-{
-    "stale_key": {
-        "failures": 3,
-        "failure_generation": 7,
-        "next_allowed_time": 0,
-        "last_attempt": {$stale},
-        "backoff_seconds": 0
-    },
-    "live_key": {
-        "failures": 1,
-        "failure_generation": 1,
-        "next_allowed_time": 0,
-        "last_attempt": {$now},
-        "backoff_seconds": 1e999
-    }
-}
-JSON;
-        file_put_contents($file, $original, LOCK_EX);
+        [$file, $original] = $this->writeUnencodableBackoffFile();
 
         $summary = '';
         $log = $this->captureErrorLog(function () use ($file, &$summary) {
@@ -777,6 +786,45 @@ JSON;
         $this->assertStringContainsString('could not encode backoff rewrite', $log, 'Encode failure must be logged');
         $this->assertStringContainsString('nothing written', $summary, 'Summary must report the miss, not a reset');
         $this->assertStringNotContainsString('Reset 1 stale entries', $summary, 'Summary must not claim a reset that never happened');
+    }
+
+    /**
+     * Verbose output on a successful rewrite still names each tombstoned
+     * entry, so operators can see what the reset touched.
+     */
+    public function testCleanupBackoffEntries_VerboseSuccessfulRewrite_PrintsPerEntryLine()
+    {
+        $key = 'cleanup_verbose_ok';
+        $file = $this->writeCleanupBackoffFile([
+            $key => [
+                'failures' => 3,
+                'failure_generation' => 7,
+                'next_allowed_time' => 0,
+                'last_attempt' => time() - (8 * 86400),
+                'backoff_seconds' => 60,
+            ],
+        ]);
+
+        $output = $this->runCleanupBackoffEntries($file, 604800, false, true);
+
+        $this->assertStringContainsString("Backoff entry: {$key}", $output, 'Verbose run should name each reset entry');
+        $this->assertStringContainsString('Reset 1 stale entries', $output, 'Summary should count the written reset');
+    }
+
+    /**
+     * When the rewrite could not be encoded, verbose per-entry "reset" lines
+     * must not print: the summary already reports nothing written, and a
+     * per-entry claim would contradict it in the same run.
+     */
+    public function testCleanupBackoffEntries_VerboseEncodeFailure_SuppressesPerEntryResetClaim()
+    {
+        [$file, $original] = $this->writeUnencodableBackoffFile();
+
+        $output = $this->runCleanupBackoffEntries($file, 604800, false, true);
+
+        $this->assertStringNotContainsString('Backoff entry:', $output, 'Per-entry reset lines must not print when nothing was written');
+        $this->assertStringContainsString('nothing written', $output, 'Summary must report the miss');
+        $this->assertSame($original, file_get_contents($file), 'Encode failure must leave the file untouched');
     }
 
     /**
