@@ -125,11 +125,14 @@ final class StationPowerHistoryLockTest extends TestCase
         $pvpA = 111.5;
         $pvpB = 222.5;
 
+        $procs = [];
         try {
             $procA = $this->spawnLockHolderChild($historyPhp, $tmp, self::AIRPORT, $tsA, $pvpA);
+            $procs['a'] = $procA;
             $this->waitForMarker($tmp . '/a-holds-lock', 5000, 'Writer A must acquire the lock');
 
             $procB = $this->spawnUpsertChild($historyPhp, $tmp, self::AIRPORT, $tsB, $pvpB);
+            $procs['b'] = $procB;
             $this->waitForMarker($tmp . '/b-attempted', 5000, 'Writer B must start');
 
             // Give B time to reach the lock. It has to still be blocked here:
@@ -148,7 +151,9 @@ final class StationPowerHistoryLockTest extends TestCase
             $this->waitForMarker($tmp . '/a-done', 5000, 'Writer A must finish once released');
 
             $statusB = proc_close($procB);
+            unset($procs['b']);
             $statusA = proc_close($procA);
+            unset($procs['a']);
             $this->assertSame(0, $statusA, 'Writer A must exit cleanly');
             $this->assertSame(0, $statusB, 'Writer B must exit cleanly');
 
@@ -157,6 +162,21 @@ final class StationPowerHistoryLockTest extends TestCase
             $this->assertArrayHasKey((string) $tsA, $history['buckets'], 'Writer A bucket must survive');
             $this->assertArrayHasKey((string) $tsB, $history['buckets'], 'Writer B bucket must survive');
         } finally {
+            // An assertion above can fail with a child still running. Writer A
+            // parks on the release signal, so send it (if the test has not
+            // already) and let A unwind instead of sitting on the lock. Then
+            // stop and reap every child that has not finished cleanly, so no
+            // process is still writing into the marker directory when it goes.
+            if (!file_exists($tmp . '/a-release-signal')) {
+                @file_put_contents($tmp . '/a-release-signal', (string) microtime(true));
+            }
+            foreach ($procs as $proc) {
+                $status = proc_get_status($proc);
+                if ($status !== false && $status['running']) {
+                    proc_terminate($proc);
+                }
+                proc_close($proc);
+            }
             $this->removeTree($tmp);
         }
     }
