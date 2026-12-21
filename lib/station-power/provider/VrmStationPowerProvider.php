@@ -266,12 +266,13 @@ final class VrmStationPowerProvider
         // diagnostics, hourly).
         [$code, $body, , $attempted] = self::httpGetRateLimited($statsUrl, $token, 'stats', 4);
         if (!$attempted) {
-            // Shared bucket exhausted within budget: no request went out and no
-            // breaker failure is recorded. This is a local throttle decision, so
-            // it signals the skip with an exception the worker maps to exit 2
-            // (skip), not an upstream failure. Only stats throws; secondary
+            // No request went out and no breaker failure is recorded. Two
+            // causes, both local throttle decisions: the shared bucket stayed
+            // empty within budget, or another worker opened the credential
+            // breaker after the token was taken. Either way the worker exits
+            // 2 (skip), not an upstream failure. Only stats throws; secondary
             // calls degrade to null and let the fetch finish.
-            throw new StationPowerVrmThrottledException('shared VRM rate-limit bucket empty within budget');
+            throw new StationPowerVrmThrottledException('shared VRM throttle: rate-limit bucket empty or credential breaker open');
         }
         if ($code !== HTTP_STATUS_OK || $body === null || $body === '') {
             // 429 failures are already recorded against the credential breaker
@@ -475,13 +476,25 @@ final class VrmStationPowerProvider
      * calls plus reserve fit inside the remaining worker budget.
      *
      * @return array{int, string|null, array<string, string>, bool} code, body,
-     *   lowercase headers, attempted. attempted=false means the shared bucket
-     *   stayed empty within budget and no request went out (no breaker failure
-     *   recorded; this is a local throttle decision).
+     *   lowercase headers, attempted. attempted=false means no request went
+     *   out: either the shared bucket stayed empty within budget, or the
+     *   credential breaker was found open after the token was taken. No
+     *   breaker failure is recorded either way; both are local throttle
+     *   decisions.
      */
     private static function httpGetRateLimited(string $url, string $token, string $label, int $callsRemaining): array
     {
         if (!self::acquireSharedVrmToken($token, $label, $callsRemaining)) {
+            return [0, null, [], false];
+        }
+
+        // The entry breaker check and this send are not atomic: a parallel
+        // worker can open the shared credential breaker in between (a 429
+        // from another site on the same token). Re-check before sending so a
+        // token taken after the breaker opened does not slip past the
+        // cooldown. No request goes out, so this stays a local throttle
+        // decision (attempted=false, no failure recorded).
+        if (self::isCredentialBreakerOpen($token)) {
             return [0, null, [], false];
         }
 
@@ -494,8 +507,12 @@ final class VrmStationPowerProvider
             if ($wait !== null && self::vrm429RetryBudgetFits($wait, $callsRemaining)) {
                 self::vrmSleep($wait);
                 // The retry is a real outbound request; take another token so
-                // it cannot sneak past the shared bucket.
-                if (self::acquireSharedVrmToken($token, $label . ' retry', $callsRemaining)) {
+                // it cannot sneak past the shared bucket, and re-check the
+                // breaker: the wait is a window for another worker to open
+                // it. Skip the retry send if it did; the 429 already taken is
+                // still recorded below.
+                if (self::acquireSharedVrmToken($token, $label . ' retry', $callsRemaining)
+                    && !self::isCredentialBreakerOpen($token)) {
                     [$retryCode, $retryBody, $retryHeaders] = self::performVrmHttpGet($url, $token);
                     if ($retryCode !== HTTP_STATUS_TOO_MANY_REQUESTS) {
                         return [$retryCode, $retryBody, $retryHeaders, true];
@@ -505,12 +522,12 @@ final class VrmStationPowerProvider
                     $headers = $retryHeaders;
                 }
             }
-            // Retry skipped (hint over cap or budget), did not fit, or the
-            // retry was also rate limited: record one credential failure. This
-            // only counts toward the breaker when the fetch fails on this call;
-            // a secondary call lets the fetch finish, and the success record at
-            // the end resets the breaker, because a completed fetch means the
-            // token works.
+            // Retry skipped (hint over cap or budget, no budget fit, breaker
+            // opened during the wait, or the retry was also rate limited):
+            // record one credential failure. This only counts toward the
+            // breaker when the fetch fails on this call; a secondary call lets
+            // the fetch finish, and the success record at the end resets the
+            // breaker, because a completed fetch means the token works.
             self::recordVrmCredentialFailure($token, $code, $headers, $label . ' rate limited');
         }
 

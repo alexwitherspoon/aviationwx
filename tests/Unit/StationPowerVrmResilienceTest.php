@@ -245,6 +245,57 @@ final class StationPowerVrmResilienceTest extends TestCase
         $this->assertSame(0, (int) ($state[$this->breakerKey]['next_allowed_time'] ?? -1));
     }
 
+    /**
+     * A breaker another worker opens mid-fetch must stop the requests this
+     * fetch has not sent yet.
+     *
+     * httpGetRateLimited used to send right after taking a shared token, with
+     * no re-check of the credential breaker. A parallel worker's 429 can open
+     * the shared breaker after a worker's entry check but before its next
+     * send, and the token taken in that window still went out. Every send now
+     * re-checks the breaker after the token is acquired, so a token taken
+     * after the breaker opened never reaches the wire.
+     *
+     * The fake handler opens the shared breaker while handling the (successful)
+     * stats response, the way a parallel worker's 429 would. Only stats goes
+     * out; widget, overallstats, diagnostics, hourly, and daily are all stopped
+     * by the post-token breaker re-check.
+     */
+    public function testBreakerOpenedMidFetchStopsRequestsNotYetSent(): void
+    {
+        $GLOBALS['stationPowerTestVrmHttpGetHandler'] = function (string $url, string $token): array {
+            $this->httpCalls++;
+
+            // The first call out is stats. Open the shared credential breaker
+            // while handling this response, the way another worker's 429 would.
+            if ($this->httpCalls === 1) {
+                recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', 429, 'parallel worker 429');
+                recordCircuitBreakerFailureBase($this->breakerKey, CACHE_BACKOFF_FILE, 'transient', 429, 'parallel worker 429');
+            }
+
+            return ['http_code' => 200, 'body' => '{}', 'headers' => []];
+        };
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN]
+        );
+
+        // Only stats reached the wire; every later request was stopped before
+        // any HTTP went out.
+        $this->assertSame(1, $this->httpCalls, 'Requests after the breaker opened must not reach the wire');
+
+        // The fetch still completes on the stats data it already holds.
+        $this->assertIsArray($result);
+
+        // The parallel worker's failures outlive the guarded success reset. The
+        // reset only clears up to the generation captured at entry, so the
+        // mid-flight failures and their cooldown survive.
+        $this->assertTrue(
+            VrmStationPowerProvider::isCredentialBreakerOpen(self::TOKEN),
+            'A breaker opened mid-fetch must stay open'
+        );
+    }
+
     // ------------------------------------------------------------------
     // 429 budget math
     // ------------------------------------------------------------------
