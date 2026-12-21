@@ -862,8 +862,17 @@ function cleanupOrphanedAirportFiles(
         [CACHE_WEATHER_HISTORY_DIR . '/*.json', '/\/([a-z0-9]+)\.json$/i'],
         // Station power snapshot: cache/station-power/{airport}.json
         [CACHE_STATION_POWER_DIR . '/*.json', '/\/([a-z0-9]+)\.json$/i'],
+        // Snapshot atomic-write temps: a killed writer leaves these behind
+        // and a later pid never cleans them; reclaim orphans by age.
+        [CACHE_STATION_POWER_DIR . '/*.tmp.*', '/\/([a-z0-9]+)\.json\.tmp\.\d+$/i'],
         // Station power history ring: cache/station-power-history/{airport}.json
         [CACHE_STATION_POWER_HISTORY_DIR . '/*.json', '/\/([a-z0-9]+)\.json$/i'],
+        // History writer locks: a held lock is always fresh (bounded
+        // read-modify-write), so the age gate only reaches locks a dead
+        // process left behind.
+        [CACHE_STATION_POWER_HISTORY_DIR . '/*.lock', '/\/([a-z0-9]+)\.lock$/i'],
+        // History ring atomic-write temps, same leak shape as snapshots.
+        [CACHE_STATION_POWER_HISTORY_DIR . '/*.tmp.*', '/\/([a-z0-9]+)\.json\.tmp\.\d+$/i'],
         // Outage files in cache root
         [CACHE_BASE_DIR . '/outage_*.json', '/outage_([a-z0-9]+)\.json$/i'],
         // NOTAM files
