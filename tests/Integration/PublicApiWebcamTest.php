@@ -827,6 +827,41 @@ class PublicApiWebcamTest extends TestCase
         );
     }
 
+    public function testTransform_AnonymousCustomSize_FramelessCamera_RequiresPartnerKey(): void
+    {
+        // Auth precedes resource state: with no servable frame, a custom-size
+        // request still gets the gate's 401, not the 503 a bare original gets.
+        self::removeFixtureTree();
+
+        $bare = $this->apiRequest(
+            '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image'
+        );
+        $this->assertSame(503, $bare['status'], 'Premise: frameless camera 503s on a bare request');
+
+        $response = $this->apiRequest(
+            '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image?width=320'
+        );
+        $this->assertSame(401, $response['status']);
+        $this->assertSame(
+            'PARTNER_KEY_REQUIRED',
+            $response['json']['error']['code'] ?? null
+        );
+    }
+
+    public function testTransform_AnonymousCustomHeight_RequiresPartnerKey(): void
+    {
+        // Height-only transforms go through the same gate as width.
+        $response = $this->apiRequest(
+            '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image?height=240'
+        );
+
+        $this->assertSame(401, $response['status']);
+        $this->assertSame(
+            'PARTNER_KEY_REQUIRED',
+            $response['json']['error']['code'] ?? null
+        );
+    }
+
     public function testTransform_InvalidApiKey_Rejected(): void
     {
         $response = $this->apiRequest(
@@ -852,6 +887,27 @@ class PublicApiWebcamTest extends TestCase
         $dimensions = getimagesizefromstring($response['body']);
         $this->assertIsArray($dimensions);
         $this->assertSame(320, $dimensions[0]);
+    }
+
+    public function testProfile_Faa_StaysPublicWithoutPartnerKey(): void
+    {
+        // profile=faa short-circuits before dimension parsing, so it stays
+        // public without a key, and a stray width= must not trip the gate.
+        $response = $this->apiRequest(
+            '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image?profile=faa'
+        );
+
+        $this->assertSame(200, $response['status']);
+        $this->assertStringContainsString('image/jpeg', $response['content_type']);
+        $dimensions = getimagesizefromstring($response['body']);
+        $this->assertIsArray($dimensions);
+        $this->assertSame($dimensions[0] * 3, $dimensions[1] * 4, 'FAA output is 4:3');
+
+        $withWidth = $this->apiRequest(
+            '/airports/' . self::$testAirport . '/webcams/' . self::$testCam .
+            '/image?profile=faa&width=320'
+        );
+        $this->assertSame(200, $withWidth['status']);
     }
 
     public function testTransform_CorruptNewestOriginal_UsesNewestServableCapture(): void
