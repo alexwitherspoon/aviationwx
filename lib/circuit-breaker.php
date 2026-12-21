@@ -441,11 +441,11 @@ function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailureGenerati
  * lock cannot be taken the file is left alone: a skipped cleanup run is
  * cheaper than clobbering live breaker state.
  *
- * Write failures never read as success. A short or failed tombstone write
- * restores the original contents and logs the outcome; if the restore also
- * fails, that is logged too. A file that cannot be encoded (INF/NAN from an
- * already-corrupt value) is left untouched. The summary only counts entries
- * that actually landed on disk.
+ * The write path reports what it cannot do. A short or failed tombstone
+ * write restores the original contents and logs the outcome; if the
+ * restore also fails, that is logged too. A file that cannot be encoded
+ * (INF/NAN from an already-corrupt value) is left untouched. The summary
+ * counts a reset only when the rewrite's fwrite reports a full write.
  *
  * @param string $file Path to backoff.json
  * @param int $maxAge Seconds an entry must be idle before it counts as stale
@@ -567,8 +567,9 @@ function cleanupBackoffEntries(
 
     if ($removed > 0 || $verbose) {
         if (!$dryRun && $modified && !$rewritten) {
-            // Nothing landed on disk (encode failure or a failed restore), so
-            // report the miss instead of a reset count.
+            // The tombstone did not land: either the rewrite could not be
+            // encoded, or the write failed and the file was restored. Report
+            // the miss instead of a reset count.
             echo "  Backoff entries (backup): nothing written, {$removed} stale entries not reset\n";
         } else {
             $action = $dryRun ? 'Would reset' : 'Reset';
