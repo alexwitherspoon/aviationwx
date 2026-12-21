@@ -867,9 +867,12 @@ function cleanupOrphanedAirportFiles(
         [CACHE_STATION_POWER_DIR . '/*.tmp.*', '/\/([a-z0-9]+)\.json\.tmp\.\d+$/i'],
         // Station power history ring: cache/station-power-history/{airport}.json
         [CACHE_STATION_POWER_HISTORY_DIR . '/*.json', '/\/([a-z0-9]+)\.json$/i'],
-        // History writer locks: a held lock is always fresh (bounded
-        // read-modify-write), so the age gate only reaches locks a dead
-        // process left behind.
+        // History writer locks: locks for configured airports are skipped
+        // by the configured-airport check below. A removed airport has no
+        // live writer, so any lock found there is dead-process debris.
+        // The age gate is a second guard, not the safeguard: mtime is
+        // creation-time, not acquisition-time, so the gate alone would
+        // not protect a lock a live writer still holds.
         [CACHE_STATION_POWER_HISTORY_DIR . '/*.lock', '/\/([a-z0-9]+)\.lock$/i'],
         // History ring atomic-write temps, same leak shape as snapshots.
         [CACHE_STATION_POWER_HISTORY_DIR . '/*.tmp.*', '/\/([a-z0-9]+)\.json\.tmp\.\d+$/i'],
