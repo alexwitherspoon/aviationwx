@@ -862,6 +862,23 @@ class PublicApiWebcamTest extends TestCase
         );
     }
 
+    public function testTransform_AnonymousCustomSize_ConditionalRequest_StillGets401(): void
+    {
+        // A conditional header must not swallow the gate's error: the
+        // response keeps its 401 status and PARTNER_KEY_REQUIRED body
+        // instead of being downgraded to a bodyless 304.
+        $response = $this->apiRequest(
+            '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image?width=320',
+            ['If-None-Match: *']
+        );
+
+        $this->assertSame(401, $response['status']);
+        $this->assertSame(
+            'PARTNER_KEY_REQUIRED',
+            $response['json']['error']['code'] ?? null
+        );
+    }
+
     public function testTransform_InvalidApiKey_Rejected(): void
     {
         $response = $this->apiRequest(
@@ -887,6 +904,25 @@ class PublicApiWebcamTest extends TestCase
         $dimensions = getimagesizefromstring($response['body']);
         $this->assertIsArray($dimensions);
         $this->assertSame(320, $dimensions[0]);
+    }
+
+    public function testTransform_PartnerCustomSize_RevalidatesWithIfNoneMatch(): void
+    {
+        // Partner revalidation stays intact: the transformed image revalidates
+        // through its integrity headers, independent of the JSON error path.
+        $first = $this->apiRequest(
+            '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image?width=320',
+            ['X-API-Key: ' . self::PARTNER_API_KEY]
+        );
+        $this->assertSame(200, $first['status']);
+        $etag = $first['headers']['ETag'] ?? null;
+        $this->assertNotNull($etag);
+
+        $second = $this->apiRequest(
+            '/airports/' . self::$testAirport . '/webcams/' . self::$testCam . '/image?width=320',
+            ['X-API-Key: ' . self::PARTNER_API_KEY, 'If-None-Match: ' . $etag]
+        );
+        $this->assertSame(304, $second['status']);
     }
 
     public function testProfile_Faa_StaysPublicWithoutPartnerKey(): void
