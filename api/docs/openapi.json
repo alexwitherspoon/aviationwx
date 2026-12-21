@@ -356,7 +356,7 @@
           {
             "name": "width",
             "in": "query",
-            "description": "Target width in pixels (16-3840). With height, center-crops to the aspect ratio then scales; alone, scales proportionally. Ignored when profile is set. Requires a partner API key; anonymous requests get 401.",
+            "description": "Target width in pixels (16-3840). With height, center-crops to the aspect ratio then scales; alone, scales proportionally. Ignored when profile, metadata, or download is set. Requires a partner API key; anonymous requests get 401.",
             "schema": {
               "type": "integer",
               "minimum": 16,
@@ -367,7 +367,7 @@
           {
             "name": "height",
             "in": "query",
-            "description": "Target height in pixels (16-2160). With width, center-crops to the aspect ratio then scales; alone, scales proportionally. Ignored when profile is set. Requires a partner API key; anonymous requests get 401.",
+            "description": "Target height in pixels (16-2160). With width, center-crops to the aspect ratio then scales; alone, scales proportionally. Ignored when profile, metadata, or download is set. Requires a partner API key; anonymous requests get 401.",
             "schema": {
               "type": "integer",
               "minimum": 16,
