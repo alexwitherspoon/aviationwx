@@ -5851,6 +5851,114 @@ class ConfigValidationTest extends TestCase
         $this->assertStringContainsString('installation_id', implode(' ', $result['errors']));
     }
 
+    // station_power credential validation with maintenance branching.
+    // The runtime validator is the gate production loadConfig() uses, so a
+    // bad block here means the airport never loads; maintenance downgrades
+    // it to a warning so one bad airport cannot take down the whole config.
+
+    public function testRuntimeSchemaRejectsBadStationPowerForLiveAirport(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'vrm',
+            'config' => [
+                'installation_id' => 1,
+                // access_token intentionally missing
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Bad station_power on a live airport must fail the load: ' . implode('; ', $result['errors']));
+        $this->assertStringContainsString('access_token', implode(' ', $result['errors']));
+        $this->assertSame([], $result['warnings']);
+    }
+
+    public function testRuntimeSchemaWarnsOnBadStationPowerForMaintenanceAirport(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['maintenance'] = true;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'vrm',
+            'config' => [
+                'installation_id' => 1,
+                // access_token intentionally missing
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertTrue($result['valid'], 'Maintenance airport with bad station_power must still load: ' . implode('; ', $result['errors']));
+        $this->assertSame([], $result['errors']);
+        $this->assertStringContainsString('access_token', implode(' ', $result['warnings']));
+    }
+
+    public function testRuntimeSchemaMaintenanceMustBeStrictlyTrue(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['maintenance'] = false;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'vrm',
+            'config' => [
+                'installation_id' => 1,
+                // access_token intentionally missing
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'maintenance: false must not downgrade to a warning');
+        $this->assertStringContainsString('access_token', implode(' ', $result['errors']));
+        $this->assertSame([], $result['warnings']);
+    }
+
+    public function testRuntimeSchemaAcceptsValidStationPowerBlock(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'vrm',
+            'config' => [
+                'installation_id' => 12345,
+                'access_token' => 'test_token_for_validation_only',
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertTrue($result['valid'], implode('; ', $result['errors']));
+        $this->assertSame([], $result['warnings']);
+    }
+
+    public function testOfflineStructureWarnsOnBadStationPowerForMaintenanceAirport(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['maintenance'] = true;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'vrm',
+            'config' => [
+                'installation_id' => 1,
+                // access_token intentionally missing
+            ],
+        ];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertTrue($result['valid'], 'Offline validator must match production: maintenance airport must still validate: ' . implode('; ', $result['errors']));
+        $this->assertSame([], $result['errors']);
+        $this->assertStringContainsString('access_token', implode(' ', $result['warnings']));
+    }
+
+    public function testBothValidatorsAgreeOnStationPowerMessages(): void
+    {
+        // Drift guard: the same bad block must produce identical error text
+        // from both validators, or CI and production will diverge.
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'other',
+        ];
+        $offline = validateAirportsJsonStructure($config);
+        $runtime = validateRuntimeConfigSchema($config);
+        $this->assertFalse($offline['valid']);
+        $this->assertFalse($runtime['valid']);
+        $this->assertSame($offline['errors'], $runtime['errors']);
+    }
+
     /**
      * Test station_power_worker_pool_size validation (global config)
      */
