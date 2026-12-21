@@ -1343,7 +1343,18 @@ final class VrmStationPowerProvider
             if (!is_array($last) || !isset($last[0]) || !is_numeric($last[0])) {
                 continue;
             }
-            $t = (int) $last[0];
+            // is_numeric also admits INF and NAN, and PHP casts both to 0, so a
+            // non-finite timestamp would zero-fill sample_time_ms and read as
+            // real data. Reject non-finite and non-positive values up front, and
+            // re-check after the cast so it can never land on a usable 0.
+            $tsFloat = (float) $last[0];
+            if (!is_finite($tsFloat) || $tsFloat <= 0) {
+                continue;
+            }
+            $t = (int) $tsFloat;
+            if ($t <= 0) {
+                continue;
+            }
             if ($max === null || $t > $max) {
                 $max = $t;
             }

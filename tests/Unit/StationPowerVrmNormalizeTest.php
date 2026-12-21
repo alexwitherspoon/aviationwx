@@ -45,6 +45,48 @@ final class StationPowerVrmNormalizeTest extends TestCase
         $this->assertNull($canonical['load_daily_wh_local']);
     }
 
+    /**
+     * A non-finite last-row timestamp must not zero-fill sample_time_ms.
+     * is_numeric admits INF and NAN, and (int) casts both to 0, so without the
+     * guard a garbage timestamp reads as real data. INF/NAN/negative rows are
+     * skipped; a valid sibling timestamp still wins.
+     */
+    public function testMaxSampleTimeMsIgnoresNonFiniteTimestamps(): void
+    {
+        // All rows INF: sample_time_ms must be null, never 0
+        $stats = [
+            'success' => true,
+            'records' => [
+                'bs' => [[INF, 85.0, 85.0, 85.0]],
+                'consumption' => [[INF, 120.0, 120.0, 120.0]],
+            ],
+        ];
+        $canonical = VrmStationPowerProvider::normalizeFromStatsResponse($stats, null, 1);
+        $this->assertNull($canonical['sample_time_ms'], 'INF timestamps must not zero-fill sample_time_ms');
+
+        // NAN and negative timestamps are also rejected
+        $stats = [
+            'success' => true,
+            'records' => [
+                'bs' => [[NAN, 85.0, 85.0, 85.0]],
+                'consumption' => [[-5, 120.0, 120.0, 120.0]],
+            ],
+        ];
+        $canonical = VrmStationPowerProvider::normalizeFromStatsResponse($stats, null, 1);
+        $this->assertNull($canonical['sample_time_ms'], 'NAN and negative timestamps must not set sample_time_ms');
+
+        // A valid sibling timestamp still wins when another row is INF
+        $stats = [
+            'success' => true,
+            'records' => [
+                'bs' => [[INF, 85.0, 85.0, 85.0]],
+                'consumption' => [[1700000000000, 120.0, 120.0, 120.0]],
+            ],
+        ];
+        $canonical = VrmStationPowerProvider::normalizeFromStatsResponse($stats, null, 1);
+        $this->assertSame(1700000000000, $canonical['sample_time_ms'], 'A valid timestamp must still be picked');
+    }
+
     public function testCanonicalCurrentValuesUseAvgNotMaxOnVariableRows(): void
     {
         // Live VRM four-element rows are [ts, avg, min, max] (probe-confirmed
