@@ -215,7 +215,6 @@ function recordCircuitBreakerFailureBase(
 
     $state['backoff_seconds'] = $backoffSeconds;
     // Never shrink an open cooldown: keep the later of the stored and computed deadlines.
-    // Never shrink an open cooldown: keep the later of the stored and computed deadlines.
     $state['next_allowed_time'] = max((int)($state['next_allowed_time'] ?? 0), $now + $backoffSeconds);
         
         @file_put_contents($backoffFile, json_encode($backoffData, JSON_PRETTY_PRINT), LOCK_EX);
@@ -282,7 +281,6 @@ function recordCircuitBreakerFailureBase(
     );
 
     $state['backoff_seconds'] = $backoffSeconds;
-    // Never shrink an open cooldown: keep the later of the stored and computed deadlines.
     // Never shrink an open cooldown: keep the later of the stored and computed deadlines.
     $state['next_allowed_time'] = max((int)($state['next_allowed_time'] ?? 0), $now + $backoffSeconds);
     
