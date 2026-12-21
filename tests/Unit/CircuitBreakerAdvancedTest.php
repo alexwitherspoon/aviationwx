@@ -221,7 +221,49 @@ class CircuitBreakerAdvancedTest extends TestCase
         // Rate limit backoff should be capped at 10s even with many failures
         $this->assertLessThanOrEqual(10, $result['backoff_remaining'], 'Rate limit backoff should cap at 10s');
     }
-    
+
+    /**
+     * A later failure with a shorter computed backoff must not shorten an
+     * open cooldown.
+     *
+     * recordCircuitBreakerFailureBase used to overwrite next_allowed_time
+     * with the latest computed deadline. A 429 carrying Retry-After: 300
+     * opens a long cooldown, but the next 429 without a header computes a
+     * short backoff and, overwriting the deadline, pulled the cooldown back
+     * down to it. The stored deadline is now the later of the two, so a
+     * cooldown only ever grows.
+     */
+    public function testBackoffCooldown_NeverShrinksOnShorterBackoff()
+    {
+        $key = 'test_next_allowed_never_shrinks';
+        $this->cleanupBackoffKey($key);
+
+        try {
+            // Failure 1: 429, no header. Short rate-limit backoff.
+            recordCircuitBreakerFailureBase($key, $this->backoffFile, 'transient', 429, 'rate limited');
+            $afterFirst = (int) ($this->readBackoffState($key)['next_allowed_time'] ?? 0);
+            $this->assertGreaterThan(0, $afterFirst, 'First failure must set a cooldown');
+
+            // Failure 2: 429 with Retry-After: 300. Long cooldown.
+            recordCircuitBreakerFailureBase($key, $this->backoffFile, 'transient', 429, 'rate limited', ['retry-after' => '300']);
+            $afterSecond = (int) ($this->readBackoffState($key)['next_allowed_time'] ?? 0);
+            $this->assertGreaterThan($afterFirst, $afterSecond, 'The long header hint must extend the cooldown');
+
+            // Failure 3: 429, no header again. Its computed backoff is short,
+            // but it must not pull the cooldown back below the long one.
+            recordCircuitBreakerFailureBase($key, $this->backoffFile, 'transient', 429, 'rate limited');
+            $afterThird = (int) ($this->readBackoffState($key)['next_allowed_time'] ?? 0);
+
+            $this->assertGreaterThanOrEqual(
+                $afterSecond,
+                $afterThird,
+                'A shorter backoff must not shrink an open cooldown'
+            );
+        } finally {
+            $this->cleanupBackoffKey($key);
+        }
+    }
+
     /**
      * Test backoff growth - transient errors grow exponentially
      */
