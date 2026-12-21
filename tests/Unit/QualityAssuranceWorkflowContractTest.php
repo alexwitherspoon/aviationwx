@@ -16,7 +16,9 @@
  *      #502 was a loop that ran but removed nothing, so the wiring matters as
  *      much as the flag. The default guard keeps the loop from trying to
  *      remove the fallback builder, rather than relying on buildx to refuse
- *      the removal.
+ *      the removal. It runs only when the first Buildx attempt failed, and
+ *      that gate is pinned on the step itself: the retry step carries the
+ *      identical if:, so a bare string match would prove nothing.
  *   2. The retry step is fatal: it carries no continue-on-error. The Verify
  *      step collapses its old elif/else to a plain if/else on that fact. If a
  *      retry failure ever stopped being fatal, Verify would report "Buildx
@@ -52,7 +54,9 @@ class QualityAssuranceWorkflowContractTest extends TestCase
      * pinned whole, not just the flag: a loop that lists names but removes
      * nothing (a renamed read variable, an echo where the rm belongs) is the
      * same silent no-op wearing a valid flag, so the wiring is part of the
-     * contract.
+     * contract. The step is gated on the first attempt's failure, pinned on
+     * this step's block: the retry step carries the identical if:, so a bare
+     * string match would not prove this step has one.
      */
     public function testBuildxCleanup_ListsWithFormatAndKeepsDefaultBuilder(): void
     {
@@ -85,6 +89,22 @@ class QualityAssuranceWorkflowContractTest extends TestCase
             . 'each name into $builder, and rm -f every non-default builder; '
             . '#502 was a loop that removed nothing, so the whole shape is '
             . 'pinned, not just the flag'
+        );
+
+        // The cleanup only runs when the first Buildx attempt failed. Pin the
+        // gate on this step specifically: the retry step carries the identical
+        // if:, so a bare string match would not prove this step has one, and
+        // without the gate a builder setup-buildx just created successfully
+        // could be removed.
+        $cleanupBlock = '/^[ \t]*- name: Clean up failed Buildx builder[ \t]*\n(.*?)(?=^[ \t]*- name:|\z)/ms';
+        $count = preg_match_all($cleanupBlock, $qa, $cm);
+        $this->assertSame(1, $count, 'the cleanup step must exist exactly once');
+        $this->assertMatchesRegularExpression(
+            '/^[ \t]+if: steps\.setup-buildx\.outcome == \'failure\'[ \t]*$/m',
+            $cm[1][0],
+            'the cleanup step must be gated on steps.setup-buildx.outcome == '
+            . 'failure; without the gate a builder setup-buildx created '
+            . 'successfully could be removed'
         );
     }
 
