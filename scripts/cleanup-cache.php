@@ -860,6 +860,10 @@ function cleanupOrphanedAirportFiles(
         [CACHE_WEATHER_DIR . '/*.json', '/\/([a-z0-9]+)\.json$/i'],
         // New structure: cache/weather/history/{airport}.json
         [CACHE_WEATHER_HISTORY_DIR . '/*.json', '/\/([a-z0-9]+)\.json$/i'],
+        // Station power snapshot: cache/station-power/{airport}.json
+        [CACHE_STATION_POWER_DIR . '/*.json', '/\/([a-z0-9]+)\.json$/i'],
+        // Station power history ring: cache/station-power-history/{airport}.json
+        [CACHE_STATION_POWER_HISTORY_DIR . '/*.json', '/\/([a-z0-9]+)\.json$/i'],
         // Outage files in cache root
         [CACHE_BASE_DIR . '/outage_*.json', '/outage_([a-z0-9]+)\.json$/i'],
         // NOTAM files
