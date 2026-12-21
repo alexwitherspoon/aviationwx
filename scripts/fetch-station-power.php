@@ -128,9 +128,15 @@ function processAirportStationPower(string $airportId, string $invocationId, boo
     // skip the write rather than bump updated_at with no data. The next run's
     // 48h window covers any gap.
     if ($historyBuckets !== []) {
-        // Registry guarantees a non-empty provider ('vrm') when buckets come back.
+        // Registry guarantees a non-empty provider ('vrm') when buckets come
+        // back, plus the installation id those buckets belong to. The id lets
+        // the ring drop a predecessor installation's buckets instead of
+        // merging two provenances into one file.
         $provider = (string) ($result['provider'] ?? '');
-        if (!upsertStationPowerHistory($airportId, $provider, $historyBuckets)) {
+        $installationId = isset($result['installation_id']) && is_numeric($result['installation_id'])
+            ? (int) $result['installation_id']
+            : null;
+        if (!upsertStationPowerHistory($airportId, $provider, $historyBuckets, $installationId)) {
             $level = $expectFailures ? 'info' : 'error';
             aviationwx_log($level, 'station_power fetch: failed to write history ring', [
                 'invocation_id' => $invocationId,

@@ -114,6 +114,7 @@ class StationPowerHistoryTest extends TestCase
 
         $this->assertSame($this->testAirportId, $history['airport_id']);
         $this->assertNull($history['provider']);
+        $this->assertNull($history['installation_id']);
         $this->assertNull($history['updated_at']);
         $this->assertSame(24, $history['retention_hours']);
         $this->assertSame([], $history['buckets']);
@@ -397,6 +398,90 @@ class StationPowerHistoryTest extends TestCase
 
         // Earlier-window-only bucket survives untouched.
         $this->assertSame(26.9, $history['buckets'][(string) ($grid - 8 * 900)]['bv']['avg']);
+    }
+
+    /**
+     * A known installation replacing a different known installation drops the
+     * stored buckets: the ring never carries two installations' data merged.
+     */
+    public function testUpsertStationPowerHistory_InstallationChanged_DropsPriorBuckets(): void
+    {
+        $grid = (int) (floor(time() / 900) * 900);
+
+        $this->assertTrue(upsertStationPowerHistory($this->testAirportId, 'vrm', [$this->makeBucket($grid)], 1111));
+        $this->assertTrue(upsertStationPowerHistory($this->testAirportId, 'vrm', [$this->makeBucket($grid - 900)], 2222));
+
+        $history = loadStationPowerHistory($this->testAirportId);
+
+        $this->assertSame(2222, $history['installation_id']);
+        $this->assertArrayNotHasKey((string) $grid, $history['buckets'], 'Predecessor installation bucket must be dropped');
+        $this->assertArrayHasKey((string) ($grid - 900), $history['buckets'], 'New installation bucket must be stored');
+    }
+
+    /**
+     * Unknown provenance never drops data: a write whose installation id is
+     * unknown keeps the stored buckets and records null.
+     */
+    public function testUpsertStationPowerHistory_UnknownInstallation_KeepsStoredBuckets(): void
+    {
+        $grid = (int) (floor(time() / 900) * 900);
+
+        $this->assertTrue(upsertStationPowerHistory($this->testAirportId, 'vrm', [$this->makeBucket($grid)], 1111));
+        $this->assertTrue(upsertStationPowerHistory($this->testAirportId, 'vrm', [$this->makeBucket($grid - 900)], null));
+
+        $history = loadStationPowerHistory($this->testAirportId);
+
+        $this->assertNull($history['installation_id']);
+        $this->assertArrayHasKey((string) $grid, $history['buckets'], 'Known-id buckets must survive an unknown-id write');
+        $this->assertArrayHasKey((string) ($grid - 900), $history['buckets']);
+    }
+
+    /**
+     * The mirror of the mismatch reset: the same known installation merging
+     * into its own ring must not drop anything.
+     */
+    public function testUpsertStationPowerHistory_SameInstallation_MergesWithoutReset(): void
+    {
+        $grid = (int) (floor(time() / 900) * 900);
+
+        $this->assertTrue(upsertStationPowerHistory($this->testAirportId, 'vrm', [$this->makeBucket($grid)], 1111));
+        $this->assertTrue(upsertStationPowerHistory($this->testAirportId, 'vrm', [$this->makeBucket($grid - 900)], 1111));
+
+        $history = loadStationPowerHistory($this->testAirportId);
+
+        $this->assertSame(1111, $history['installation_id']);
+        $this->assertArrayHasKey((string) $grid, $history['buckets']);
+        $this->assertArrayHasKey((string) ($grid - 900), $history['buckets']);
+    }
+
+    /**
+     * A ring written before installation ids existed (no installation_id key)
+     * adopts the incoming id without dropping its buckets: provenance was
+     * unknown, not contradictory.
+     */
+    public function testUpsertStationPowerHistory_LegacyRingWithoutInstallationId_AdoptsSilently(): void
+    {
+        $grid = (int) (floor(time() / 900) * 900);
+        $file = getStationPowerHistoryCachePath($this->testAirportId);
+        $dir = dirname($file);
+        if (!is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+        file_put_contents($file, json_encode([
+            'airport_id' => $this->testAirportId,
+            'provider' => 'vrm',
+            'updated_at' => time(),
+            'retention_hours' => 24,
+            'buckets' => [(string) $grid => $this->makeBucket($grid)],
+        ]));
+
+        $this->assertTrue(upsertStationPowerHistory($this->testAirportId, 'vrm', [$this->makeBucket($grid - 900)], 1111));
+
+        $history = loadStationPowerHistory($this->testAirportId);
+
+        $this->assertSame(1111, $history['installation_id']);
+        $this->assertArrayHasKey((string) $grid, $history['buckets'], 'Legacy buckets must survive adoption');
+        $this->assertArrayHasKey((string) ($grid - 900), $history['buckets']);
     }
 
     /**

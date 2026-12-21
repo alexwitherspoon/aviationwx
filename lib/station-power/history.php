@@ -33,7 +33,7 @@ define('STATION_POWER_HISTORY_MAX_BUCKETS', 1500);
  * so callers never have to special-case a cold ring.
  *
  * @param string $airportId Airport ID
- * @return array Ring with keys: airport_id, provider, updated_at, retention_hours, buckets
+ * @return array Ring with keys: airport_id, provider, installation_id, updated_at, retention_hours, buckets
  */
 function loadStationPowerHistory(string $airportId): array
 {
@@ -42,6 +42,7 @@ function loadStationPowerHistory(string $airportId): array
     $default = [
         'airport_id' => $airportId,
         'provider' => null,
+        'installation_id' => null,
         'updated_at' => null,
         'retention_hours' => getPublicApiStationPowerHistoryRetentionHours(),
         'buckets' => [],
@@ -195,12 +196,20 @@ function saveStationPowerHistory(string $airportId, array $history): bool
  * self-heals from the next run's window. Do not narrow the provider window to
  * retention: that turns a single missed cycle into a permanent ring hole.
  *
+ * $installationId identifies which installation owns the ring. When a known
+ * installation replaces a different known one (config changed the VRM
+ * installation for this airport), the stored buckets belong to another
+ * installation and are dropped before merging, so the ring never carries a
+ * mix of both. A null on either side means provenance unknown: keep the
+ * stored buckets and just record the new value.
+ *
  * @param string $airportId Airport ID
  * @param string $provider Provider identifier recorded on the ring file (e.g. 'vrm')
  * @param array $buckets Provider-normalized bucket records, each with a numeric 'ts'
+ * @param int|null $installationId Installation that produced these buckets, when the provider knows one
  * @return bool True if the ring was saved
  */
-function upsertStationPowerHistory(string $airportId, string $provider, array $buckets): bool
+function upsertStationPowerHistory(string $airportId, string $provider, array $buckets, ?int $installationId = null): bool
 {
     // Serialize the read-modify-write below. Two writers on the same snapshot
     // would each merge their buckets and the last save would drop the other's;
@@ -222,6 +231,25 @@ function upsertStationPowerHistory(string $airportId, string $provider, array $b
             $history['buckets'] = [];
         }
 
+        $storedInstallationId = isset($history['installation_id']) && is_numeric($history['installation_id'])
+            ? (int) $history['installation_id']
+            : null;
+        if ($storedInstallationId !== null && $installationId !== null
+            && $storedInstallationId !== $installationId
+        ) {
+            // Known installation replaced a different known one: the stored
+            // buckets belong to the other installation, so drop them instead
+            // of merging two provenances into one ring. A fetch from the
+            // previous installation that finishes late re-claims the ring
+            // until the current installation's next write.
+            $history['buckets'] = [];
+            aviationwx_log('info', 'station power history: installation changed; dropped prior buckets', [
+                'airport' => $airportId,
+                'from_installation_id' => $storedInstallationId,
+                'to_installation_id' => $installationId,
+            ], 'app');
+        }
+
         foreach ($buckets as $bucket) {
             if (!is_array($bucket) || !isset($bucket['ts']) || !is_numeric($bucket['ts'])) {
                 continue;
@@ -234,6 +262,7 @@ function upsertStationPowerHistory(string $airportId, string $provider, array $b
         }
 
         $history['provider'] = $provider;
+        $history['installation_id'] = $installationId;
         $history['updated_at'] = time();
 
         // Keep the effective retention in the file so the ring always reflects the

@@ -13,6 +13,7 @@
  * @covers VrmStationPowerProvider::fetchWithHistory
  * @covers VrmStationPowerProvider::isCredentialBreakerOpen
  * @covers VrmStationPowerProvider::vrm429RetryBudgetFits
+ * @covers StationPowerRegistry::fetchWithHistory
  * @covers StationPowerRegistry::credentialBreakerOpen
  */
 
@@ -294,6 +295,34 @@ final class StationPowerVrmResilienceTest extends TestCase
             VrmStationPowerProvider::isCredentialBreakerOpen(self::TOKEN),
             'A breaker opened mid-fetch must stay open'
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Installation id handoff
+    // ------------------------------------------------------------------
+
+    public function testFetchWithHistoryHandsInstallationIdToCaller(): void
+    {
+        // The ring needs to know which installation produced its buckets, so
+        // a config swap to a different installation drops the predecessor's
+        // buckets instead of merging two provenances. Both the provider
+        // result and the registry envelope carry the id through to the worker.
+        $result = VrmStationPowerProvider::fetchWithHistory([
+            'installation_id' => 12345,
+            'access_token' => self::TOKEN,
+        ]);
+
+        $this->assertIsArray($result);
+        $this->assertSame(12345, $result['installation_id']);
+
+        $registryResult = StationPowerRegistry::fetchWithHistory([
+            'provider' => 'vrm',
+            'config' => ['installation_id' => 12345, 'access_token' => self::TOKEN],
+        ]);
+
+        $this->assertIsArray($registryResult);
+        $this->assertSame('vrm', $registryResult['provider']);
+        $this->assertSame(12345, $registryResult['installation_id']);
     }
 
     // ------------------------------------------------------------------

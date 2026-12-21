@@ -218,7 +218,7 @@ final class VrmStationPowerProvider
      *
      * @param array<string,mixed> $vrmConfig Keys: installation_id (int), access_token (string)
      * @param string|null $airportTimezone PHP timezone id for local-calendar-day energy (e.g. America/Boise); UTC if null/invalid
-     * @return array{canonical: array<string,mixed>, history_buckets: array<int,array<string,mixed>>}|null
+     * @return array{canonical: array<string,mixed>, history_buckets: array<int,array<string,mixed>>, installation_id: int}|null
      * @throws StationPowerVrmThrottledException when the credential breaker is open or the shared rate-limit bucket stays empty within budget
      */
     public static function fetchWithHistory(array $vrmConfig, ?string $airportTimezone = null): ?array
@@ -388,6 +388,7 @@ final class VrmStationPowerProvider
         return [
             'canonical' => $merged,
             'history_buckets' => self::normalizeHistoryBuckets($statsRecords, $start, $end),
+            'installation_id' => $id,
         ];
     }
 

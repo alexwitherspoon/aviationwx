@@ -49,7 +49,7 @@ final class StationPowerRegistry
      *
      * @param array<string,mixed> $stationPower Airport `station_power` object (provider + config)
      * @param string|null $airportTimezone PHP timezone id (e.g. from airport `timezone`) for local-day energy
-     * @return array{provider: string, canonical: array<string,mixed>, history_buckets: array<int,array<string,mixed>>}|null
+     * @return array{provider: string, canonical: array<string,mixed>, history_buckets: array<int,array<string,mixed>>, installation_id: int}|null
      * @throws StationPowerVrmThrottledException
      */
     public static function fetchWithHistory(array $stationPower, ?string $airportTimezone = null): ?array
@@ -71,6 +71,7 @@ final class StationPowerRegistry
                 'provider' => $provider,
                 'canonical' => $result['canonical'],
                 'history_buckets' => $result['history_buckets'],
+                'installation_id' => $result['installation_id'],
             ];
         }
 
