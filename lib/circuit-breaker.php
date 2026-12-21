@@ -440,6 +440,12 @@ function recordCircuitBreakerSuccessBase($key, $backoffFile, $maxFailureGenerati
  * lock cannot be taken the file is left alone: a skipped cleanup run is
  * cheaper than clobbering live breaker state.
  *
+ * Write failures never read as success. A short or failed tombstone write
+ * restores the original contents and logs the outcome; if the restore also
+ * fails, that is logged too. A file that cannot be encoded (INF/NAN from an
+ * already-corrupt value) is left untouched. The summary only counts entries
+ * that actually landed on disk.
+ *
  * @param string $file Path to backoff.json
  * @param int $maxAge Seconds an entry must be idle before it counts as stale
  * @param array &$stats Unused, kept for parity with the other cleanup helpers
@@ -521,9 +527,15 @@ function cleanupBackoffEntries(
         }
     }
 
+    $rewritten = false;
     if ($modified && !$dryRun) {
         $json = json_encode($data, JSON_PRETTY_PRINT);
-        if ($json !== false) {
+        if ($json === false) {
+            // INF/NAN values in an already-corrupt file cannot be encoded.
+            // Leave the file untouched and log it; the summary below must not
+            // claim a reset that never hit disk.
+            error_log("cleanupBackoffEntries: could not encode backoff rewrite for {$file}; file left untouched");
+        } else {
             @ftruncate($fp, 0);
             @rewind($fp);
             $written = @fwrite($fp, $json);
@@ -531,12 +543,20 @@ function cleanupBackoffEntries(
             if ($written !== strlen($json)) {
                 // Tombstone write failed or short-wrote (ENOSPC, quota). A
                 // truncated file decodes as "no state" and closes every
-                // breaker, so put the original contents back and log it.
+                // breaker, so put the original contents back. The restore can
+                // fail the same way; report whichever outcome actually
+                // happened instead of asserting restoration unconditionally.
                 @ftruncate($fp, 0);
                 @rewind($fp);
-                @fwrite($fp, $content);
+                $restored = @fwrite($fp, $content);
                 @fflush($fp);
-                error_log("cleanupBackoffEntries: backoff rewrite incomplete for {$file}; restored prior contents");
+                if ($restored !== strlen($content)) {
+                    error_log("cleanupBackoffEntries: backoff rewrite incomplete for {$file} and restore also failed; file may be truncated or empty");
+                } else {
+                    error_log("cleanupBackoffEntries: backoff rewrite incomplete for {$file}; restored prior contents");
+                }
+            } else {
+                $rewritten = true;
             }
         }
     }
@@ -545,8 +565,14 @@ function cleanupBackoffEntries(
     @fclose($fp);
 
     if ($removed > 0 || $verbose) {
-        $action = $dryRun ? 'Would reset' : 'Reset';
-        echo "  Backoff entries (backup): {$action} {$removed} stale entries\n";
+        if (!$dryRun && $modified && !$rewritten) {
+            // Nothing landed on disk (encode failure or a failed restore), so
+            // report the miss instead of a reset count.
+            echo "  Backoff entries (backup): nothing written, {$removed} stale entries not reset\n";
+        } else {
+            $action = $dryRun ? 'Would reset' : 'Reset';
+            echo "  Backoff entries (backup): {$action} {$removed} stale entries\n";
+        }
     }
 }
 

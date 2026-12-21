@@ -58,19 +58,39 @@ class CircuitBreakerAdvancedTest extends TestCase
         return $file;
     }
 
-    // Run cleanupBackoffEntries with its CLI progress echo suppressed. The
-    // tests assert the file state, not the human-facing summary line.
-    private function runCleanupBackoffEntries(string $file, int $maxAge, bool $dryRun = false): void
+    // Run cleanupBackoffEntries, capturing its CLI progress echo. Most tests
+    // assert the file state only; tests where the summary line is the contract
+    // use the returned output.
+    private function runCleanupBackoffEntries(string $file, int $maxAge, bool $dryRun = false): string
     {
         $stats = [];
         ob_start();
         try {
             cleanupBackoffEntries($file, $maxAge, $stats, $dryRun, false);
         } finally {
-            if (ob_get_level() > 0) {
-                ob_end_clean();
-            }
+            $output = ob_get_clean();
         }
+
+        return is_string($output) ? $output : '';
+    }
+
+    // Run $fn with error_log redirected to a temp file and return what was
+    // logged. error_log() writes to the error_log ini setting, so redirecting
+    // it captures the code's log output without needing a real log file.
+    private function captureErrorLog(callable $fn): string
+    {
+        $logFile = tempnam(sys_get_temp_dir(), 'cb-errlog-');
+        $this->assertIsString($logFile, 'tempnam must return a path');
+        $this->cleanupBackoffTempFiles[] = $logFile;
+
+        $previous = ini_set('error_log', $logFile);
+        try {
+            $fn();
+        } finally {
+            ini_set('error_log', $previous === false ? '' : $previous);
+        }
+
+        return (string) file_get_contents($logFile);
     }
     
     private function cleanupBackoffState()
@@ -709,6 +729,54 @@ PHP);
         $this->assertSame(0, $entry['backoff_seconds'], 'Tombstone clears backoff');
         $this->assertGreaterThan($stale, $entry['last_attempt'], 'Tombstone stamps last_attempt');
         $this->assertArrayNotHasKey('last_failure_reason', $entry, 'Tombstone drops the failure reason');
+    }
+
+    /**
+     * A corrupt file carrying an unencodable value (INF via 1e999) makes the
+     * tombstone rewrite's json_encode return false. The file must be left
+     * untouched, the miss logged, and the summary must not claim a reset that
+     * never hit disk.
+     */
+    public function testCleanupBackoffEntries_EncodeFailure_LeavesFileUntouchedAndLogs()
+    {
+        $stale = time() - (8 * 86400);
+        $now = time();
+        $file = tempnam(sys_get_temp_dir(), 'cb-cleanup-');
+        $this->assertIsString($file, 'tempnam must return a path');
+        $this->cleanupBackoffTempFiles[] = $file;
+
+        // Raw JSON on purpose: json_encode cannot produce INF, so the corrupt
+        // value has to be written by hand. The live entry keeps the file from
+        // being encodable once the stale entry is tombstoned.
+        $original = <<<JSON
+{
+    "stale_key": {
+        "failures": 3,
+        "failure_generation": 7,
+        "next_allowed_time": 0,
+        "last_attempt": {$stale},
+        "backoff_seconds": 0
+    },
+    "live_key": {
+        "failures": 1,
+        "failure_generation": 1,
+        "next_allowed_time": 0,
+        "last_attempt": {$now},
+        "backoff_seconds": 1e999
+    }
+}
+JSON;
+        file_put_contents($file, $original, LOCK_EX);
+
+        $summary = '';
+        $log = $this->captureErrorLog(function () use ($file, &$summary) {
+            $summary = $this->runCleanupBackoffEntries($file, 604800);
+        });
+
+        $this->assertSame($original, file_get_contents($file), 'Encode failure must leave the file untouched');
+        $this->assertStringContainsString('could not encode backoff rewrite', $log, 'Encode failure must be logged');
+        $this->assertStringContainsString('nothing written', $summary, 'Summary must report the miss, not a reset');
+        $this->assertStringNotContainsString('Reset 1 stale entries', $summary, 'Summary must not claim a reset that never happened');
     }
 
     /**
