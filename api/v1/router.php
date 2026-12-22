@@ -100,6 +100,9 @@ function routePublicApiRequest(string $path, array $context): void
         // GET /v1/airports/{id}/weather/history
         '#^/airports/([a-zA-Z0-9-]+)/weather/history$#' => ['file' => 'weather-history.php', 'handler' => 'handleGetWeatherHistory'],
         
+        // GET /v1/airports/{id}/station-power/history
+        '#^/airports/([a-zA-Z0-9-]+)/station-power/history$#' => ['file' => 'station-power-history.php', 'handler' => 'handleGetStationPowerHistory'],
+        
         // GET /v1/airports/{id}/embed
         '#^/airports/([a-zA-Z0-9-]+)/embed$#' => ['file' => 'embed.php', 'handler' => 'handleGetEmbed'],
 

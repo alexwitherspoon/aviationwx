@@ -635,6 +635,21 @@ $attribution = getPublicApiAttributionText();
         <div class="endpoint">
             <div class="endpoint-header">
                 <span class="method">GET</span>
+                <span class="endpoint-path">/v1/airports/{id}/station-power/history</span>
+            </div>
+            <div class="endpoint-body">
+                <p class="endpoint-desc">See how an off-grid site's DC power trended: battery voltage and state of charge, battery, solar, and load power in 15-minute buckets. Gaps stay gaps: only buckets the site actually reported appear.</p>
+                <table>
+                    <tr><th>Parameter</th><th>Type</th><th>Description</th></tr>
+                    <tr><td><code>start</code></td><td>integer</td><td>Window start, unix seconds. Default: one retention period before <code>end</code>.</td></tr>
+                    <tr><td><code>end</code></td><td>integer</td><td>Window end, unix seconds. Default: the current 15-minute bucket. Must be after <code>start</code>.</td></tr>
+                </table>
+            </div>
+        </div>
+        
+        <div class="endpoint">
+            <div class="endpoint-header">
+                <span class="method">GET</span>
                 <span class="endpoint-path">/v1/airports/{id}/webcams</span>
             </div>
             <div class="endpoint-body">
@@ -843,6 +858,18 @@ $attribution = getPublicApiAttributionText();
             <tr>
                 <td>Elevation</td>
                 <td>Feet MSL</td>
+            </tr>
+            <tr>
+                <td>Voltage</td>
+                <td>Volts</td>
+            </tr>
+            <tr>
+                <td>State of Charge</td>
+                <td>Percent</td>
+            </tr>
+            <tr>
+                <td>Battery, Solar, and Load Power</td>
+                <td>Watts</td>
             </tr>
         </table>
         

@@ -266,6 +266,58 @@
         }
       }
     },
+    "/airports/{id}/station-power/history": {
+      "get": {
+        "summary": "Get station power history",
+        "description": "Returns the rolling 15-minute DC power history for an off-grid airport: battery voltage and state of charge, battery, solar, and load power as {avg, min, max} stat blocks. Gaps stay gaps: only buckets the site actually reported appear, never interpolated. Available when the airport qualifies for station power (limited availability plus a configured provider); there is no separate enablement flag. Window bounds are inclusive. The default window ends at the current 15-minute bucket and starts one retention period back (config.public_api.station_power_history_retention_hours, default 24).",
+        "operationId": "getStationPowerHistory",
+        "tags": ["Station Power"],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AirportId"
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "description": "Window start, unix seconds. Floored to the 900-second bucket grid. Default: one retention period before end.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "description": "Window end, unix seconds. Ceiled to the 900-second bucket grid. Default: the current 15-minute bucket start. Must be after start.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationPowerHistoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
     "/airports/{id}/webcams": {
       "get": {
         "summary": "List weathercams",
@@ -2102,6 +2154,132 @@
           }
         }
       },
+      "StationPowerStat": {
+        "type": "object",
+        "description": "One 15-minute field's statistics. avg, min, and max are null when the site reported no value for that bound. The ring's internal sample count is never exposed.",
+        "properties": {
+          "avg": {
+            "type": "number",
+            "nullable": true
+          },
+          "min": {
+            "type": "number",
+            "nullable": true
+          },
+          "max": {
+            "type": "number",
+            "nullable": true
+          }
+        }
+      },
+      "StationPowerObservation": {
+        "type": "object",
+        "description": "One 15-minute bucket of station power history. Every standard field is present on every bucket; each is an {avg, min, max} block with null where the site reported nothing. Fields: voltage (battery bank), state_of_charge (battery), battery_power, solar_power (PV), solar_generation (solar yield), load_power (site consumption).",
+        "properties": {
+          "timestamp": {
+            "type": "integer",
+            "description": "Bucket start, unix epoch seconds, on the 900-second grid (UTC)."
+          },
+          "voltage": {
+            "$ref": "#/components/schemas/StationPowerStat"
+          },
+          "state_of_charge": {
+            "$ref": "#/components/schemas/StationPowerStat"
+          },
+          "battery_power": {
+            "$ref": "#/components/schemas/StationPowerStat"
+          },
+          "solar_power": {
+            "$ref": "#/components/schemas/StationPowerStat"
+          },
+          "solar_generation": {
+            "$ref": "#/components/schemas/StationPowerStat"
+          },
+          "load_power": {
+            "$ref": "#/components/schemas/StationPowerStat"
+          },
+          "vendor": {
+            "type": "object",
+            "description": "Provider-specific extras, keyed by provider name. Present only when the provider reports at least one vendor field for this bucket; when present it carries all of the provider's vendor fields (null where the bucket had no data). The vrm provider reports pc and pb (solar charge channels, watts) and relay (relay state, 0 or 1).",
+            "properties": {
+              "vrm": {
+                "type": "object",
+                "properties": {
+                  "pc": {
+                    "$ref": "#/components/schemas/StationPowerStat"
+                  },
+                  "pb": {
+                    "$ref": "#/components/schemas/StationPowerStat"
+                  },
+                  "relay": {
+                    "$ref": "#/components/schemas/StationPowerStat"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "StationPowerHistoryResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "meta": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Meta"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "airport_id": {
+                    "type": "string"
+                  },
+                  "airport_name": {
+                    "type": "string"
+                  },
+                  "start_time": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "ISO 8601 timestamp of the window start (inclusive), UTC"
+                  },
+                  "end_time": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "ISO 8601 timestamp of the window end (inclusive), UTC"
+                  },
+                  "observation_count": {
+                    "type": "integer"
+                  },
+                  "provider": {
+                    "type": "string",
+                    "nullable": true,
+                    "description": "Provider that filled the ring (for example vrm). Null when the ring was never written."
+                  },
+                  "units": {
+                    "type": "object",
+                    "description": "Unit definitions for station power values: voltage in volts, state_of_charge in percent, all power fields in watts"
+                  },
+                  "updated_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "nullable": true,
+                    "description": "ISO 8601 timestamp of the ring's last write, UTC. Null when the ring was never written."
+                  }
+                }
+              }
+            ]
+          },
+          "observations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StationPowerObservation"
+            }
+          }
+        }
+      },
       "Webcam": {
         "type": "object",
         "required": [
@@ -2551,6 +2729,10 @@
     {
       "name": "Weather",
       "description": "Current and historical weather data"
+    },
+    {
+      "name": "Station Power",
+      "description": "Rolling DC power history for off-grid sites"
     },
     {
       "name": "Webcams",
