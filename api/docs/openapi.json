@@ -609,6 +609,70 @@
         }
       }
     },
+    "/station-power/bulk": {
+      "get": {
+        "summary": "Get station power history for multiple airports",
+        "description": "Returns rolling 15-minute DC power history for multiple off-grid airports in a single request. When airports is omitted, every listed airport that qualifies for station power is returned. An entry is null for an airport with no ring file. There is no operator filter: station power has no operator axis. Gaps stay gaps: only buckets the site actually reported appear. Window bounds are inclusive; the default window ends at the current 15-minute bucket and starts one retention period back (config.public_api.station_power_history_retention_hours, default 24).",
+        "operationId": "getStationPowerBulk",
+        "tags": ["Station Power"],
+        "parameters": [
+          {
+            "name": "airports",
+            "in": "query",
+            "description": "Comma-separated airport identifiers. When present, limited to the configured maximum for this deployment. Omit to return history for all listed off-grid airports.",
+            "schema": {
+              "type": "string",
+              "example": "spfx,03s"
+            }
+          },
+          {
+            "name": "maintenance",
+            "in": "query",
+            "description": "Include maintenance airports: 'true' includes them; 'false' or omitted excludes them.",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "description": "Window start, unix seconds. Floored to the 900-second bucket grid. Default: one retention period before end.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "description": "Window end, unix seconds. Ceiled to the 900-second bucket grid. Default: the current 15-minute bucket start. Must be after start.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationPowerBulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
     "/weathercam/bulk": {
       "get": {
         "summary": "Weathercam catalog",
@@ -2276,6 +2340,82 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/StationPowerObservation"
+            }
+          }
+        }
+      },
+      "StationPowerHistoryEntry": {
+        "type": "object",
+        "description": "One airport's station power history over the requested window. Same observation shape as GET /airports/{id}/station-power/history.",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "nullable": true,
+            "description": "Provider that filled the ring (for example vrm). Null when the ring was never written."
+          },
+          "start_time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 timestamp of the window start (inclusive), UTC"
+          },
+          "end_time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 timestamp of the window end (inclusive), UTC"
+          },
+          "observation_count": {
+            "type": "integer"
+          },
+          "observations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StationPowerObservation"
+            }
+          }
+        }
+      },
+      "StationPowerBulkResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "meta": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Meta"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "requested": {
+                    "type": "integer",
+                    "description": "Candidate airports that resolved for this response"
+                  },
+                  "returned": {
+                    "type": "integer",
+                    "description": "Airports with a non-null entry"
+                  },
+                  "errors": {
+                    "type": "object",
+                    "description": "Id-level problems in explicit mode, keyed by the requested id. Present only when non-empty.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "units": {
+                    "type": "object",
+                    "description": "Unit definitions for station power values: voltage in volts, state_of_charge in percent, all power fields in watts"
+                  }
+                }
+              }
+            ]
+          },
+          "station_power": {
+            "type": "object",
+            "description": "Airport id to station power history entry. An entry is null when the airport has no ring file.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/StationPowerHistoryEntry"
             }
           }
         }

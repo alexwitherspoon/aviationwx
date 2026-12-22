@@ -67,6 +67,8 @@ function sendPublicApiSuccess(array $data, array $meta = [], int $httpCode = 200
         $response['airport'] = $data['airport'];
     } elseif (isset($data['weather'])) {
         $response['weather'] = $data['weather'];
+    } elseif (isset($data['station_power'])) {
+        $response['station_power'] = $data['station_power'];
     } elseif (isset($data['webcams'])) {
         $response['webcams'] = $data['webcams'];
     } elseif (isset($data['observations'])) {

@@ -118,6 +118,9 @@ function routePublicApiRequest(string $path, array $context): void
         // GET /v1/weather/bulk
         '#^/weather/bulk$#' => ['file' => 'weather-bulk.php', 'handler' => 'handleGetWeatherBulk'],
 
+        // GET /v1/station-power/bulk
+        '#^/station-power/bulk$#' => ['file' => 'station-power-bulk.php', 'handler' => 'handleGetStationPowerBulk'],
+
         // GET /v1/weathercam/bulk
         '#^/weathercam/bulk$#' => ['file' => 'weathercam-bulk.php', 'handler' => 'handleGetWeathercamBulk'],
         

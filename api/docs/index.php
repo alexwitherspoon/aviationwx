@@ -742,6 +742,23 @@ $attribution = getPublicApiAttributionText();
         <div class="endpoint">
             <div class="endpoint-header">
                 <span class="method">GET</span>
+                <span class="endpoint-path">/v1/station-power/bulk</span>
+            </div>
+            <div class="endpoint-body">
+                <p class="endpoint-desc">Rolling 15-minute DC power history for several off-grid airports in one round trip. Entries are null for airports with no ring file. No operator filter: station power has no operator axis.</p>
+                <table>
+                    <tr><th>Parameter</th><th>Type</th><th>Description</th></tr>
+                    <tr><td><code>airports</code></td><td>string</td><td>Optional. Comma-separated airport identifiers, up to <?= getPublicApiBulkMaxAirports() ?> when present. Omit for all listed off-grid airports.</td></tr>
+                    <tr><td><code>maintenance</code></td><td>string</td><td><code>true</code> includes maintenance airports; <code>false</code> or omitted (default) excludes them.</td></tr>
+                    <tr><td><code>start</code></td><td>integer</td><td>Window start, unix seconds. Default: one retention period before <code>end</code>.</td></tr>
+                    <tr><td><code>end</code></td><td>integer</td><td>Window end, unix seconds. Default: the current 15-minute bucket. Must be after <code>start</code>.</td></tr>
+                </table>
+            </div>
+        </div>
+        
+        <div class="endpoint">
+            <div class="endpoint-header">
+                <span class="method">GET</span>
                 <span class="endpoint-path">/v1/weathercam/bulk</span>
             </div>
             <div class="endpoint-body">
