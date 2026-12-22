@@ -275,3 +275,20 @@ function getPublicApiWeatherUnits(): array
     ];
 }
 
+/**
+ * Get units metadata for station power responses
+ *
+ * @return array Units information
+ */
+function getPublicApiStationPowerUnits(): array
+{
+    return [
+        'voltage' => 'volts',
+        'state_of_charge' => 'percent',
+        'battery_power' => 'watts',
+        'solar_power' => 'watts',
+        'solar_generation' => 'watts',
+        'load_power' => 'watts',
+    ];
+}
+
