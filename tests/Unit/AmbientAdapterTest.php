@@ -148,4 +148,19 @@ class AmbientAdapterTest extends TestCase
         $this->assertFalse($parsed['_sensor_alive']);
         $this->assertFalse($parsed['_logger_alive']);
     }
+
+    public function testParseResponse_RepeatingTailConversions_RoundToOneDecimal(): void
+    {
+        // 72.35F -> 22.4166...C and 41.3F -> 5.1666...C, the /9 tails #524 is
+        // about. The adapter rounds temperature and dewpoint to one decimal at
+        // the boundary; without the rounding these assertions fail at 1e-9.
+        $parsed = parseAmbientResponse($this->payload([
+            'dateutc' => 1793967300000,
+            'tempf' => 72.35,
+            'dewPoint' => 41.3,
+        ]));
+        $this->assertIsArray($parsed);
+        $this->assertEqualsWithDelta(22.4, $parsed['temperature'], 1e-9);
+        $this->assertEqualsWithDelta(5.2, $parsed['dewpoint'], 1e-9);
+    }
 }

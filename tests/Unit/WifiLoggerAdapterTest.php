@@ -28,13 +28,16 @@ class WifiLoggerAdapterTest extends TestCase
         ];
         $parsed = WifiLoggerAdapter::parseRawData($raw);
         $this->assertNotNull($parsed);
-        $this->assertEqualsWithDelta(fahrenheitToCelsius(67.8), $parsed['temperature'], 0.001);
-        $this->assertEqualsWithDelta(fahrenheitToCelsius(52.0), $parsed['dewpoint'], 0.001);
+        // 67.8F -> 19.9C, 52.0F -> 11.1C. One decimal at the boundary, so the
+        // repeating (F-32)*5/9 tail never reaches the API (#523).
+        $this->assertEqualsWithDelta(19.9, $parsed['temperature'], 1e-9);
+        $this->assertEqualsWithDelta(11.1, $parsed['dewpoint'], 1e-9);
         $this->assertSame(55.0, $parsed['humidity']);
         $this->assertEqualsWithDelta(29.968, $parsed['pressure'], 0.0001);
-        $this->assertEqualsWithDelta(mphToKnots(8), $parsed['wind_speed'], 0.001);
+        // 8 mph -> 7 kt, 14 mph -> 12 kt. Wind stays whole knots.
+        $this->assertEqualsWithDelta(7, $parsed['wind_speed'], 1e-9);
         $this->assertSame(210.0, $parsed['wind_direction']);
-        $this->assertEqualsWithDelta(mphToKnots(14), $parsed['gust_speed'], 0.001);
+        $this->assertEqualsWithDelta(12, $parsed['gust_speed'], 1e-9);
         $this->assertEqualsWithDelta(0.03, $parsed['precip_accum'], 0.0001);
         $this->assertSame(1531754005, $parsed['obs_time']);
     }
