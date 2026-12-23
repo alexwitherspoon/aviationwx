@@ -726,4 +726,80 @@ class RunwaysTest extends TestCase
         $bearing = rad2deg(atan2($segments[0]['start'][0], $segments[0]['start'][1]));
         $this->assertEqualsWithDelta(135.0, $bearing, 0.5);
     }
+
+    /**
+     * The freshness-gate guard in getRunwaySegmentsForAirport() must try
+     * loadConfig() once per request, not once per render. When no config
+     * file exists, every attempt logs a "config file not found" line, so a
+     * missing config used to cost one read plus one log line per compass
+     * render (#467).
+     */
+    public function testConfigLoadGuard_NoConfig_TriesLoadOncePerRequest(): void
+    {
+        require_once __DIR__ . '/../../lib/config.php';
+        require_once __DIR__ . '/../../lib/logger.php';
+
+        $priorSha = $GLOBALS['AVIATIONWX_CONFIG_PARSED_SHA'] ?? null;
+        $priorFlag = $GLOBALS['AVIATIONWX_RUNWAYS_CONFIG_LOAD_ATTEMPTED'] ?? null;
+        $priorConfigPath = getenv('CONFIG_PATH');
+        unset($GLOBALS['AVIATIONWX_CONFIG_PARSED_SHA']);
+        unset($GLOBALS['AVIATIONWX_RUNWAYS_CONFIG_LOAD_ATTEMPTED']);
+        putenv('CONFIG_PATH=/nonexistent/airports.json');
+        try {
+            if (resolveAirportsConfigFilePath() !== null) {
+                $this->markTestSkipped(
+                    'A config resolves outside CONFIG_PATH (repo default, AIRPORTS_CONFIG_DIR, or host mount); '
+                    . 'the no-config premise cannot hold on this machine.'
+                );
+            }
+
+            // The first log write of a process mirrors through the exchange-spool
+            // gate, which calls isContributionsEnabled() -> loadConfig() and so
+            // logs one more "config file not found" line. Warm that memoized gate
+            // with a throwaway write first, so the counted window below holds only
+            // the freshness guard's own loadConfig attempts.
+            aviationwx_log('info', 'runways config-guard test prewarm', [], 'app');
+
+            $needle = 'config file not found (no candidate airports.json)';
+            $logFile = AVIATIONWX_APP_LOG_FILE;
+            $before = (string) @file_get_contents($logFile);
+            // '03s' is in the runways fixture, so the render resolves geometry
+            // from the file cache and never reaches the NASR/display fallback
+            // (another loadConfig caller). The magnetic_declination override
+            // keeps getMagneticDeclination() off the global-config read. The
+            // freshness guard is then the only loadConfig() caller on this
+            // path, so the log count isolates it.
+            $airport = ['id' => '03s', 'lat' => 45.395, 'lon' => -122.261, 'magnetic_declination' => -8.0];
+
+            getRunwaySegmentsForAirport('03s', $airport);
+            getRunwaySegmentsForAirport('03s', $airport);
+
+            $after = (string) @file_get_contents($logFile);
+            $this->assertTrue(
+                strlen($after) >= strlen($before),
+                'The app log rotated mid-test; occurrence counts would be unreliable.'
+            );
+            $this->assertSame(
+                1,
+                substr_count($after, $needle) - substr_count($before, $needle),
+                'loadConfig() must run once per request, not once per compass render.'
+            );
+        } finally {
+            if ($priorSha === null) {
+                unset($GLOBALS['AVIATIONWX_CONFIG_PARSED_SHA']);
+            } else {
+                $GLOBALS['AVIATIONWX_CONFIG_PARSED_SHA'] = $priorSha;
+            }
+            if ($priorFlag === null) {
+                unset($GLOBALS['AVIATIONWX_RUNWAYS_CONFIG_LOAD_ATTEMPTED']);
+            } else {
+                $GLOBALS['AVIATIONWX_RUNWAYS_CONFIG_LOAD_ATTEMPTED'] = $priorFlag;
+            }
+            if ($priorConfigPath === false) {
+                putenv('CONFIG_PATH');
+            } else {
+                putenv('CONFIG_PATH=' . $priorConfigPath);
+            }
+        }
+    }
 }

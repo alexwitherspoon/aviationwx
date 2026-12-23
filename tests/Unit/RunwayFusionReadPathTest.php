@@ -671,6 +671,86 @@ class RunwayFusionReadPathTest extends TestCase
         $this->assertLessThanOrEqual(0.9001, sqrt($start[0] ** 2 + $start[1] ** 2));
     }
 
+    public function testCompass_FreshArtifact_RotatesTrueNorthGeometryToMagnetic(): void
+    {
+        // #467: the fused branch used to wrap its rotation in a
+        // runwaysSegmentsAreInTrueNorth() check that is always true there
+        // (the manual-override early return above only leaves when
+        // $airport['runways'] is empty or not an array, which is exactly the
+        // state that function reports as true). The check is gone; the
+        // rotation stays. Pin it so a future cleanup cannot drop the rotation
+        // along with the dead condition. The 03S fixture geometry (34/16) is
+        // true north, and with the strip field's -8 declination its start
+        // bearing must come out 8 degrees clockwise of the raw fixture
+        // bearing (magnetic = true - declination), not the raw bearing.
+        $this->writeArtifact([
+            '03s' => [
+                'rows' => [
+                    [
+                        'key' => '16/34',
+                        'source' => 'nasr',
+                        'effective_date' => '2026-10-01',
+                        'is_water' => false,
+                        'closed' => false,
+                        'field_sources' => [],
+                        'nasr' => [
+                            'rwy_id' => '16/34',
+                            'length_ft' => 3000,
+                            'width_ft' => 45,
+                            'surface' => 'ASPH',
+                            'condition' => 'GOOD',
+                            'lights_code' => null,
+                            'ends' => [['end_id' => '16'], ['end_id' => '34']],
+                        ],
+                        'oa' => null,
+                        'config' => null,
+                    ],
+                ],
+                'segments' => [
+                    [
+                        'start' => [sin(170 * M_PI / 180) * 0.9, cos(170 * M_PI / 180) * 0.9],
+                        'end' => [-sin(170 * M_PI / 180) * 0.9, -cos(170 * M_PI / 180) * 0.9],
+                        'le_ident' => '17W',
+                        'he_ident' => '35W',
+                        'ident_at_start' => '35W',
+                        'ident_at_end' => '17W',
+                        'source' => 'fusion',
+                        'synthesized' => true,
+                        'water' => true,
+                        'magnetic' => true,
+                    ],
+                ],
+                'calm_wind' => null,
+            ],
+        ]);
+
+        $airport = $this->stripFieldAirport();
+        $segments = getRunwaySegmentsForAirport('03s', $airport);
+
+        $this->assertIsArray($segments);
+        $byLe = [];
+        foreach ($segments as $seg) {
+            $byLe[$seg['le_ident']] = $seg;
+        }
+        $this->assertArrayHasKey('34', $byLe);
+
+        $cache = loadRunwaysCacheDataFromDisk();
+        $this->assertIsArray($cache);
+        $rawStart = $cache['airports']['03S']['segments'][0]['start'];
+        $this->assertIsArray($rawStart);
+
+        $rawBearing = fmod(rad2deg(atan2($rawStart[0], $rawStart[1])) + 360.0, 360.0);
+        $start = $byLe['34']['start'];
+        $bearing = fmod(rad2deg(atan2($start[0], $start[1])) + 360.0, 360.0);
+        $expected = fmod($rawBearing - getMagneticDeclination($airport) + 360.0, 360.0);
+        $this->assertEqualsWithDelta(
+            $expected,
+            $bearing,
+            0.1,
+            'true-north geometry must be rotated into the magnetic frame on the fused branch'
+        );
+    }
+
     public function testCompass_LetteringDrift_SingleStripDrawsNoDuplicateLine(): void
     {
         // CYAV fixture: the geometry publishes 36/18L, OurAirports publishes

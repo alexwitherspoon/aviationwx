@@ -844,7 +844,11 @@ function runwayFusionDerivedSegments(
     $explicitSurface = getConfigRunwaySurfaceOverride($airport);
     $formatted = [];
     foreach ($fusedRows as $row) {
-        if (!is_array($row) || isset($covered[$row['key']])) {
+        if (!is_array($row)) {
+            continue;
+        }
+        $rowKey = (string) ($row['key'] ?? '');
+        if (isset($covered[$rowKey])) {
             continue;
         }
         $winner = $row['config'] ?? $row['nasr'] ?? $row['oa'];
@@ -858,7 +862,7 @@ function runwayFusionDerivedSegments(
             $sourceRow,
             runwayFusionConfigFactsForRow(
                 $factsByRunwayId,
-                (string) ($row['key'] ?? ''),
+                $rowKey,
                 $winner,
                 array_values(array_filter([$row['nasr'] ?? null, $row['oa'] ?? null], 'is_array'))
             ),
