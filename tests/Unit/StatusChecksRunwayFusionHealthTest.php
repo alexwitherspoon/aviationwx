@@ -383,6 +383,64 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         }
     }
 
+    public function testHealth_PathIsDirectory_ReturnsDegraded(): void
+    {
+        // A directory at the artifact path satisfies file_exists() but not
+        // is_file(): the health check reports it as not a regular file
+        // instead of trying to read it. The finally rmdir removes the
+        // directory again, but only when this test created it.
+        $created = false;
+        if (!is_dir(CACHE_RUNWAY_FUSION_FILE)) {
+            if (!@mkdir(CACHE_RUNWAY_FUSION_FILE, 0755, true)) {
+                $this->fail('could not create a directory at ' . CACHE_RUNWAY_FUSION_FILE);
+            }
+            $created = true;
+        }
+        try {
+            $h = checkRunwayFusionHealth();
+            $this->assertSame('degraded', $h['status']);
+            $this->assertStringContainsString('not a regular file', $h['message']);
+        } finally {
+            if ($created) {
+                @rmdir(CACHE_RUNWAY_FUSION_FILE);
+            }
+        }
+    }
+
+    public function testHealth_UnreadableArtifact_ReturnsDegraded(): void
+    {
+        // chmod 000 removes the read bit even for the owner: the health
+        // check reports degraded rather than deriving a verdict from bytes
+        // it cannot read.
+        // Skip when running as root: chmod 000 is bypassed for root, so
+        // is_readable() stays true and the branch cannot be exercised.
+        if (function_exists('posix_getuid') && posix_getuid() === 0) {
+            $this->markTestSkipped('Running as root; chmod 000 does not prevent reads.');
+        }
+        $this->writeArtifact([]);
+        chmod(CACHE_RUNWAY_FUSION_FILE, 0000);
+        $this->assertFalse(is_readable(CACHE_RUNWAY_FUSION_FILE), 'Precondition: artifact must be unreadable');
+        try {
+            $h = checkRunwayFusionHealth();
+            $this->assertSame('degraded', $h['status']);
+            $this->assertStringContainsString('not readable', $h['message']);
+        } finally {
+            // Restore the mode so the artifact does not linger unreadable.
+            chmod(CACHE_RUNWAY_FUSION_FILE, 0644);
+        }
+    }
+
+    public function testHealth_EmptyArtifact_ReturnsDegraded(): void
+    {
+        // A zero-byte artifact (truncated write, failed publish) has no
+        // content to parse: the health check reports the empty file
+        // instead of degrading on a JSON error.
+        file_put_contents(CACHE_RUNWAY_FUSION_FILE, '');
+        $h = checkRunwayFusionHealth();
+        $this->assertSame('degraded', $h['status']);
+        $this->assertStringContainsString('empty or unreadable', $h['message']);
+    }
+
     public function testCacheKey_ChangesWhenAnyInputMtimeChanges(): void
     {
         // The cached (non-test-mode) path keys the health verdict on the

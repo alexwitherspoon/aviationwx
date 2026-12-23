@@ -550,6 +550,31 @@ class RunwayFusionReadPathTest extends TestCase
         $this->assertFalse(runwayFusionArtifactIsFresh());
     }
 
+    public function testArtifactIsFresh_ConfigUnresolvable_ReturnsNull(): void
+    {
+        // CONFIG_PATH points at a missing file and no fallback candidate
+        // resolves: the gate cannot compare the config mtime or digest, so
+        // it reports "cannot verify fresh" instead of guessing. Callers
+        // fall back to the live resolver, which serves the current config.
+        // The health check pins the same condition on its side; this pins
+        // the gate.
+        $this->writeArtifact([]);
+        $prior = getenv('CONFIG_PATH');
+        putenv('CONFIG_PATH=/nonexistent/airports.json');
+        try {
+            $this->assertNull(runwayFusionArtifactIsFresh());
+            // A supplied digest does not change the answer: the digest
+            // comparison never runs because the config check comes first.
+            $this->assertNull(runwayFusionArtifactIsFresh('some-sha'));
+        } finally {
+            if ($prior === false) {
+                putenv('CONFIG_PATH');
+            } else {
+                putenv('CONFIG_PATH=' . $prior);
+            }
+        }
+    }
+
     public function testArtifactIsFresh_RunwaysCacheBuiltInThenGone_ReturnsFalse(): void
     {
         // The merge retention gate deletes runways_data.json on failed
@@ -559,6 +584,32 @@ class RunwayFusionReadPathTest extends TestCase
             $this->writeArtifact([], ['runways_cache_mtime' => 1000]);
             $this->assertFalse(runwayFusionArtifactIsFresh());
         } finally {
+            $this->restoreHiddenFile($hidden);
+        }
+    }
+
+    public function testArtifactIsFresh_RunwaysCacheNewerThanRecordedStamp_ReturnsFalse(): void
+    {
+        // A merge rebuild replaced runways_data.json after the artifact was
+        // built: the geometry the artifact's segment coverage assumes is
+        // stale, so the gate withholds it and callers fall back to the live
+        // resolver. The gate only stats the cache; its contents are
+        // irrelevant to this branch, so a stub is enough.
+        $hidden = $this->hideFileIfPresent(CACHE_RUNWAYS_DATA_FILE);
+        try {
+            $dir = dirname(CACHE_RUNWAYS_DATA_FILE);
+            if (!is_dir($dir)) {
+                @mkdir($dir, 0755, true);
+            }
+            file_put_contents(CACHE_RUNWAYS_DATA_FILE, '{"runways":{}}');
+            // Recorded stamp far in the past: the cache on disk is newer.
+            $this->writeArtifact([], ['runways_cache_mtime' => 1000]);
+            $this->assertFalse(runwayFusionArtifactIsFresh());
+        } finally {
+            // Drop the stub first so the restore lands on the real path.
+            if (is_file(CACHE_RUNWAYS_DATA_FILE)) {
+                @unlink(CACHE_RUNWAYS_DATA_FILE);
+            }
             $this->restoreHiddenFile($hidden);
         }
     }
@@ -576,6 +627,65 @@ class RunwayFusionReadPathTest extends TestCase
             $this->restoreHiddenFile($hiddenNasr);
             $this->restoreHiddenFile($hiddenRunways);
         }
+    }
+
+    public function testLoadArtifact_CorruptJson_ReturnsNull(): void
+    {
+        // The loader is the gate's only source of artifact bytes: garbage
+        // json_decode cannot parse must surface as null, not a
+        // half-valid array, so the gate memoizes the null and callers fall
+        // back to the live resolver instead of serving nothing.
+        $dir = dirname(CACHE_RUNWAY_FUSION_FILE);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0755, true);
+        }
+        file_put_contents(CACHE_RUNWAY_FUSION_FILE, '{not json at all');
+        // Precondition: a failed write would make both nulls pass for the
+        // wrong reason (missing file), so pin that the bytes landed.
+        $this->assertFileExists(CACHE_RUNWAY_FUSION_FILE);
+        $this->assertNull(runwayFusionLoadArtifact());
+        // Same input through the gate: "cannot verify fresh", not false.
+        $this->assertNull(runwayFusionArtifactIsFresh());
+    }
+
+    public function testLoadArtifact_MissingAirportsMap_ReturnsNull(): void
+    {
+        // A payload without an airports array is not servable even when
+        // the schema version matches: entry lookups index the airports map
+        // per airport, so a missing or non-array map leaves them nothing
+        // to resolve.
+        $dir = dirname(CACHE_RUNWAY_FUSION_FILE);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0755, true);
+        }
+        $payload = [
+            'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
+            'built_at' => time() - 60,
+            'inputs' => [],
+            // No airports key at all.
+        ];
+        file_put_contents(CACHE_RUNWAY_FUSION_FILE, json_encode($payload));
+        $this->assertFileExists(CACHE_RUNWAY_FUSION_FILE);
+        $this->assertNull(runwayFusionLoadArtifact());
+        $this->assertNull(runwayFusionArtifactIsFresh());
+
+        // Same branch, second disjunct: airports present, not an array.
+        $payload['airports'] = 'not-an-array';
+        file_put_contents(CACHE_RUNWAY_FUSION_FILE, json_encode($payload));
+        $this->assertFileExists(CACHE_RUNWAY_FUSION_FILE);
+        $this->assertNull(runwayFusionLoadArtifact());
+    }
+
+    public function testLoadArtifact_ValidPayload_ReturnsArray(): void
+    {
+        // Control for the two nulls above: the same write path loads a
+        // valid payload, so those nulls pin the shape check rather than a
+        // broken fixture.
+        $this->writeArtifact(['42b' => $this->goodspeedFusedEntry()]);
+        $artifact = runwayFusionLoadArtifact();
+        $this->assertIsArray($artifact);
+        $this->assertSame(RUNWAY_FUSION_SCHEMA_VERSION, $artifact['schema_version']);
+        $this->assertArrayHasKey('42b', $artifact['airports']);
     }
 
     public function testEntryForAirport_FreshReturnsEntryStaleReturnsNull(): void
