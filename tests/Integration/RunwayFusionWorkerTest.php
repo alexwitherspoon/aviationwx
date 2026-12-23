@@ -484,6 +484,217 @@ class RunwayFusionWorkerTest extends TestCase
         );
     }
 
+    public function testWorker_ConfigChangedDuringLoad_KeepsExistingArtifact(): void
+    {
+        // The config changed between the loadConfig() parse and the stamp
+        // read: the digest check must abort the build, log both digests, and
+        // leave the existing artifact untouched. The mutation seam appends
+        // to the config after the parse, which is what a deploy landing
+        // mid-run looks like to the digest comparison.
+        $cacheDir = $this->seedWorkerInputs();
+        $artifactBefore = $this->seedStaleArtifact($cacheDir);
+        $logDir = $this->tmpDir . '/logs';
+        @mkdir($logDir, 0755, true);
+
+        [$exitCode, $stdout, $stderr] = $this->runWorker($cacheDir, null, [
+            'RUNWAY_FUSION_TEST_MUTATE_CONFIG' => '1',
+        ], $logDir);
+
+        $this->assertSame(0, $exitCode, "a drifted config must abort cleanly:\n{$stdout}\n{$stderr}");
+
+        $log = (string) file_get_contents($logDir . '/app.log');
+        $entry = $this->findLogEntry($log, 'runway_fusion: config changed during load; keeping existing artifact');
+        $this->assertIsArray($entry, 'the abort must be logged with both digests');
+        $this->assertSame('warning', $entry['level']);
+        $this->assertIsString($entry['context']['parsed_sha']);
+        $this->assertIsString($entry['context']['stamp_sha']);
+        $this->assertNotSame(
+            $entry['context']['parsed_sha'],
+            $entry['context']['stamp_sha'],
+            'the mutated config must differ from the bytes loadConfig() parsed'
+        );
+        $this->assertStringNotContainsString('runway_fusion: wrote artifact', $log);
+
+        $this->assertSame(
+            $artifactBefore,
+            (string) file_get_contents($cacheDir . '/runways/runway_fusion.json'),
+            'the aborted build must leave the existing artifact byte-identical'
+        );
+    }
+
+    public function testWorker_InputDriftDuringBuild_KeepsExistingArtifact(): void
+    {
+        // An input moves between the post-load stamp read and the drift
+        // re-read after the input pass: the worker must keep the existing
+        // artifact and exit 0. The seam touches the NASR cache mid-run; the
+        // mtime is aged out first so the touch definitely changes the stamp
+        // (filemtime is whole seconds).
+        $cacheDir = $this->seedWorkerInputs();
+        $nasrPath = $cacheDir . '/nasr/nasr_apt.json';
+        $this->assertTrue(touch($nasrPath, time() - 7200));
+        clearstatcache(true, $nasrPath);
+        $this->assertLessThan(
+            time() - 3600,
+            (int) filemtime($nasrPath),
+            'the NASR mtime must age out before the run so the seam touch registers'
+        );
+        $artifactBefore = $this->seedStaleArtifact($cacheDir);
+        $logDir = $this->tmpDir . '/logs';
+        @mkdir($logDir, 0755, true);
+
+        [$exitCode, $stdout, $stderr] = $this->runWorker($cacheDir, null, [
+            'RUNWAY_FUSION_TEST_TOUCH_NASR' => '1',
+        ], $logDir);
+
+        $this->assertSame(0, $exitCode, "a drifted input must abort cleanly:\n{$stdout}\n{$stderr}");
+
+        $log = (string) file_get_contents($logDir . '/app.log');
+        $entry = $this->findLogEntry($log, 'runway_fusion: input changed during build; keeping existing artifact');
+        $this->assertIsArray($entry, 'the drift must be logged with the changed stamp');
+        $this->assertSame('warning', $entry['level']);
+        $this->assertSame('nasr_apt_mtime', $entry['context']['changed']);
+        $this->assertStringNotContainsString('runway_fusion: wrote artifact', $log);
+
+        $this->assertSame(
+            $artifactBefore,
+            (string) file_get_contents($cacheDir . '/runways/runway_fusion.json'),
+            'the drifted build must leave the existing artifact byte-identical'
+        );
+    }
+
+    public function testWorker_BuildsWithoutOfficialRowsWhenNasrCacheMissing(): void
+    {
+        // A missing NASR APT cache fails open: the worker logs a warning and
+        // builds from the merge cache alone. The rows carry the OurAirports
+        // source and no official row survives.
+        $cacheDir = $this->seedWorkerInputs();
+        $this->assertTrue(unlink($cacheDir . '/nasr/nasr_apt.json'));
+        $logDir = $this->tmpDir . '/logs';
+        @mkdir($logDir, 0755, true);
+
+        [$exitCode, $stdout, $stderr] = $this->runWorker($cacheDir, null, [], $logDir);
+
+        $this->assertSame(0, $exitCode, "a missing NASR cache must fail open:\n{$stdout}\n{$stderr}");
+
+        $log = (string) file_get_contents($logDir . '/app.log');
+        $entry = $this->findLogEntry($log, 'runway_fusion: NASR APT cache missing; building without official rows');
+        $this->assertIsArray($entry, 'the missing NASR cache must be logged');
+        $this->assertSame('warning', $entry['level']);
+
+        $artifact = json_decode((string) file_get_contents($cacheDir . '/runways/runway_fusion.json'), true);
+        $this->assertIsArray($artifact);
+        $this->assertArrayHasKey('42b', $artifact['airports']);
+        $byKey = [];
+        foreach ($artifact['airports']['42b']['rows'] as $row) {
+            $byKey[$row['key']] = $row;
+        }
+        $this->assertCount(2, $byKey);
+        $this->assertSame('ourairports', $byKey['14/32']['source']);
+        $this->assertSame('ourairports', $byKey['16W/34W']['source']);
+    }
+
+    public function testWorker_BuildsWithoutOurAirportsRowsWhenMergeCacheMissing(): void
+    {
+        // A missing runways merge cache fails open too: the worker logs an
+        // info line and builds from the NASR cache alone. The rows carry the
+        // NASR source and no OurAirports row or geometry survives.
+        $cacheDir = $this->seedWorkerInputs();
+        $this->assertTrue(unlink($cacheDir . '/runways/runways_data.json'));
+        $logDir = $this->tmpDir . '/logs';
+        @mkdir($logDir, 0755, true);
+
+        [$exitCode, $stdout, $stderr] = $this->runWorker($cacheDir, null, [], $logDir);
+
+        $this->assertSame(0, $exitCode, "a missing merge cache must fail open:\n{$stdout}\n{$stderr}");
+
+        $log = (string) file_get_contents($logDir . '/app.log');
+        $entry = $this->findLogEntry($log, 'runway_fusion: runways merge cache missing; building without OurAirports rows or geometry');
+        $this->assertIsArray($entry, 'the missing merge cache must be logged');
+        $this->assertSame('info', $entry['level']);
+
+        $artifact = json_decode((string) file_get_contents($cacheDir . '/runways/runway_fusion.json'), true);
+        $this->assertIsArray($artifact);
+        $this->assertArrayHasKey('42b', $artifact['airports']);
+        $byKey = [];
+        foreach ($artifact['airports']['42b']['rows'] as $row) {
+            $byKey[$row['key']] = $row;
+        }
+        $this->assertCount(2, $byKey);
+        $this->assertSame('nasr', $byKey['14/32']['source']);
+        $this->assertSame('nasr', $byKey['16W/34W']['source']);
+    }
+
+    public function testWorker_StampsNasrEffectiveDateFromNasrMeta(): void
+    {
+        // The configured NASR slice carries no cycle date, so the worker
+        // stamps the artifact from NASR meta. The meta date differs from the
+        // full cache's, which pins meta as the source: a regression that
+        // dropped the stamp, or that read the full cache's date, shows up
+        // here.
+        $cacheDir = $this->seedWorkerInputs();
+        $written = file_put_contents($cacheDir . '/nasr/nasr_meta.json', json_encode([
+            'effective_date' => '2026-11-15',
+        ]));
+        $this->assertNotFalse($written, 'meta rewrite must succeed');
+
+        [$exitCode, $stdout, $stderr] = $this->runWorker($cacheDir);
+
+        $this->assertSame(0, $exitCode, "worker failed:\n{$stdout}\n{$stderr}");
+        $artifact = json_decode((string) file_get_contents($cacheDir . '/runways/runway_fusion.json'), true);
+        $this->assertIsArray($artifact);
+        $this->assertSame('2026-11-15', $artifact['nasr_effective_date']);
+    }
+
+    public function testWorker_NasrEffectiveDateStaysNullWhenMetaCarriesNone(): void
+    {
+        // No cycle date in NASR meta: the stamped date stays null and the
+        // build still publishes. The date is informational; a missing one
+        // must not fail the build or fall back to the full cache's date.
+        $cacheDir = $this->seedWorkerInputs();
+        $written = file_put_contents($cacheDir . '/nasr/nasr_meta.json', json_encode([
+            'fetched_at' => '2026-11-15T00:00:00Z',
+        ]));
+        $this->assertNotFalse($written, 'meta rewrite must succeed');
+
+        [$exitCode, $stdout, $stderr] = $this->runWorker($cacheDir);
+
+        $this->assertSame(0, $exitCode, "worker failed:\n{$stdout}\n{$stderr}");
+        $artifact = json_decode((string) file_get_contents($cacheDir . '/runways/runway_fusion.json'), true);
+        $this->assertIsArray($artifact);
+        $this->assertNull($artifact['nasr_effective_date']);
+    }
+
+    public function testWorker_FailsClosed_KeepsExistingArtifact(): void
+    {
+        // The fail-closed half of the guard: when no airport produces rows,
+        // the worker must not just avoid a new write, it must leave the
+        // existing artifact byte-identical. The seam takes the only airport
+        // down; the pre-seeded stale artifact forces the rebuild decision to
+        // run before the guard fires.
+        $cacheDir = $this->seedWorkerInputs();
+        $artifactBefore = $this->seedStaleArtifact($cacheDir);
+        $logDir = $this->tmpDir . '/logs';
+        @mkdir($logDir, 0755, true);
+
+        [$exitCode, $stdout, $stderr] = $this->runWorker($cacheDir, null, [
+            'RUNWAY_FUSION_TEST_FAIL_AIRPORT' => '42b',
+        ], $logDir);
+
+        $this->assertSame(1, $exitCode, "worker must fail closed:\n{$stdout}\n{$stderr}");
+
+        $log = (string) file_get_contents($logDir . '/app.log');
+        $entry = $this->findLogEntry($log, 'runway_fusion: no configured airport produced rows; keeping existing artifact');
+        $this->assertIsArray($entry, 'the fail-closed guard must be logged');
+        $this->assertSame('error', $entry['level']);
+        $this->assertSame(1, $entry['context']['config_airport_count']);
+
+        $this->assertSame(
+            $artifactBefore,
+            (string) file_get_contents($cacheDir . '/runways/runway_fusion.json'),
+            'the failed build must leave the existing artifact byte-identical'
+        );
+    }
+
     // --- Helpers ------------------------------------------------------------
 
     /**
@@ -598,6 +809,27 @@ class RunwayFusionWorkerTest extends TestCase
         ]]);
 
         return $cacheDir;
+    }
+
+    /**
+     * Seed a stale runway_fusion artifact (older than RUNWAY_FUSION_MAX_AGE
+     * with empty input stamps) so the next worker run treats it as due for a
+     * rebuild. Returns the exact bytes so a keep-path test can assert the
+     * existing artifact was left byte-identical.
+     */
+    private function seedStaleArtifact(string $cacheDir): string
+    {
+        $artifactPath = $cacheDir . '/runways/runway_fusion.json';
+        $seedWritten = file_put_contents($artifactPath, json_encode([
+            'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
+            'built_at' => time() - RUNWAY_FUSION_MAX_AGE - 3600,
+            'inputs' => [],
+            'nasr_effective_date' => '2026-10-01',
+            'airports' => [],
+        ]));
+        $this->assertNotFalse($seedWritten, 'seed artifact write must succeed');
+
+        return (string) file_get_contents($artifactPath);
     }
 
     /**
