@@ -126,6 +126,49 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         $this->assertStringContainsString('rebuild pending', $h['message']);
     }
 
+    public function testHealth_LastChanged_ReportsBuiltAtOnOperational(): void
+    {
+        // lastChanged is the content age, not the file mtime: a touched or
+        // copied artifact keeps its built_at stamp. Mirrors the runways cache
+        // check, which reports fetched_at, so the status page shows the same
+        // meaning for both rows.
+        $builtAt = time() - 3600;
+        $this->writeArtifact([
+            'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
+            'built_at' => $builtAt,
+            'inputs' => $this->truthStamps(),
+            'airports' => ['42b' => ['rows' => [], 'segments' => [], 'calm_wind' => null]],
+        ]);
+        // A touched file pushes mtime to now, well past built_at; lastChanged
+        // must still report built_at.
+        $this->assertTrue(touch(CACHE_RUNWAY_FUSION_FILE), 'could not touch the artifact');
+        clearstatcache();
+        $mtime = (int) filemtime(CACHE_RUNWAY_FUSION_FILE);
+        $this->assertGreaterThan($builtAt, $mtime, 'fixture: mtime must differ from built_at');
+
+        $h = checkRunwayFusionHealth();
+        $this->assertSame('operational', $h['status']);
+        $this->assertSame($builtAt, $h['lastChanged']);
+        $this->assertNotSame($mtime, $h['lastChanged']);
+    }
+
+    public function testHealth_LastChanged_ReportsBuiltAtOnDegradedAge(): void
+    {
+        // A post-validation degraded branch (age over the max) reports the
+        // same built_at stamp, not the file mtime.
+        $builtAt = time() - RUNWAY_FUSION_MAX_AGE - 60;
+        $this->writeArtifact([
+            'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
+            'built_at' => $builtAt,
+            'inputs' => $this->truthStamps(),
+            'airports' => [],
+        ]);
+        $h = checkRunwayFusionHealth();
+        $this->assertSame('degraded', $h['status']);
+        $this->assertStringContainsString('rebuild pending', $h['message']);
+        $this->assertSame($builtAt, $h['lastChanged']);
+    }
+
     public function testHealth_NasrFileNewerThanStamp_ReturnsDegraded(): void
     {
         // Preserve a developer's existing NASR cache; the fixture moves the
@@ -148,15 +191,17 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
             touch(CACHE_NASR_APT_DATA_FILE);
             $inputs = $this->truthStamps();
             $inputs['nasr_apt_mtime'] = 1000;
+            $builtAt = time() - 60;
             $this->writeArtifact([
                 'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
-                'built_at' => time() - 60,
+                'built_at' => $builtAt,
                 'inputs' => $inputs,
                 'airports' => [],
             ]);
             $h = checkRunwayFusionHealth();
             $this->assertSame('degraded', $h['status']);
             $this->assertStringContainsString('NASR cache newer', $h['message']);
+            $this->assertSame($builtAt, $h['lastChanged']);
         } finally {
             if ($fixtureIsOurs && is_file(CACHE_NASR_APT_DATA_FILE)) {
                 @unlink(CACHE_NASR_APT_DATA_FILE);
@@ -169,15 +214,17 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
     {
         $inputs = $this->truthStamps();
         $inputs['config_mtime'] = 1000;
+        $builtAt = time() - 60;
         $this->writeArtifact([
             'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
-            'built_at' => time() - 60,
+            'built_at' => $builtAt,
             'inputs' => $inputs,
             'airports' => [],
         ]);
         $h = checkRunwayFusionHealth();
         $this->assertSame('degraded', $h['status']);
         $this->assertStringContainsString('config newer', $h['message']);
+        $this->assertSame($builtAt, $h['lastChanged']);
     }
 
     public function testHealth_ConfigShaMismatch_ReturnsDegraded(): void
@@ -189,9 +236,10 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         $this->resolvedAirportsConfigPathForShaTests();
         $inputs = $this->truthStamps();
         $inputs['config_sha'] = str_repeat('a', 64);
+        $builtAt = time() - 60;
         $this->writeArtifact([
             'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
-            'built_at' => time() - 60,
+            'built_at' => $builtAt,
             'inputs' => $inputs,
             'airports' => [],
         ]);
@@ -199,6 +247,7 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         $this->assertSame('degraded', $h['status']);
         $this->assertStringContainsString('digest differs', $h['message']);
         $this->assertSame(false, $h['details']['config_sha_matches']);
+        $this->assertSame($builtAt, $h['lastChanged']);
     }
 
     public function testHealth_ConfigShaMatches_ReturnsOperational(): void
@@ -229,9 +278,10 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         $this->resolvedAirportsConfigPathForShaTests();
         $inputs = $this->truthStamps();
         $inputs['config_sha'] = '';
+        $builtAt = time() - 60;
         $this->writeArtifact([
             'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
-            'built_at' => time() - 60,
+            'built_at' => $builtAt,
             'inputs' => $inputs,
             'airports' => [],
         ]);
@@ -239,6 +289,7 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         $this->assertSame('degraded', $h['status']);
         $this->assertStringContainsString('digest differs', $h['message']);
         $this->assertSame(false, $h['details']['config_sha_matches']);
+        $this->assertSame($builtAt, $h['lastChanged']);
     }
 
     public function testHealth_ZeroByteConfig_ReturnsDegraded(): void
@@ -260,9 +311,10 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
             // differs, so the artifact must not read as servable.
             $inputs['config_mtime'] = PHP_INT_MAX;
             $inputs['config_sha'] = str_repeat('a', 64);
+            $builtAt = time() - 60;
             $this->writeArtifact([
                 'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
-                'built_at' => time() - 60,
+                'built_at' => $builtAt,
                 'inputs' => $inputs,
                 'airports' => [],
             ]);
@@ -270,6 +322,7 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
             $this->assertSame('degraded', $h['status']);
             $this->assertStringContainsString('digest differs', $h['message']);
             $this->assertSame(false, $h['details']['config_sha_matches']);
+            $this->assertSame($builtAt, $h['lastChanged']);
         } finally {
             if ($prior === false) {
                 putenv('CONFIG_PATH');
@@ -288,9 +341,10 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         $this->resolvedAirportsConfigPathForShaTests();
         $inputs = $this->truthStamps();
         $inputs['config_sha'] = str_repeat('a', 64);
+        $builtAt = time() - 60;
         $this->writeArtifact([
             'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
-            'built_at' => time() - 60,
+            'built_at' => $builtAt,
             'inputs' => $inputs,
             'airports' => [],
         ]);
@@ -298,6 +352,7 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         $this->assertSame('degraded', $h['status']);
         $this->assertStringContainsString('digest differs', $h['message']);
         $this->assertSame(false, $h['details']['config_sha_matches']);
+        $this->assertSame($builtAt, $h['lastChanged']);
     }
 
     public function testHealth_ConfigUnresolvable_ReturnsDegraded(): void
@@ -308,15 +363,17 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         $prior = getenv('CONFIG_PATH');
         putenv('CONFIG_PATH=/nonexistent/airports.json');
         try {
+            $builtAt = time() - 60;
             $this->writeArtifact([
                 'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
-                'built_at' => time() - 60,
+                'built_at' => $builtAt,
                 'inputs' => $this->truthStamps(),
                 'airports' => [],
             ]);
             $h = checkRunwayFusionHealth();
             $this->assertSame('degraded', $h['status']);
             $this->assertStringContainsString('unresolvable', $h['message']);
+            $this->assertSame($builtAt, $h['lastChanged']);
         } finally {
             if ($prior === false) {
                 putenv('CONFIG_PATH');
@@ -336,15 +393,17 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         $hiddenNasr = null;
         try {
             $hiddenNasr = $this->hideFileIfPresent(CACHE_NASR_APT_DATA_FILE);
+            $builtAt = time() - 60;
             $this->writeArtifact([
                 'schema_version' => RUNWAY_FUSION_SCHEMA_VERSION,
-                'built_at' => time() - 60,
+                'built_at' => $builtAt,
                 'inputs' => ['nasr_apt_mtime' => 0, 'runways_cache_mtime' => 1000, 'config_mtime' => PHP_INT_MAX],
                 'airports' => [],
             ]);
             $h = checkRunwayFusionHealth();
             $this->assertSame('degraded', $h['status']);
             $this->assertStringContainsString('removed since build', $h['message']);
+            $this->assertSame($builtAt, $h['lastChanged']);
         } finally {
             // Nest the restores so a failure on either still attempts both.
             try {
