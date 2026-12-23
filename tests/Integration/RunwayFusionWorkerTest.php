@@ -8,24 +8,97 @@ require_once __DIR__ . '/../../lib/logger.php';
 
 /**
  * build-runway-fusion.php worker: end-to-end build, not-due skip, and
- * fail-closed publish against a disposable cache (TEST_CACHE_DIR seam).
+ * fail-closed publish. Worker runs use the TEST_CACHE_DIR seam against a
+ * disposable cache. The in-process publish-seam tests write the real
+ * CACHE_RUNWAY_FUSION_FILE instead; the backup/restore helpers keep a
+ * test stub from surviving there.
  */
 class RunwayFusionWorkerTest extends TestCase
 {
     private string $root;
     private string $tmpDir = '';
+    /** Backup of the developer's real artifact while a seam test runs. */
+    private ?string $backupRealArtifact = null;
+    private bool $backedUpRealArtifact = false;
 
     protected function setUp(): void
     {
         $this->root = dirname(__DIR__, 2);
         $this->tmpDir = sys_get_temp_dir() . '/aviationwx_fusion_worker_' . getmypid() . '_' . mt_rand();
         $this->assertDirectoryDoesNotExist($this->tmpDir);
+        $this->backupRealArtifactFile();
     }
 
     protected function tearDown(): void
     {
+        $this->restoreRealArtifactFile();
         $this->removeDir($this->tmpDir);
         parent::tearDown();
+    }
+
+    /**
+     * The seam tests below write a stub artifact to CACHE_RUNWAY_FUSION_FILE,
+     * and in the parent process that constant resolves to the developer's
+     * real cache/runways/runway_fusion.json (bootstrap defines CACHE_BASE_DIR
+     * from TEST_CACHE_DIR only when set, and phpunit.xml sets neither). The
+     * bootstrap's cleanTestCache() already removes that file at startup under
+     * APP_ENV=testing, so the backup branch is defensive; the unlink branch
+     * is what keeps a test stub from surviving at the real path. Back the
+     * real file up before touching it and put it back after, even when the
+     * seed write fails mid-test.
+     */
+    private function backupRealArtifactFile(): void
+    {
+        if ($this->backedUpRealArtifact) {
+            return;
+        }
+
+        $real = CACHE_RUNWAY_FUSION_FILE;
+        if (is_file($real)) {
+            $contents = @file_get_contents($real);
+            if ($contents === false) {
+                // Leave backedUpRealArtifact false: tearDown must not unlink a
+                // real file it could not capture. Fail loudly instead.
+                $this->fail("cannot read the real runway fusion artifact at {$real}; refusing to overwrite it");
+            }
+            $this->backupRealArtifact = $contents;
+            $this->backedUpRealArtifact = true;
+            return;
+        }
+
+        // No file: remember that, so tearDown removes whatever the test
+        // leaves in its place instead of restoring one that never existed.
+        $this->backupRealArtifact = null;
+        $this->backedUpRealArtifact = true;
+    }
+
+    private function restoreRealArtifactFile(): void
+    {
+        if (!$this->backedUpRealArtifact) {
+            return;
+        }
+        $this->backedUpRealArtifact = false;
+
+        $real = CACHE_RUNWAY_FUSION_FILE;
+        $dir = dirname($real);
+        if (!is_dir($dir)) {
+            // The seam test deleted the directory; recreate it so the
+            // restore below has somewhere to land.
+            if (!@mkdir($dir, 0775, true) && !is_dir($dir)) {
+                $this->fail("cannot recreate cache directory {$dir} for artifact restore");
+            }
+        }
+
+        if ($this->backupRealArtifact === null) {
+            if (is_file($real) && !@unlink($real)) {
+                $this->fail("cannot remove the test artifact at {$real}");
+            }
+            return;
+        }
+
+        if (file_put_contents($real, $this->backupRealArtifact) === false) {
+            $this->fail("cannot restore the real runway fusion artifact at {$real}");
+        }
     }
 
     public function testWorker_BuildsArtifactFromNasrAndMergeCache(): void
@@ -59,6 +132,28 @@ class RunwayFusionWorkerTest extends TestCase
         $this->assertCount(1, $entry['segments']);
         $this->assertSame('16W', $entry['segments'][0]['le_ident']);
         $this->assertTrue($entry['segments'][0]['water']);
+
+        // The read path must accept what the worker wrote. The loader reads the
+        // fixed CACHE_RUNWAY_FUSION_FILE, not a path argument, so copy the temp
+        // artifact there and load it back. The decode above checks the bytes;
+        // this checks the loader function itself accepts them, including its own
+        // readability and schema validation. A future loader change that rejects
+        // worker output fails here. The class-wide backup/restore in
+        // setUp/tearDown puts the developer's real artifact back afterwards.
+        $loaderPath = CACHE_RUNWAY_FUSION_FILE;
+        $loaderDir = dirname($loaderPath);
+        if (!is_dir($loaderDir) && !@mkdir($loaderDir, 0755, true) && !is_dir($loaderDir)) {
+            $this->fail("cannot create {$loaderDir} for the loader read-through");
+        }
+        $this->assertTrue(
+            copy($artifactPath, $loaderPath),
+            'copying the worker artifact onto the loader path must succeed'
+        );
+
+        $loaded = runwayFusionLoadArtifact();
+        $this->assertIsArray($loaded, 'runwayFusionLoadArtifact() must accept the worker output');
+        $this->assertSame(RUNWAY_FUSION_SCHEMA_VERSION, $loaded['schema_version']);
+        $this->assertArrayHasKey('42b', $loaded['airports']);
     }
 
     public function testWorker_SkipsRebuildWhenArtifactCurrent(): void
@@ -145,6 +240,18 @@ class RunwayFusionWorkerTest extends TestCase
         $parsedShaA = $stampsA['config_sha'] ?? null;
         $this->assertIsString($parsedShaA, 'config sha must be available');
 
+        // Build the rows a real worker pass would publish for this config, from
+        // the same seeded cache files the worker reads. Passing real rows (not
+        // []) lets the stable-side assertion below check the artifact content,
+        // not just the built_at byte diff against the empty stub.
+        $nasrPayload = json_decode((string) file_get_contents($cacheDir . '/nasr/nasr_apt.json'), true);
+        $this->assertIsArray($nasrPayload, 'seeded NASR cache must decode');
+        $runwaysData = json_decode((string) file_get_contents($cacheDir . '/runways/runways_data.json'), true);
+        $this->assertIsArray($runwaysData, 'seeded runways cache must decode');
+        $entryA = runwayFusionBuildAirportEntry('42b', $configA['airports']['42b'], $nasrPayload, $runwaysData);
+        $this->assertIsArray($entryA, 'the fused 42b entry must build for the publish seam');
+        $airportsOut = ['42b' => $entryA];
+
         $artifactPath = CACHE_RUNWAY_FUSION_FILE;
         $dir = dirname($artifactPath);
         // Fail, not skip: a silent skip here reports green with zero
@@ -162,38 +269,46 @@ class RunwayFusionWorkerTest extends TestCase
         ]));
         $artifactBefore = (string) file_get_contents($artifactPath);
 
-        try {
-            // The config flips to B and its mtime is restored: the final gate
-            // sees the same mtimes but different bytes.
-            $configB = $configA;
-            $configB['airports']['42b']['runway_length_ft'] = 2300;
-            file_put_contents($configPath, json_encode($configB, JSON_PRETTY_PRINT));
-            $this->assertTrue(touch($configPath, (int) $stampsA['config_mtime']));
-            $this->assertSame((int) $stampsA['config_mtime'], (int) filemtime($configPath));
+        // The config flips to B and its mtime is restored: the final gate
+        // sees the same mtimes but different bytes. No try/finally cleanup here:
+        // the class-wide tearDown restores the real artifact, so the stub this
+        // test writes cannot survive it.
+        $configB = $configA;
+        $configB['airports']['42b']['runway_length_ft'] = 2300;
+        file_put_contents($configPath, json_encode($configB, JSON_PRETTY_PRINT));
+        $this->assertTrue(touch($configPath, (int) $stampsA['config_mtime']));
+        $this->assertSame((int) $stampsA['config_mtime'], (int) filemtime($configPath));
 
-            $exit = runwayFusionWorkerPublishIfStable([], $stampsA, $configPath, $parsedShaA, '2026-10-01');
-            $this->assertSame(1, $exit, 'a drifted build keeps the artifact and reports kept');
-            $this->assertSame(
-                $artifactBefore,
-                (string) file_get_contents($artifactPath),
-                'existing artifact must be preserved unchanged'
-            );
+        $exit = runwayFusionWorkerPublishIfStable($airportsOut, $stampsA, $configPath, $parsedShaA, '2026-10-01');
+        $this->assertSame(1, $exit, 'a drifted build keeps the artifact and reports kept');
+        $this->assertSame(
+            $artifactBefore,
+            (string) file_get_contents($artifactPath),
+            'existing artifact must be preserved unchanged'
+        );
 
-            // Restore generation A: a stable publish replaces the artifact.
-            file_put_contents($configPath, json_encode($configA, JSON_PRETTY_PRINT));
-            $stampsStable = runwayFusionInputStamps($configPath);
-            $this->assertSame(
-                0,
-                runwayFusionWorkerPublishIfStable([], $stampsStable, $configPath, $stampsStable['config_sha'], '2026-10-01')
-            );
-            $this->assertNotSame(
-                $artifactBefore,
-                (string) file_get_contents($artifactPath),
-                'a stable publish must land a new artifact'
-            );
-        } finally {
-            @unlink($artifactPath);
+        // Restore generation A: a stable publish replaces the artifact, and the
+        // replacement must carry the fused rows, not the empty stub it replaced.
+        file_put_contents($configPath, json_encode($configA, JSON_PRETTY_PRINT));
+        $stampsStable = runwayFusionInputStamps($configPath);
+        $this->assertSame(
+            0,
+            runwayFusionWorkerPublishIfStable($airportsOut, $stampsStable, $configPath, $stampsStable['config_sha'], '2026-10-01')
+        );
+        $published = json_decode((string) file_get_contents($artifactPath), true);
+        $this->assertIsArray($published, 'the published artifact must decode');
+        $this->assertArrayHasKey('42b', $published['airports']);
+        $publishedKeys = [];
+        foreach ($published['airports']['42b']['rows'] as $row) {
+            $publishedKeys[] = $row['key'];
         }
+        $this->assertContains('14/32', $publishedKeys);
+        $this->assertContains('16W/34W', $publishedKeys);
+        $this->assertNotSame(
+            $artifactBefore,
+            (string) file_get_contents($artifactPath),
+            'a stable publish must land a new artifact'
+        );
     }
 
     public function testWorkerPublish_WriteFailure_Returns2AndKeepsExistingArtifact(): void
@@ -244,8 +359,10 @@ class RunwayFusionWorkerTest extends TestCase
                 'a failed write must leave the existing artifact byte-identical'
             );
         } finally {
+            // Restore write access before the class-wide tearDown writes the
+            // real artifact back. The artifact itself is restored there, not
+            // here, so the stub this test seeded cannot survive it.
             @chmod($dir, 0755);
-            @unlink($artifactPath);
         }
     }
 
