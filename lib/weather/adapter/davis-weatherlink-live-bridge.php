@@ -212,9 +212,9 @@ class DavisWeatherlinkLiveBridgeAdapter
      *   dewpoint: ?float,
      *   humidity: ?float,
      *   pressure: ?float,
-     *   wind_speed: ?float,
+     *   wind_speed: ?int,
      *   wind_direction: ?float,
-     *   gust_speed: ?float,
+     *   gust_speed: ?int,
      *   precip_accum: ?float,
      *   obs_time: int
      * }|null
@@ -347,13 +347,13 @@ class DavisWeatherlinkLiveBridgeAdapter
         }
 
         return [
-            'temperature' => $tempF !== null ? fahrenheitToCelsius($tempF) : null,
-            'dewpoint' => $dewF !== null ? fahrenheitToCelsius($dewF) : null,
+            'temperature' => $tempF !== null ? round(fahrenheitToCelsius($tempF), 1) : null,
+            'dewpoint' => $dewF !== null ? round(fahrenheitToCelsius($dewF), 1) : null,
             'humidity' => $hum,
             'pressure' => $pressure,
-            'wind_speed' => $windMph !== null ? mphToKnots($windMph) : null,
+            'wind_speed' => $windMph !== null ? (int)round(mphToKnots($windMph)) : null,
             'wind_direction' => $windDir,
-            'gust_speed' => $gustMph !== null ? mphToKnots($gustMph) : null,
+            'gust_speed' => $gustMph !== null ? (int)round(mphToKnots($gustMph)) : null,
             'precip_accum' => $precip,
             'obs_time' => $obsTime,
         ];

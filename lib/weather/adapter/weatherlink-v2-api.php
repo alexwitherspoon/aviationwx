@@ -275,7 +275,7 @@ class WeatherLinkV2Adapter {
             // WLL shape: temp; WLIP shape: temp_out
             $tempF = self::getFirstNumeric($dataFields, ['temp', 'temp_out']);
             if ($tempF !== null) {
-                $result['temperature'] = fahrenheitToCelsius($tempF);
+                $result['temperature'] = round(fahrenheitToCelsius($tempF), 1);
                 if ($issCandidate) {
                     $sensorAlive = true;
                 }
@@ -296,7 +296,7 @@ class WeatherLinkV2Adapter {
             // like temp and humidity.
             $dewpointF = self::getFirstNumeric($dataFields, ['dew_point', 'dewpoint']);
             if ($dewpointF !== null) {
-                $result['dewpoint'] = fahrenheitToCelsius($dewpointF);
+                $result['dewpoint'] = round(fahrenheitToCelsius($dewpointF), 1);
                 if ($issCandidate) {
                     $sensorAlive = true;
                 }

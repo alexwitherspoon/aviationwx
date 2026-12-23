@@ -104,11 +104,11 @@ class DavisWeatherlinkIPBridgeTest extends TestCase
         $this->assertNotNull($parsed);
         // 30.008 inHg stays as-is
         $this->assertEqualsWithDelta(30.008, $parsed['pressure'], 0.001);
-        // 70.1 F -> C
-        $this->assertEqualsWithDelta((70.1 - 32) / 1.8, $parsed['temperature'], 0.01);
+        // 70.1 F -> 21.2 C, rounded to one decimal at the boundary (#489).
+        $this->assertEqualsWithDelta(21.2, $parsed['temperature'], 1e-9);
         $this->assertEqualsWithDelta(55.0, $parsed['humidity'], 0.01);
-        // 12 mph -> kt
-        $this->assertEqualsWithDelta(12 * 0.868976, $parsed['wind_speed'], 0.001);
+        // 12 mph -> 10 kt, whole knots
+        $this->assertEqualsWithDelta(10, $parsed['wind_speed'], 1e-9);
         $this->assertEqualsWithDelta(270.0, $parsed['wind_direction'], 0.001);
         // day rain 3 * 0.01 in
         $this->assertEqualsWithDelta(0.03, $parsed['precip_accum'], 0.0001);
@@ -189,9 +189,9 @@ class DavisWeatherlinkIPBridgeTest extends TestCase
         ]);
         $this->assertNotNull($snap);
         $this->assertTrue($snap->isValid);
-        $this->assertEqualsWithDelta((70.1 - 32) / 1.8, $snap->temperature->getValue(), 0.01);
+        $this->assertEqualsWithDelta(21.2, $snap->temperature->getValue(), 1e-9);
         $this->assertEqualsWithDelta(30.008, $snap->pressure->getValue(), 0.001);
-        $this->assertEqualsWithDelta(12 * 0.868976, $snap->wind->speed->getValue(), 0.001);
+        $this->assertEqualsWithDelta(10, $snap->wind->speed->getValue(), 1e-9);
         $this->assertEqualsWithDelta(0.03, $snap->precipAccum->getValue(), 0.0001);
         $this->assertSame('wx-spb-wlip', $snap->getStationIdForAttribution());
     }

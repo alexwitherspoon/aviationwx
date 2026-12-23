@@ -73,6 +73,22 @@ class WeatherLinkV2AdapterTest extends TestCase
         $this->assertSame('kt', $snap->wind->gust->unit);
     }
 
+    public function testParseToSnapshot_RoundsTempAndDewpointToOneDecimal(): void
+    {
+        // Issue #489: the raw (F-32)*5/9 result is a repeating decimal
+        // (21F -> -6.1111...). The adapter rounds temperature and dewpoint to
+        // one decimal at the boundary so the /9 noise never reaches the API.
+        $snap = WeatherLinkV2Adapter::parseToSnapshot($this->issPayload([
+            'temp' => 21.0,
+            'dew_point' => 43.0,
+            'wind_speed_last' => 5.0,
+            'wind_dir_last' => 90,
+        ]));
+        $this->assertNotNull($snap);
+        $this->assertEqualsWithDelta(-6.1, $snap->temperature->value, 1e-9);
+        $this->assertEqualsWithDelta(6.1, $snap->dewpoint->value, 1e-9);
+    }
+
     public function testParseToSnapshot_HealthAndBarometerOnly_SensorSilent(): void
     {
         $response = json_encode([

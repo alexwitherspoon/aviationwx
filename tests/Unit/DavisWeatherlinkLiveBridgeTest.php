@@ -78,14 +78,15 @@ class DavisWeatherlinkLiveBridgeTest extends TestCase
             ['txid' => 1]
         );
         $this->assertNotNull($parsed);
-        // 62.7°F → °C
-        $this->assertEqualsWithDelta((62.7 - 32) / 1.8, $parsed['temperature'], 0.01);
+        // 62.7°F → 17.1°C, 45.0°F → 7.2°C. One decimal at the boundary, so
+        // the repeating (F-32)*5/9 tail never reaches the API (#489).
+        $this->assertEqualsWithDelta(17.1, $parsed['temperature'], 1e-9);
         $this->assertEqualsWithDelta(55.0, $parsed['humidity'], 0.01);
-        $this->assertEqualsWithDelta((45.0 - 32) / 1.8, $parsed['dewpoint'], 0.01);
-        // 10 mph → kt
-        $this->assertEqualsWithDelta(10 * 0.868976, $parsed['wind_speed'], 0.01);
+        $this->assertEqualsWithDelta(7.2, $parsed['dewpoint'], 1e-9);
+        // 10 mph → 9 kt, 15 mph → 13 kt. Wind stays whole knots.
+        $this->assertEqualsWithDelta(9, $parsed['wind_speed'], 1e-9);
         $this->assertEqualsWithDelta(270.0, $parsed['wind_direction'], 0.01);
-        $this->assertEqualsWithDelta(15 * 0.868976, $parsed['gust_speed'], 0.01);
+        $this->assertEqualsWithDelta(13, $parsed['gust_speed'], 1e-9);
         $this->assertEqualsWithDelta(30.008, $parsed['pressure'], 0.001);
         // rain_size 1 = 0.01"/click * 3 clicks
         $this->assertEqualsWithDelta(0.03, $parsed['precip_accum'], 0.0001);
@@ -125,7 +126,8 @@ class DavisWeatherlinkLiveBridgeTest extends TestCase
         $this->assertNull(DavisWeatherlinkLiveBridgeAdapter::parseRawData($raw, [], []));
         $parsed = DavisWeatherlinkLiveBridgeAdapter::parseRawData($raw, ['txid' => 2], []);
         $this->assertNotNull($parsed);
-        $this->assertEqualsWithDelta((61 - 32) / 1.8, $parsed['temperature'], 0.01);
+        // 61°F → 16.1°C, rounded to one decimal (#489).
+        $this->assertEqualsWithDelta(16.1, $parsed['temperature'], 1e-9);
     }
 
     public function testParseRaw_IgnoresAbsurdWindPlaceholders(): void
@@ -214,8 +216,8 @@ class DavisWeatherlinkLiveBridgeTest extends TestCase
         $this->assertNotNull($snap);
         $this->assertTrue($snap->isValid);
         $this->assertSame('davis_weatherlink_live', $snap->source);
-        $this->assertEqualsWithDelta((62.7 - 32) / 1.8, $snap->temperature->value, 0.01);
-        $this->assertEqualsWithDelta(10 * 0.868976, $snap->wind->speed->value, 0.01);
+        $this->assertEqualsWithDelta(17.1, $snap->temperature->value, 1e-9);
+        $this->assertEqualsWithDelta(9, $snap->wind->speed->value, 1e-9);
         $this->assertSame('wx-spb-davis', $snap->stationId);
 
         $disabledAirport = ['weather_sources' => []];
