@@ -216,7 +216,7 @@ class PublicApiStationPowerBulkTest extends TestCase
             $this->assertSame(gmdate('c', $bucketTs), $entry['end_time']);
 
             $observation = $entry['observations'][0];
-            $this->assertSame($bucketTs, $observation['timestamp']);
+            $this->assertSame($bucketTs, $observation['ts']);
             $this->assertSame(['avg' => 25.5, 'min' => 24.5, 'max' => 26.5], $observation['voltage']);
             $this->assertSame(['avg' => 300.5, 'min' => 0.5, 'max' => 600.5], $observation['solar_power']);
             $this->assertSame(['avg' => 150.5, 'min' => 0.5, 'max' => 300.5], $observation['vendor']['vrm']['pc']);

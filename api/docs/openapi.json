@@ -2220,7 +2220,7 @@
       },
       "StationPowerStat": {
         "type": "object",
-        "description": "One 15-minute field's statistics. avg, min, and max are null when the site reported no value for that bound. The ring's internal sample count is never exposed.",
+        "description": "Statistics for one field in one 15-minute bucket. avg, min, and max are null when the site reported no value for that field.",
         "properties": {
           "avg": {
             "type": "number",
@@ -2240,7 +2240,7 @@
         "type": "object",
         "description": "One 15-minute bucket of station power history. Every standard field is present on every bucket; each is an {avg, min, max} block with null where the site reported nothing. Fields: voltage (battery bank), state_of_charge (battery), battery_power, solar_power (PV), solar_generation (solar yield), load_power (site consumption).",
         "properties": {
-          "timestamp": {
+          "ts": {
             "type": "integer",
             "description": "Bucket start, unix epoch seconds, on the 900-second grid (UTC)."
           },

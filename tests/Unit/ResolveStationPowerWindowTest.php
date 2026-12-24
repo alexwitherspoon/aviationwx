@@ -18,7 +18,7 @@ final class ResolveStationPowerWindowTest extends TestCase
     /** Now inside the bucket that starts at ALIGNED. */
     private const NOW = 100400;
 
-    public function testDefaultsUseRetentionAndBucketGrid(): void
+    public function testResolveStationPowerWindow_DefaultsUseRetentionAndBucketGrid(): void
     {
         $result = resolveStationPowerWindow(null, null, 24, self::NOW);
 
@@ -29,7 +29,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         $this->assertSame(self::ALIGNED - (24 * 3600), $result['start']);
     }
 
-    public function testDefaultStartTracksTheRetentionKnob(): void
+    public function testResolveStationPowerWindow_DefaultStartTracksTheRetentionKnob(): void
     {
         $result = resolveStationPowerWindow(null, null, 6, self::NOW);
 
@@ -38,7 +38,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         $this->assertSame(self::ALIGNED, $result['end']);
     }
 
-    public function testEmptyStringsTakeDefaults(): void
+    public function testResolveStationPowerWindow_EmptyStringsTakeDefaults(): void
     {
         $result = resolveStationPowerWindow('', '', 24, self::NOW);
 
@@ -47,7 +47,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         $this->assertSame(self::ALIGNED, $result['end']);
     }
 
-    public function testAlignedNowIsItsOwnDefaultEnd(): void
+    public function testResolveStationPowerWindow_AlignedNowIsItsOwnDefaultEnd(): void
     {
         // When now lands exactly on the grid, the default end is now.
         $result = resolveStationPowerWindow(null, null, 24, self::ALIGNED);
@@ -56,7 +56,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         $this->assertSame(self::ALIGNED, $result['end']);
     }
 
-    public function testExplicitStartIsFlooredAndEndIsCeiled(): void
+    public function testResolveStationPowerWindow_ExplicitStartIsFlooredAndEndIsCeiled(): void
     {
         // start 99950 sits inside the ALIGNED bucket: floors to ALIGNED.
         // end 100000 sits past it: ceils to the next grid line, 100800.
@@ -67,7 +67,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         $this->assertSame(100800, $result['end']);
     }
 
-    public function testAlignedInputsPassThroughUnchanged(): void
+    public function testResolveStationPowerWindow_AlignedInputsPassThroughUnchanged(): void
     {
         $result = resolveStationPowerWindow('99900', '100800', 24, self::NOW);
 
@@ -76,7 +76,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         $this->assertSame(100800, $result['end']);
     }
 
-    public function testIntegerInputsAreAccepted(): void
+    public function testResolveStationPowerWindow_IntegerInputsAreAccepted(): void
     {
         $result = resolveStationPowerWindow(99900, 100800, 24, self::NOW);
 
@@ -85,7 +85,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         $this->assertSame(100800, $result['end']);
     }
 
-    public function testEndNotAfterStartIsRejected(): void
+    public function testResolveStationPowerWindow_EndNotAfterStartIsRejected(): void
     {
         $result = resolveStationPowerWindow('100800', '99900', 24, self::NOW);
         $this->assertFalse($result['ok']);
@@ -97,7 +97,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         $this->assertSame('end must be after start', $equal['error']);
     }
 
-    public function testEndOnlyWindowDerivesStartFromRetention(): void
+    public function testResolveStationPowerWindow_EndOnlyWindowDerivesStartFromRetention(): void
     {
         // Regression guard: a one-sided window must compare against the
         // derived bound, not against a null the other side.
@@ -108,7 +108,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         $this->assertSame(100800, $result['end']);
     }
 
-    public function testStartOnlyWindowUsesDefaultEnd(): void
+    public function testResolveStationPowerWindow_StartOnlyWindowUsesDefaultEnd(): void
     {
         $result = resolveStationPowerWindow('99000', null, 24, self::NOW);
 
@@ -118,7 +118,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         $this->assertSame(self::ALIGNED, $result['end']);
     }
 
-    public function testStartAtCurrentBucketWithDefaultEndIsRejected(): void
+    public function testResolveStationPowerWindow_StartAtCurrentBucketWithDefaultEndIsRejected(): void
     {
         // Start at the current bucket with the default end: raw end equals
         // raw start, so the window is empty and rejected.
@@ -127,7 +127,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         $this->assertSame('end must be after start', $result['error']);
     }
 
-    public function testNonIntegerInputsAreRejected(): void
+    public function testResolveStationPowerWindow_NonIntegerInputsAreRejected(): void
     {
         $bad = ['abc', '12.5', '1e3', '-5', '+5', ' 5', '5 ', '0', [], 1.5, true, false, INF];
 
@@ -142,7 +142,7 @@ final class ResolveStationPowerWindowTest extends TestCase
         }
     }
 
-    public function testNoRangeCap(): void
+    public function testResolveStationPowerWindow_NoRangeCap(): void
     {
         // Retention bounds the data, the request does not: a window years
         // wide is accepted (the ring simply has nothing that far back).

@@ -94,7 +94,7 @@ function formatStationPowerBucketForApi(array $bucket, ?string $provider): array
     }
 
     $formatted = [
-        'timestamp' => (int) ($bucket['ts'] ?? 0),
+        'ts' => (int) ($bucket['ts'] ?? 0),
         'voltage' => formatStationPowerStatForApi($bucket['bv'] ?? null),
         'state_of_charge' => formatStationPowerStatForApi($bucket['bs'] ?? null),
         'battery_power' => formatStationPowerStatForApi($bucket['bp'] ?? null),
@@ -114,7 +114,7 @@ function formatStationPowerBucketForApi(array $bucket, ?string $provider): array
  * Format a ring's buckets for the public API over a window
  *
  * Returns only buckets that exist in the ring (no zero-fill, no
- * interpolation), ascending by timestamp. Buckets with a missing or
+ * interpolation), ascending by ts. Buckets with a missing or
  * non-numeric 'ts' fall back to their map key. Malformed bucket records
  * (non-array values) are skipped.
  *
@@ -146,7 +146,7 @@ function formatStationPowerObservationsForApi(array $ring, int $start, int $end)
         $observations[] = formatStationPowerBucketForApi($bucket, $provider);
     }
 
-    usort($observations, static fn (array $a, array $b): int => $a['timestamp'] <=> $b['timestamp']);
+    usort($observations, static fn (array $a, array $b): int => $a['ts'] <=> $b['ts']);
 
     return $observations;
 }

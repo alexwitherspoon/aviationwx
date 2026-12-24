@@ -42,7 +42,7 @@ final class FormatStationPowerBucketTest extends TestCase
         ], $overrides);
     }
 
-    public function testStatForApiEmitsAvgMinMaxOnlyAndNeverCount(): void
+    public function testFormatStationPowerStatForApi_EmitsAvgMinMaxOnlyAndNeverCount(): void
     {
         $formatted = formatStationPowerStatForApi([
             'avg' => 1.5,
@@ -58,7 +58,7 @@ final class FormatStationPowerBucketTest extends TestCase
         $this->assertStringNotContainsString('count', (string) json_encode($formatted));
     }
 
-    public function testStatForApiMissingOrNullBlockYieldsAllNulls(): void
+    public function testFormatStationPowerStatForApi_MissingOrNullBlockYieldsAllNulls(): void
     {
         foreach ([null, 'not-an-array', 5, [], ['avg' => null, 'min' => null, 'max' => null]] as $input) {
             $formatted = formatStationPowerStatForApi($input);
@@ -66,7 +66,7 @@ final class FormatStationPowerBucketTest extends TestCase
         }
     }
 
-    public function testStatForApiNonFiniteValuesBecomeNull(): void
+    public function testFormatStationPowerStatForApi_NonFiniteValuesBecomeNull(): void
     {
         $formatted = formatStationPowerStatForApi([
             'avg' => INF,
@@ -84,7 +84,7 @@ final class FormatStationPowerBucketTest extends TestCase
         $this->assertSame(['avg' => null, 'min' => null, 'max' => null], $formatted);
     }
 
-    public function testStatForApiPreservesNumericTypes(): void
+    public function testFormatStationPowerStatForApi_PreservesNumericTypes(): void
     {
         $formatted = formatStationPowerStatForApi([
             'avg' => 5,
@@ -99,12 +99,12 @@ final class FormatStationPowerBucketTest extends TestCase
         $this->assertIsFloat($formatted['min']);
     }
 
-    public function testBucketMapsRingKeysToStandardFieldNames(): void
+    public function testFormatStationPowerBucketForApi_MapsRingKeysToStandardFieldNames(): void
     {
         $bucket = $this->ringBucket(99900);
         $formatted = formatStationPowerBucketForApi($bucket, 'vrm');
 
-        $this->assertSame(99900, $formatted['timestamp']);
+        $this->assertSame(99900, $formatted['ts']);
         $this->assertSame(['avg' => 25.5, 'min' => 24.0, 'max' => 26.0], $formatted['voltage']);
         $this->assertSame(['avg' => 80.0, 'min' => 70.0, 'max' => 90.0], $formatted['state_of_charge']);
         $this->assertSame(['avg' => -120.0, 'min' => -300.0, 'max' => -10.0], $formatted['battery_power']);
@@ -113,7 +113,7 @@ final class FormatStationPowerBucketTest extends TestCase
         $this->assertSame(['avg' => 120.0, 'min' => 100.0, 'max' => 150.0], $formatted['load_power']);
     }
 
-    public function testBucketStandardFieldsAlwaysPresentEvenForEmptyBucket(): void
+    public function testFormatStationPowerBucketForApi_StandardFieldsAlwaysPresentEvenForEmptyBucket(): void
     {
         $formatted = formatStationPowerBucketForApi(['ts' => 99900], 'vrm');
 
@@ -124,7 +124,7 @@ final class FormatStationPowerBucketTest extends TestCase
         $this->assertArrayNotHasKey('vendor', $formatted);
     }
 
-    public function testBucketVendorBlockAppearsOnlyWhenAVendorFieldHasStats(): void
+    public function testFormatStationPowerBucketForApi_VendorBlockAppearsOnlyWhenAVendorFieldHasStats(): void
     {
         // No vendor field carries a stat block: no vendor key at all.
         $plain = formatStationPowerBucketForApi($this->ringBucket(99900), 'vrm');
@@ -147,7 +147,7 @@ final class FormatStationPowerBucketTest extends TestCase
         $this->assertSame(['pc' => ['avg' => null, 'min' => null, 'max' => null], 'pb' => ['avg' => null, 'min' => null, 'max' => null], 'relay' => ['avg' => 1.0, 'min' => 0.0, 'max' => 1.0]], $withRelay['vendor']['vrm']);
     }
 
-    public function testBucketVendorBlockKeyedByRingProvider(): void
+    public function testFormatStationPowerBucketForApi_VendorBlockKeyedByRingProvider(): void
     {
         $bucket = $this->ringBucket(99900, ['pc' => $this->statBlock(300.0, 200.0, 400.0)]);
 
@@ -160,7 +160,7 @@ final class FormatStationPowerBucketTest extends TestCase
         $this->assertArrayNotHasKey('vendor', $nullProvider);
     }
 
-    public function testBucketNeverLeaksUnknownRingKeys(): void
+    public function testFormatStationPowerBucketForApi_NeverLeaksUnknownRingKeys(): void
     {
         // Simulate a ring carrying sensitive or unknown keys next to the
         // standard fields; none of them may reach the public output.
@@ -177,7 +177,7 @@ final class FormatStationPowerBucketTest extends TestCase
         $this->assertStringNotContainsString('token', $json);
     }
 
-    public function testObservationsFilterWindowInclusivelyAndSortAscending(): void
+    public function testFormatStationPowerObservationsForApi_FiltersWindowInclusivelyAndSortsAscending(): void
     {
         $ring = [
             'provider' => 'vrm',
@@ -191,19 +191,19 @@ final class FormatStationPowerBucketTest extends TestCase
         ];
 
         $observations = formatStationPowerObservationsForApi($ring, 99900, 100800);
-        $this->assertSame([99900, 100800], array_column($observations, 'timestamp'));
+        $this->assertSame([99900, 100800], array_column($observations, 'ts'));
 
         // Both ends inclusive: a bucket exactly on a bound survives.
         $startOnly = formatStationPowerObservationsForApi($ring, 100800, 100800);
-        $this->assertSame([100800], array_column($startOnly, 'timestamp'));
+        $this->assertSame([100800], array_column($startOnly, 'ts'));
 
         // A gap in the ring stays a gap: no zero-fill between bounds.
         $gapped = formatStationPowerObservationsForApi($ring, 99900, 101700);
-        $this->assertSame([99900, 100800, 101700], array_column($gapped, 'timestamp'));
+        $this->assertSame([99900, 100800, 101700], array_column($gapped, 'ts'));
         $this->assertCount(3, $gapped);
     }
 
-    public function testObservationsSkipMalformedBucketsAndFallBackToMapKey(): void
+    public function testFormatStationPowerObservationsForApi_SkipsMalformedBucketsAndFallsBackToMapKey(): void
     {
         $ring = [
             'provider' => null,
@@ -215,10 +215,10 @@ final class FormatStationPowerBucketTest extends TestCase
 
         $observations = formatStationPowerObservationsForApi($ring, 99900, 100800);
         $this->assertCount(1, $observations);
-        $this->assertSame(100800, $observations[0]['timestamp']);
+        $this->assertSame(100800, $observations[0]['ts']);
     }
 
-    public function testObservationsTakeProviderFromTheRing(): void
+    public function testFormatStationPowerObservationsForApi_TakesProviderFromTheRing(): void
     {
         $bucket = $this->ringBucket(99900, ['pc' => $this->statBlock(300.0, 200.0, 400.0)]);
 
@@ -238,7 +238,7 @@ final class FormatStationPowerBucketTest extends TestCase
         $this->assertArrayNotHasKey('vendor', $withoutProvider[0]);
     }
 
-    public function testUnitsMapCoversEveryStandardField(): void
+    public function testGetPublicApiStationPowerUnits_CoversEveryStandardField(): void
     {
         $units = getPublicApiStationPowerUnits();
         $formatted = formatStationPowerBucketForApi($this->ringBucket(99900), 'vrm');
