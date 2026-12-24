@@ -210,6 +210,13 @@ function getPublicApiKeyFromRequest(): ?string
     
     // Check query parameter (fallback)
     if (!empty($_GET['api_key'])) {
+        // api_key[]=x parses as an array. Returning it would violate this
+        // function's ?string contract and fatal before any handler runs
+        // (issue #515). Return an empty key so the caller sends the same
+        // 401 it sends for an invalid string key.
+        if (!is_string($_GET['api_key'])) {
+            return '';
+        }
         return $_GET['api_key'];
     }
     
@@ -233,6 +240,86 @@ function isPublicApiHealthCheckRequest(): bool
 }
 
 /**
+ * Does a raw query-parameter name fold into api_key the way PHP parses it?
+ *
+ * PHP percent-decodes a query-string name, truncates it at the first NUL, and
+ * turns "." and spaces into "_". So "api%5Fkey", "api.key", "api+key",
+ * "%61pi_key" and "api%5F%6bey" all land on $_GET['api_key'] and authenticate;
+ * "api%2Bkey" (a literal "+", not a folded separator) and "API_KEY" do not.
+ * Array suffixes compare on the base name, so "api_key[0]" counts too.
+ *
+ * @param string $rawName Parameter name exactly as it appears in the URI
+ * @return bool True if PHP reads this name as the api_key parameter
+ */
+function publicApiQueryNameFoldsToApiKey(string $rawName): bool
+{
+    $name = urldecode($rawName);
+    $nul = strpos($name, "\0");
+    if ($nul !== false) {
+        $name = substr($name, 0, $nul);
+    }
+    $name = strtr($name, '. ', '__');
+    $bracket = strpos($name, '[');
+    if ($bracket !== false) {
+        $name = substr($name, 0, $bracket);
+    }
+    return $name === 'api_key';
+}
+
+/**
+ * Redact partner API keys from a request URI before it is logged
+ *
+ * Partners can authenticate with ?api_key=SECRET in the query string, and
+ * REQUEST_URI carries that secret straight into the log (issue #517).
+ *
+ * Every query parameter is decoded the way PHP folds a name into $_GET (see
+ * publicApiQueryNameFoldsToApiKey) and compared to api_key, so every spelling
+ * that authenticates is redacted: the literal name, folded separators
+ * (api.key, api+key, api%5Fkey), percent-encoded letters inside the name
+ * (%61pi_key), a NUL byte that truncates the name (api_key%00?=x, which PHP
+ * reads as api_key), and array suffixes (api_key[]=x, api_key[0]=x,
+ * api_key[0][1]=x, and their percent-encoded forms). An array suffix never
+ * yields a usable string key, so the #515 guard answers those with a 401, but
+ * a client sending one is still trying to pass a key and the value must not
+ * reach either log. Repeated api_key parameters are each redacted. Names that
+ * never fold into api_key (API_KEY, api%2Bkey, api_keyfoo) and api_key that
+ * only appears inside another parameter's value are left alone.
+ *
+ * This is the complete redaction for the endpoint field of the public API
+ * request log. It does not cover the whole application log: the rate-limit
+ * path separately logs a truncated partner identifier for rate-limited
+ * requests. The nginx access-log maps (docker/nginx-main.conf) cover the
+ * literal name, folded separators, and well-formed bracket suffixes, but
+ * nginx cannot percent-decode (so they miss names with encoded letters,
+ * %61pi_key), a single map substitution redacts only the last api_key when
+ * the parameter repeats, and malformed bracket suffixes (an unclosed
+ * bracket, or junk before the '=') slip the bracket group. All of these
+ * gaps are covered here, in the layer that parses names the way PHP does.
+ *
+ * @param string $uri Raw request URI
+ * @return string URI with api_key values replaced by [redacted]
+ */
+function redactPublicApiRequestUri(string $uri): string
+{
+    // Every query parameter is preceded by "?" (the first) or "&" (the rest),
+    // so the name match is anchored on that delimiter and never starts inside
+    // the path. The name class excludes "&", "=", and whitespace; it keeps "?",
+    // "[", and "]" so array suffixes (api_key[], api_key[0]) are captured whole
+    // and NUL-truncated names (api_key%00?=x) still reach the fold below, the
+    // single gatekeeper for which names authenticate.
+    return (string) preg_replace_callback(
+        '/([?&])([^=&\s]+)=([^&\s]*)/',
+        static function (array $matches): string {
+            if (!publicApiQueryNameFoldsToApiKey($matches[2])) {
+                return $matches[0];
+            }
+            return $matches[1] . $matches[2] . '=[redacted]';
+        },
+        $uri
+    );
+}
+
+/**
  * Log a public API request
  * 
  * @param string $ip Client IP
@@ -241,7 +328,7 @@ function isPublicApiHealthCheckRequest(): bool
  */
 function logPublicApiRequest(string $ip, ?array $partner, string $tier): void
 {
-    $endpoint = $_SERVER['REQUEST_URI'] ?? '/';
+    $endpoint = redactPublicApiRequestUri($_SERVER['REQUEST_URI'] ?? '/');
     $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
     $userAgent = $_SERVER['HTTP_USER_AGENT'] ?? '';
     
