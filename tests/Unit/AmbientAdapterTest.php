@@ -149,7 +149,7 @@ class AmbientAdapterTest extends TestCase
         $this->assertFalse($parsed['_logger_alive']);
     }
 
-    public function testParseResponse_RepeatingTailConversions_RoundToOneDecimal(): void
+    public function testParseResponse_RepeatingTailConversions_RoundsToOneDecimal(): void
     {
         // 72.35F -> 22.4166...C and 41.3F -> 5.1666...C, the /9 tails #524 is
         // about. The adapter rounds temperature and dewpoint to one decimal at
