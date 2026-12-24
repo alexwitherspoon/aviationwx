@@ -10,8 +10,8 @@
  * - profile: Output profile ('faa') - applies FAA-compliant settings
  * - fmt: Enabled generation format for sized variants ('jpg', 'webp' when configured). Not valid on the original.
  * - size: Height-based variant (e.g., '720', '1080') or 'original' - preserves aspect ratio
- * - width: Target width in pixels (16-3840) - used with height for exact dimensions
- * - height: Target height in pixels (16-2160) - used with width for exact dimensions
+ * - width: Target width in pixels (16-3840) - used with height for exact dimensions. Partner-only; anonymous requests get 401.
+ * - height: Target height in pixels (16-2160) - used with width for exact dimensions. Partner-only; anonymous requests get 401.
  * 
  * Dimension behavior:
  * - profile=faa: FAA WCPO compliant (4:3, crop margins, quality-capped, JPG)
@@ -76,6 +76,28 @@ function publicApiWebcamFmtRejectedOnOriginal(
     }
 
     return $size === 'original';
+}
+
+/**
+ * Custom width/height transforms are partner-only: arbitrary-size image
+ * generation runs on request and stays off the public CPU budget. Anonymous
+ * callers get the precomputed size= variants instead.
+ *
+ * @param array|null $partner Partner key config from middleware, null when anonymous
+ * @param int|null $requestedWidth Transform width
+ * @param int|null $requestedHeight Transform height
+ * @return bool True when the request must be rejected with PARTNER_KEY_REQUIRED
+ */
+function publicApiWebcamCustomSizeRequiresPartnerKey(
+    ?array $partner,
+    ?int $requestedWidth,
+    ?int $requestedHeight
+): bool {
+    if ($partner !== null) {
+        return false;
+    }
+
+    return $requestedWidth !== null || $requestedHeight !== null;
 }
 
 /**
@@ -348,6 +370,21 @@ function handleGetWebcamImage(array $params, array $context): void
             PUBLIC_API_ERROR_INVALID_REQUEST,
             'size cannot be combined with width or height',
             400
+        );
+        return;
+    }
+
+    // Gate before image resolution: reject anonymous custom-size requests
+    // before touching capture state, so the CPU cost never starts.
+    if (publicApiWebcamCustomSizeRequiresPartnerKey(
+        $context['partner'] ?? null,
+        $requestedWidth,
+        $requestedHeight
+    )) {
+        sendPublicApiError(
+            PUBLIC_API_ERROR_PARTNER_KEY_REQUIRED,
+            'Custom width/height transforms require a partner API key. Use size= for pre-generated sizes.',
+            401
         );
         return;
     }
@@ -722,6 +759,13 @@ function sendImageResponse(
         $headers = getNoStoreCacheHeaders(0);
     } else {
         $headers = generateCacheHeaders($webcamRefresh, $webcamRefresh);
+        if ($sizeForMetrics === 'transform') {
+            // Custom sizes are partner-gated, so a shared cache must not store
+            // them: a stored partner response could reach an anonymous caller,
+            // and revoking the key cannot purge it. The origin gate protects
+            // generation; private protects delivery.
+            $headers['Cache-Control'] = 'private, max-age=' . $webcamRefresh;
+        }
     }
     foreach ($headers as $name => $value) {
         header($name . ': ' . $value);

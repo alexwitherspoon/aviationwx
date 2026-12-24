@@ -16,6 +16,7 @@ require_once __DIR__ . '/../http-integrity.php';
  */
 define('PUBLIC_API_ERROR_INVALID_REQUEST', 'INVALID_REQUEST');
 define('PUBLIC_API_ERROR_INVALID_API_KEY', 'INVALID_API_KEY');
+define('PUBLIC_API_ERROR_PARTNER_KEY_REQUIRED', 'PARTNER_KEY_REQUIRED');
 define('PUBLIC_API_ERROR_AIRPORT_NOT_FOUND', 'AIRPORT_NOT_FOUND');
 define('PUBLIC_API_ERROR_WEBCAM_NOT_FOUND', 'WEBCAM_NOT_FOUND');
 define('PUBLIC_API_ERROR_RATE_LIMITED', 'RATE_LIMITED');
@@ -130,7 +131,9 @@ function sendPublicApiResponse(array $response, int $httpCode = 200, array $extr
     $etag = '"' . base64_encode(hash('sha256', $body, true)) . '"';
 
     $ifNoneMatch = $_SERVER['HTTP_IF_NONE_MATCH'] ?? '';
-    if ($ifNoneMatch !== '') {
+    // A 304 only applies to successful responses. An error keeps its own
+    // status and body, so a conditional header never downgrades it.
+    if ($ifNoneMatch !== '' && $httpCode >= 200 && $httpCode < 300) {
         foreach (array_map('trim', explode(',', $ifNoneMatch)) as $candidate) {
             if ($candidate === $etag || $candidate === '*') {
                 http_response_code(304);
