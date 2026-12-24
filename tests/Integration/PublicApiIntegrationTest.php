@@ -329,13 +329,64 @@ class PublicApiIntegrationTest extends TestCase
     }
     
     /**
-     * Bulk weather with no airports parameter should return error
+     * Bulk weather with airports omitted returns all listed airports.
+     * Documented in api/docs/openapi.json.
      */
-    public function testWeatherBulk_RequiresAirportsParam(): void
+    public function testWeatherBulk_OmittedAirportsReturnsAllListedAirports(): void
     {
         $this->skipIfApiDisabled();
         
         $response = $this->apiRequest('/weather/bulk');
+        
+        $this->assertEquals(200, $response['code']);
+        $this->assertNotNull($response['json']);
+        $this->assertTrue($response['json']['success']);
+        $this->assertIsArray($response['json']['weather']);
+        $this->assertNotEmpty($response['json']['weather']);
+        $this->assertGreaterThanOrEqual(1, $response['json']['meta']['requested']);
+        
+        // A cold weather cache (cleanTestCache() wipes it before the suite
+        // under make test-local) leaves every entry null and meta.returned
+        // at 0. The all-mode assertions above are cache-independent; the
+        // data-flow assertion only holds when some airport has weather.
+        $hasWeather = false;
+        foreach ($response['json']['weather'] as $entry) {
+            if ($entry !== null) {
+                $hasWeather = true;
+                break;
+            }
+        }
+        if (!$hasWeather) {
+            $this->markTestSkipped('No airport has cached weather in this environment');
+            return;
+        }
+        $this->assertGreaterThanOrEqual(1, $response['json']['meta']['returned']);
+    }
+    
+    /**
+     * An empty airports value trims to nothing, so it falls into all mode
+     * exactly like omitting the parameter. Not a 400.
+     */
+    public function testWeatherBulk_EmptyAirportsParamBehavesLikeOmitted(): void
+    {
+        $this->skipIfApiDisabled();
+        
+        $response = $this->apiRequest('/weather/bulk?airports=');
+        
+        $this->assertEquals(200, $response['code']);
+        $this->assertTrue($response['json']['success']);
+        $this->assertIsArray($response['json']['weather']);
+        $this->assertNotEmpty($response['json']['weather']);
+    }
+    
+    /**
+     * A non-empty airports value with no valid ids is the real 400 case.
+     */
+    public function testWeatherBulk_AirportsWithNoValidIdsReturns400(): void
+    {
+        $this->skipIfApiDisabled();
+        
+        $response = $this->apiRequest('/weather/bulk?airports=,');
         
         $this->assertEquals(400, $response['code']);
         $this->assertNotNull($response['json']);
