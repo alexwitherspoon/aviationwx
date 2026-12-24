@@ -107,6 +107,27 @@ class DyaconLiveAdapterTest extends TestCase
         }
     }
 
+    public function testParseToSnapshot_RepeatingTailTemperature_RoundsToOneDecimal(): void
+    {
+        // 72.35F -> 22.416666...C, the /9 tail #489 is about. The adapter
+        // rounds temperature to one decimal at the boundary, so the snapshot
+        // carries 22.4. Without the rounding the raw value lands here and
+        // this assertion fails at 1e-9.
+        $response = json_encode([
+            [
+                'variable_name' => 'air_temp',
+                'units' => 'F',
+                'datetimes' => ['2026-07-07T09:40:00'],
+                'values' => [72.35],
+                'timezone' => 'America/Boise',
+            ],
+        ], JSON_THROW_ON_ERROR);
+        $snapshot = DyaconLiveAdapter::parseToSnapshot($response, ['timezone' => 'America/Boise']);
+        $this->assertNotNull($snapshot);
+        $this->assertTrue($snapshot->temperature->hasValue());
+        $this->assertEqualsWithDelta(22.4, $snapshot->temperature->value, 1e-9);
+    }
+
     public function testParseToSnapshot_MissingElevation_PressureNull(): void
     {
         $response = getMockDyaconLiveDataResponse();

@@ -226,7 +226,7 @@ class DavisWeatherlinkIPBridgeAdapter
      *   temperature: ?float,
      *   humidity: ?float,
      *   pressure: ?float,
-     *   wind_speed: ?float,
+     *   wind_speed: ?int,
      *   wind_direction: ?float,
      *   precip_accum: ?float
      * }|null
@@ -296,10 +296,10 @@ class DavisWeatherlinkIPBridgeAdapter
         }
 
         return [
-            'temperature' => $tempF !== null ? fahrenheitToCelsius($tempF) : null,
+            'temperature' => $tempF !== null ? round(fahrenheitToCelsius($tempF), 1) : null,
             'humidity' => $hum,
             'pressure' => $pressure,
-            'wind_speed' => $windMph !== null ? mphToKnots($windMph) : null,
+            'wind_speed' => $windMph !== null ? (int)round(mphToKnots($windMph)) : null,
             'wind_direction' => $direction,
             'precip_accum' => $precip,
         ];

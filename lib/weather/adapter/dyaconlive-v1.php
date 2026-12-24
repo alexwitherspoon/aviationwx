@@ -312,7 +312,7 @@ function parseDyaconLiveDataResponse(string $response, string $timezone): ?array
         : null;
 
     $tempF = dyaconliveSeriesValueAtBucket($byName['air_temp'] ?? null, $lastIndex, $lastBucketIso);
-    $temperature = $tempF !== null ? fahrenheitToCelsius((float) $tempF) : null;
+    $temperature = $tempF !== null ? round(fahrenheitToCelsius((float) $tempF), 1) : null;
     $humidity = dyaconliveSeriesValueAtBucket($byName['humidity'] ?? null, $lastIndex, $lastBucketIso);
     $pressure = dyaconliveSeriesValueAtBucket($byName['air_pressure'] ?? null, $lastIndex, $lastBucketIso);
     $windMph = dyaconliveSeriesValueAtBucket($byName['wind10m_speed'] ?? null, $lastIndex, $lastBucketIso);
