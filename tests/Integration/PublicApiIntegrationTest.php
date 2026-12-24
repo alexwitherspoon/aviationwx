@@ -330,8 +330,7 @@ class PublicApiIntegrationTest extends TestCase
     
     /**
      * Bulk weather with airports omitted returns all listed airports.
-     * Documented in api/docs/openapi.json; the old 400 assertion here
-     * encoded the wrong contract (#518).
+     * Documented in api/docs/openapi.json.
      */
     public function testWeatherBulk_OmittedAirportsReturnsAllListedAirports(): void
     {
