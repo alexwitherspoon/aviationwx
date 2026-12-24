@@ -114,7 +114,13 @@ function getRunwaySegmentsForAirport(string $airportId, array $airport): ?array 
     // The embed and widget pages can render the compass without having loaded
     // config. Ensure the parsed-digest global exists so the freshness gate
     // can digest-check; otherwise a same-mtime config change would go unseen.
-    if (($GLOBALS['AVIATIONWX_CONFIG_PARSED_SHA'] ?? null) === null) {
+    // A successful loadConfig() sets the digest, so later renders short-circuit
+    // on the first condition. When no config exists the digest never lands, so
+    // a separate flag caps this at one attempt per request instead of one per
+    // compass render (#467).
+    if (($GLOBALS['AVIATIONWX_CONFIG_PARSED_SHA'] ?? null) === null
+        && empty($GLOBALS['AVIATIONWX_RUNWAYS_CONFIG_LOAD_ATTEMPTED'])) {
+        $GLOBALS['AVIATIONWX_RUNWAYS_CONFIG_LOAD_ATTEMPTED'] = true;
         require_once __DIR__ . '/config.php';
         loadConfig();
     }
@@ -168,21 +174,23 @@ function getRunwaySegmentsForAirport(string $airportId, array $airport): ?array 
         }
     }
 
-    // Merged path: file-cache geometry may be true-north while the fused
-    // derived segments are already magnetic. Bring the true-north geometry
-    // into the magnetic frame BEFORE centering, so the endpoint centroid is
-    // computed in a single frame. Centering a mixed-frame array would shift
-    // the compass center by the declination and the distance between the
-    // geometry and the derived segments. rotateRunwaySegmentsToMagnetic
-    // skips magnetic-flagged segments and does not flag the ones it rotates,
-    // so this leaves the derived segments alone, and skipping the final
-    // rotation here prevents a second rotation of the merged array.
+    // Merged path: the geometry here is always true north. The manual override
+    // above returns early whenever $airport['runways'] is a non-empty array,
+    // the only state in which runwaysSegmentsAreInTrueNorth() can report
+    // false, so there is nothing left to check and the rotation is
+    // unconditional. The fused derived segments are already magnetic. Rotate
+    // the geometry into the magnetic frame BEFORE centering so the endpoint
+    // centroid is computed in a single frame; centering a mixed-frame array
+    // would shift the compass center by the declination and the distance
+    // between the geometry and the derived segments.
+    // rotateRunwaySegmentsToMagnetic skips magnetic-flagged segments and does
+    // not flag the ones it rotates, so the derived segments are left alone,
+    // and skipping the final rotation here prevents rotating the merged array
+    // twice.
     if ($fusedSegments !== null) {
-        if (runwaysSegmentsAreInTrueNorth($airport)) {
-            require_once __DIR__ . '/config.php';
-            $declination = getMagneticDeclination($airport);
-            $segments = rotateRunwaySegmentsToMagnetic($segments, $declination);
-        }
+        require_once __DIR__ . '/config.php';
+        $declination = getMagneticDeclination($airport);
+        $segments = rotateRunwaySegmentsToMagnetic($segments, $declination);
         return centerRunwaySegments($segments);
     }
 
