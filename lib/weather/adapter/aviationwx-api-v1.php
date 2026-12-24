@@ -2,16 +2,17 @@
 /**
  * AviationWX API Federation Adapter
  * 
- * Fetches weather data from another AviationWX instance's public API.
- * Enables federated architecture where single-airport installations can
- * become part of the larger AviationWX.org network.
+ * Shapes the public API request URL for another AviationWX instance and
+ * parses its weather JSON into a WeatherSnapshot. UnifiedFetcher performs
+ * the HTTP request itself. Enables federated architecture where
+ * single-airport installations can become part of the larger AviationWX.org
+ * network.
  * 
  * Configuration example:
  * {
  *   "type": "aviationwx_api",
  *   "base_url": "https://weather.myairport.com",
- *   "api_key": "ak_live_federated_xyz123",
- *   "timeout_seconds": 10
+ *   "airport_id": "KSPB"
  * }
  * 
  * @package AviationWX\Weather\Adapter
@@ -23,7 +24,6 @@ use AviationWX\Weather\Data\WeatherSnapshot;
 
 require_once __DIR__ . '/../../constants.php';
 require_once __DIR__ . '/../data/WeatherSnapshot.php';
-require_once __DIR__ . '/../../../lib/circuit-breaker.php';
 require_once __DIR__ . '/../../../lib/logger.php';
 
 class AviationWXAPIAdapter {
@@ -184,108 +184,4 @@ class AviationWXAPIAdapter {
         return "{$baseUrl}/api/v1/weather/{$airportId}";
     }
     
-    /**
-     * Fetch weather data from federated source
-     * 
-     * This is a helper method that handles the HTTP request with circuit breaker.
-     * Called by UnifiedFetcher.
-     */
-    public static function fetch(string $airportId, array $sourceConfig): ?WeatherSnapshot {
-        $baseUrl = rtrim($sourceConfig['base_url'] ?? '', '/');
-        $apiKey = $sourceConfig['api_key'] ?? null;
-        $timeout = $sourceConfig['timeout_seconds'] ?? 10;
-        
-        if (empty($baseUrl)) {
-            \aviationwx_log('error', 'AviationWXAPIAdapter: Missing base_url', [
-                'airport_id' => $airportId
-            ]);
-            return null;
-        }
-        
-        // Check circuit breaker
-        $breakerKey = "aviationwx_api_{$baseUrl}_{$airportId}";
-        if (\isCircuitOpen($breakerKey)) {
-            \aviationwx_log('warning', 'AviationWXAPIAdapter: Circuit breaker open', [
-                'airport_id' => $airportId,
-                'base_url' => $baseUrl
-            ]);
-            return null;
-        }
-        
-        try {
-            // Build URL
-            $config = array_merge($sourceConfig, ['airport_id' => $airportId]);
-            $url = self::buildUrl($config);
-            
-            if (!$url) {
-                return null;
-            }
-            
-            // Make HTTP request
-            $ch = curl_init();
-            curl_setopt_array($ch, [
-                CURLOPT_URL => $url,
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_TIMEOUT => $timeout,
-                CURLOPT_CONNECTTIMEOUT => 5,
-                CURLOPT_HTTPHEADER => self::buildHeaders($apiKey),
-                CURLOPT_USERAGENT => 'AviationWX-Federation/1.0'
-            ]);
-            
-            $response = curl_exec($ch);
-            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            $error = curl_error($ch);
-            
-            if ($response === false) {
-                \recordCircuitBreakerFailure($breakerKey);
-                \aviationwx_log('error', 'AviationWXAPIAdapter: cURL error', [
-                    'airport_id' => $airportId,
-                    'base_url' => $baseUrl,
-                    'error' => $error
-                ]);
-                return null;
-            }
-            
-            if ($httpCode !== 200) {
-                \recordCircuitBreakerFailure($breakerKey);
-                \aviationwx_log('error', 'AviationWXAPIAdapter: HTTP error', [
-                    'airport_id' => $airportId,
-                    'base_url' => $baseUrl,
-                    'http_code' => $httpCode
-                ]);
-                return null;
-            }
-            
-            // Success - reset circuit breaker
-            \recordCircuitBreakerSuccess($breakerKey);
-            
-            // Parse response
-            return self::parseResponse($response, $config);
-            
-        } catch (\Exception $e) {
-            \recordCircuitBreakerFailure($breakerKey);
-            \aviationwx_log('error', 'AviationWXAPIAdapter: Exception', [
-                'airport_id' => $airportId,
-                'base_url' => $baseUrl,
-                'exception' => $e->getMessage()
-            ]);
-            return null;
-        }
-    }
-    
-    /**
-     * Build HTTP headers for API request
-     */
-    private static function buildHeaders(?string $apiKey): array {
-        $headers = [
-            'Accept: application/json',
-            'Content-Type: application/json'
-        ];
-        
-        if ($apiKey) {
-            $headers[] = "X-API-Key: {$apiKey}";
-        }
-        
-        return $headers;
-    }
 }
