@@ -118,6 +118,42 @@ class WeatherLinkV1AdapterTest extends TestCase
         $this->assertNull(WeatherLinkV1Adapter::parseResponse('Invalid Request!'));
     }
 
+    public function testParseResponse_FahrenheitOnly_RoundsToOneDecimal(): void
+    {
+        // 72.35F -> 22.4166...C and 41.3F -> 5.1666...C, the /9 tails #524 is
+        // about. The F fallback rounds temperature and dewpoint to one decimal
+        // at the boundary; without the rounding these assertions fail at 1e-9.
+        $json = json_encode([
+            'temp_f' => 72.35,
+            'dewpoint_f' => 41.3,
+            'observation_time_rfc822' => 'Tue, 04 Aug 2026 12:00:00 +0000',
+        ], JSON_THROW_ON_ERROR);
+
+        $parsed = WeatherLinkV1Adapter::parseResponse($json);
+        $this->assertIsArray($parsed);
+        $this->assertEqualsWithDelta(22.4, $parsed['temperature'], 1e-9);
+        $this->assertEqualsWithDelta(5.2, $parsed['dewpoint'], 1e-9);
+    }
+
+    public function testParseResponse_DavisDayHighLow_RoundsToOneDecimal(): void
+    {
+        // The day high/low feed the tracking data the embeds read; they follow
+        // the same one-decimal convention as temperature (#524). 86.33F ->
+        // 30.1833...C and 51.11F -> 10.6166...C.
+        $json = json_encode([
+            'temp_c' => 20.0,
+            'davis_current_observation' => [
+                'temp_day_high_f' => 86.33,
+                'temp_day_low_f' => 51.11,
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $parsed = WeatherLinkV1Adapter::parseResponse($json);
+        $this->assertIsArray($parsed);
+        $this->assertEqualsWithDelta(30.2, $parsed['temp_high'], 1e-9);
+        $this->assertEqualsWithDelta(10.6, $parsed['temp_low'], 1e-9);
+    }
+
     public function testLogSafeBodyPrefix_RedactsPassAndApiToken(): void
     {
         $raw = 'fail ?user=001D0ATEST01&pass=sekret&apiToken=tok123 trailing detail';

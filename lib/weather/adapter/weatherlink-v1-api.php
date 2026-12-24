@@ -266,14 +266,14 @@ class WeatherLinkV1Adapter {
         if (isset($data['temp_c']) && is_numeric($data['temp_c'])) {
             $result['temperature'] = (float)$data['temp_c'];
         } elseif (isset($data['temp_f']) && is_numeric($data['temp_f'])) {
-            $result['temperature'] = ((float)$data['temp_f'] - 32) / 1.8;
+            $result['temperature'] = round(fahrenheitToCelsius((float)$data['temp_f']), 1);
         }
         
         // Dewpoint - prefer Celsius, fallback to Fahrenheit conversion
         if (isset($data['dewpoint_c']) && is_numeric($data['dewpoint_c'])) {
             $result['dewpoint'] = (float)$data['dewpoint_c'];
         } elseif (isset($data['dewpoint_f']) && is_numeric($data['dewpoint_f'])) {
-            $result['dewpoint'] = ((float)$data['dewpoint_f'] - 32) / 1.8;
+            $result['dewpoint'] = round(fahrenheitToCelsius((float)$data['dewpoint_f']), 1);
         }
         
         // Humidity
@@ -318,10 +318,10 @@ class WeatherLinkV1Adapter {
             
             // Temperature high/low from Davis extended data
             if (isset($davis['temp_day_high_f']) && is_numeric($davis['temp_day_high_f'])) {
-                $result['temp_high'] = ((float)$davis['temp_day_high_f'] - 32) / 1.8;
+                $result['temp_high'] = round(fahrenheitToCelsius((float)$davis['temp_day_high_f']), 1);
             }
             if (isset($davis['temp_day_low_f']) && is_numeric($davis['temp_day_low_f'])) {
-                $result['temp_low'] = ((float)$davis['temp_day_low_f'] - 32) / 1.8;
+                $result['temp_low'] = round(fahrenheitToCelsius((float)$davis['temp_day_low_f']), 1);
             }
         }
         

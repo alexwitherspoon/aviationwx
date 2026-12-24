@@ -7,6 +7,7 @@
  */
 
 require_once __DIR__ . '/../../constants.php';
+require_once __DIR__ . '/../../units.php';
 require_once __DIR__ . '/../../test-mocks.php';
 require_once __DIR__ . '/../data/WeatherReading.php';
 require_once __DIR__ . '/../data/WindGroup.php';
@@ -210,14 +211,14 @@ function parseAmbientResponse($response): ?array {
     }
     
     // Convert all measurements to our standard format
-    $temperature = isset($obs['tempf']) && is_numeric($obs['tempf']) ? ((float)$obs['tempf'] - 32) / 1.8 : null; // F to C
+    $temperature = isset($obs['tempf']) && is_numeric($obs['tempf']) ? round(fahrenheitToCelsius((float)$obs['tempf']), 1) : null; // F to C
     $humidity = isset($obs['humidity']) ? $obs['humidity'] : null;
     $pressure = isset($obs['baromrelin']) ? $obs['baromrelin'] : null; // Already in inHg
     $windSpeed = isset($obs['windspeedmph']) && is_numeric($obs['windspeedmph']) ? (int)round((float)$obs['windspeedmph'] * 0.868976) : null; // mph to knots
     $windDirection = isset($obs['winddir']) && is_numeric($obs['winddir']) ? (int)round((float)$obs['winddir']) : null;
     $gustSpeed = isset($obs['windgustmph']) && is_numeric($obs['windgustmph']) ? (int)round((float)$obs['windgustmph'] * 0.868976) : null; // mph to knots
     $precip = isset($obs['dailyrainin']) ? $obs['dailyrainin'] : 0; // Already in inches
-    $dewpoint = isset($obs['dewPoint']) && is_numeric($obs['dewPoint']) ? ((float)$obs['dewPoint'] - 32) / 1.8 : null; // F to C
+    $dewpoint = isset($obs['dewPoint']) && is_numeric($obs['dewPoint']) ? round(fahrenheitToCelsius((float)$obs['dewPoint']), 1) : null; // F to C
     
     // Note: Ambient Weather API does not provide daily peak gust fields in the current observations endpoint.
     // Daily peak gust tracking is handled by the application using current gust values.
