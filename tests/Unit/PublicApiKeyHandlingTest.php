@@ -125,6 +125,19 @@ class PublicApiKeyHandlingTest extends TestCase
                 $name
             );
         }
+        // A NUL can also sit mid-name with a "?" between it and the "=":
+        // api_key%00?=SECRET. PHP truncates the name at the NUL, so it folds to
+        // api_key and authenticates, but the "?" is part of the raw name. If the
+        // regex name class stops at "?", this shape never matches and the secret
+        // reaches the log. Widening the name class lets it through to the fold,
+        // which is the single gatekeeper for which names authenticate.
+        foreach (['api_key%00?', 'api.key%00?'] as $name) {
+            $this->assertSame(
+                "/x?$name=[redacted]",
+                redactPublicApiRequestUri("/x?$name=SECRET"),
+                $name
+            );
+        }
     }
 
     public function testRedactPublicApiRequestUri_RedactsEncodedLetterSpellings(): void
@@ -163,6 +176,10 @@ class PublicApiKeyHandlingTest extends TestCase
             'api_key%5B]',
             'api_key[0%5D',
             'api_key%5B0]',
+            // A "?" after the bracket suffix is still part of the name. PHP
+            // parses api_key[0]? as the api_key array, so the guard 401s it,
+            // but the value must not reach the log either.
+            'api_key[0]?',
         ] as $name) {
             $this->assertSame(
                 "/x?$name=[redacted]",

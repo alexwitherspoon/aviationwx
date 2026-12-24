@@ -276,7 +276,8 @@ function publicApiQueryNameFoldsToApiKey(string $rawName): bool
  * publicApiQueryNameFoldsToApiKey) and compared to api_key, so every spelling
  * that authenticates is redacted: the literal name, folded separators
  * (api.key, api+key, api%5Fkey), percent-encoded letters inside the name
- * (%61pi_key), and array suffixes (api_key[]=x, api_key[0]=x,
+ * (%61pi_key), a NUL byte that truncates the name (api_key%00?=x, which PHP
+ * reads as api_key), and array suffixes (api_key[]=x, api_key[0]=x,
  * api_key[0][1]=x, and their percent-encoded forms). An array suffix never
  * yields a usable string key, so the #515 guard answers those with a 401, but
  * a client sending one is still trying to pass a key and the value must not
@@ -302,10 +303,12 @@ function redactPublicApiRequestUri(string $uri): string
 {
     // Every query parameter is preceded by "?" (the first) or "&" (the rest),
     // so the name match is anchored on that delimiter and never starts inside
-    // the path. The name class excludes "?", "&", "=", and whitespace; it keeps
-    // "[" and "]" so array suffixes (api_key[], api_key[0]) are captured whole.
+    // the path. The name class excludes "&", "=", and whitespace; it keeps "?",
+    // "[", and "]" so array suffixes (api_key[], api_key[0]) are captured whole
+    // and NUL-truncated names (api_key%00?=x) still reach the fold below, the
+    // single gatekeeper for which names authenticate.
     return (string) preg_replace_callback(
-        '/([?&])([^=&?\s]+)=([^&\s]*)/',
+        '/([?&])([^=&\s]+)=([^&\s]*)/',
         static function (array $matches): string {
             if (!publicApiQueryNameFoldsToApiKey($matches[2])) {
                 return $matches[0];
