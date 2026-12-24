@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
+use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../../lib/status-checks.php';
 require_once __DIR__ . '/../../lib/runway-fusion.php';
+require_once __DIR__ . '/../Helpers/HidesFileAsideTrait.php';
 
 /**
  * Unit tests for checkRunwayFusionHealth() and its non-test cached path
@@ -16,6 +18,8 @@ require_once __DIR__ . '/../../lib/runway-fusion.php';
  */
 final class StatusChecksRunwayFusionHealthTest extends TestCase
 {
+    use HidesFileAsideTrait;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -568,6 +572,48 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         }
     }
 
+    public function testHideFileIfPresent_LeftoverHiddenFile_FailsLoudly(): void
+    {
+        // Container PHP runs as PID 1 on every run, so an interrupted run
+        // always orphans to the same <path>.hidden.<pid> name. Without this
+        // guard the next run renames over that leftover and silently
+        // destroys it (#534). The failure has to name the file and the
+        // recovery step, because the developer cannot tell an orphan from
+        // real state.
+        $dir = sys_get_temp_dir() . '/hidden-collision-' . getmypid();
+        if (!is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+        $source = $dir . '/source.json';
+        $hidden = $source . '.hidden.' . getmypid();
+        file_put_contents($source, '{"fresh":true}');
+        file_put_contents($hidden, '{"orphan":true}');
+
+        $method = new ReflectionMethod(self::class, 'hideFileIfPresent');
+        $method->setAccessible(true);
+        $message = '';
+
+        try {
+            try {
+                $method->invoke($this, $source);
+            } catch (AssertionFailedError $e) {
+                $message = $e->getMessage();
+            }
+
+            $this->assertStringContainsString('leftover hidden file', $message);
+            $this->assertStringContainsString($hidden, $message);
+            $this->assertStringContainsString('mv ' . $hidden . ' ' . $source, $message);
+            // The guard must not touch either file: the orphan survives intact
+            // and the source is still where it was.
+            $this->assertSame('{"orphan":true}', file_get_contents($hidden));
+            $this->assertSame('{"fresh":true}', file_get_contents($source));
+        } finally {
+            @unlink($source);
+            @unlink($hidden);
+            @rmdir($dir);
+        }
+    }
+
     // --- Fixtures and helpers ------------------------------------------------
 
     /**
@@ -644,28 +690,5 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
         }
 
         return $cfgPath;
-    }
-
-    private function hideFileIfPresent(string $path): ?string
-    {
-        if (!is_file($path)) {
-            return null;
-        }
-        $hidden = $path . '.hidden.' . getmypid();
-        if (!@rename($path, $hidden)) {
-            $this->fail('could not move ' . $path . ' aside');
-        }
-
-        return $hidden;
-    }
-
-    private function restoreHiddenFile(?string $hiddenPath): void
-    {
-        if ($hiddenPath === null || !is_file($hiddenPath)) {
-            return;
-        }
-        if (!@rename($hiddenPath, substr($hiddenPath, 0, -strlen('.hidden.' . getmypid())))) {
-            $this->fail('could not restore ' . $hiddenPath);
-        }
     }
 }

@@ -5,6 +5,7 @@ use PHPUnit\Framework\TestCase;
 require_once __DIR__ . '/../../lib/runway-fusion.php';
 require_once __DIR__ . '/../../lib/runway-display.php';
 require_once __DIR__ . '/../Helpers/LoadsNasrAptFixtureCacheTrait.php';
+require_once __DIR__ . '/../Helpers/HidesFileAsideTrait.php';
 
 /**
  * Read-path consumption of the fused artifact: list and compass go
@@ -16,6 +17,7 @@ require_once __DIR__ . '/../Helpers/LoadsNasrAptFixtureCacheTrait.php';
 class RunwayFusionReadPathTest extends TestCase
 {
     use LoadsNasrAptFixtureCacheTrait;
+    use HidesFileAsideTrait;
 
     protected bool $createdNasrDir = false;
 
@@ -1107,34 +1109,6 @@ class RunwayFusionReadPathTest extends TestCase
     {
         if (is_file(CACHE_RUNWAY_FUSION_FILE)) {
             @unlink(CACHE_RUNWAY_FUSION_FILE);
-        }
-    }
-
-    /**
-     * Move a cache input file aside so a test can pin "input absent"
-     * semantics. Returns the path to restore, or null when nothing was
-     * present.
-     */
-    private function hideFileIfPresent(string $path): ?string
-    {
-        if (!is_file($path)) {
-            return null;
-        }
-        $hidden = $path . '.hidden.' . getmypid();
-        if (!@rename($path, $hidden)) {
-            $this->fail('could not move ' . $path . ' aside');
-        }
-
-        return $hidden;
-    }
-
-    private function restoreHiddenFile(?string $hiddenPath): void
-    {
-        if ($hiddenPath === null || !is_file($hiddenPath)) {
-            return;
-        }
-        if (!@rename($hiddenPath, substr($hiddenPath, 0, -strlen('.hidden.' . getmypid())))) {
-            $this->fail('could not restore ' . $hiddenPath);
         }
     }
 
