@@ -21,6 +21,10 @@
  *      pullable image even in bursts.
  *   6. The build job holds only contents: read and packages: write, the
  *      minimum scope for building and publishing an image.
+ *   7. The buildx cleanup removes half-created builders and only runs when
+ *      the first Buildx attempt failed. QA's copy of the same loop was the
+ *      #502 silent no-op, so the loop shape and the failure gate are pinned
+ *      here too.
  *
  * @package AviationWX\Tests\Unit
  */
@@ -269,6 +273,58 @@ class BuildImageWorkflowContractTest extends TestCase
         $this->assertMatchesRegularExpression(
             '/^[ \t]+context:[ \t]+\.\.[ \t]*$/m',
             $prodCompose
+        );
+    }
+
+    /**
+     * The build job cleans up half-created builders before its one retry,
+     * with the same loop QA runs. QA's copy of that loop was the #502
+     * silent no-op: an invalid flag, the error swallowed by 2>/dev/null, and
+     * a loop that removed nothing. This file carries a byte-identical loop,
+     * so the whole shape is pinned here too, not just the flag. The cleanup
+     * is gated on the first attempt failing; without the gate it could rm a
+     * builder setup-buildx created successfully. The retry step carries the
+     * identical if:, so the gate is pinned on this step's block, not as a
+     * bare string.
+     */
+    public function testWorkflow_BuildxCleanupRemovesFailedBuilders(): void
+    {
+        $workflow = $this->readRepoFile('.github/workflows/build-image.yml');
+
+        // Analyze code only: comment lines are stripped so a commented-out
+        // loop, which would itself be a regression, cannot satisfy the pin.
+        $code = preg_replace('/^[ \t]*#.*$/m', '', $workflow);
+        $this->assertIsString($code);
+
+        $this->assertDoesNotMatchRegularExpression(
+            '/buildx ls[ \t]+-q\b/',
+            $code,
+            'docker buildx ls -q is invalid (#502): the flag errors, '
+            . '2>/dev/null swallows it, and the cleanup loop silently does nothing'
+        );
+
+        $this->assertMatchesRegularExpression(
+            '/docker buildx ls --format \'\{\{\.Name\}\}\'[^\n]*\|[ \t]*while read -r builder; do\n'
+            . '[ \t]+if \[ "\$builder" != "default" \]; then\n'
+            . '[ \t]+docker buildx rm -f "\$builder"[^\n]*\n'
+            . '[ \t]+fi\n'
+            . '[ \t]+done/',
+            $code,
+            'the cleanup loop must list builders with --format {{.Name}}, read '
+            . 'each name into $builder, and rm -f every non-default builder; '
+            . '#502 was a loop that removed nothing, so the whole shape is '
+            . 'pinned, not just the flag'
+        );
+
+        $cleanupBlock = '/^[ \t]*- name: Clean up failed Buildx builder[ \t]*\n(.*?)(?=^[ \t]*- name:|\z)/ms';
+        $count = preg_match_all($cleanupBlock, $workflow, $cm);
+        $this->assertSame(1, $count, 'the cleanup step must exist exactly once');
+        $this->assertMatchesRegularExpression(
+            '/^[ \t]+if: steps\.setup-buildx\.outcome == \'failure\'[ \t]*$/m',
+            $cm[1][0],
+            'the cleanup step must be gated on steps.setup-buildx.outcome == '
+            . 'failure; without the gate a builder setup-buildx created '
+            . 'successfully could be removed'
         );
     }
 }
