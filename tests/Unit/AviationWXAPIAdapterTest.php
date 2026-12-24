@@ -18,7 +18,7 @@ class AviationWXAPIAdapterTest extends TestCase
         require_once __DIR__ . '/../../lib/weather/adapter/aviationwx-api-v1.php';
     }
 
-    public function testFetchHelperIsRemoved(): void
+    public function testFetch_DeadCodeCleanup_IsAbsent(): void
     {
         $this->assertFalse(
             method_exists(AviationWXAPIAdapter::class, 'fetch'),
@@ -26,7 +26,7 @@ class AviationWXAPIAdapterTest extends TestCase
         );
     }
 
-    public function testBuildHeadersHelperIsRemoved(): void
+    public function testBuildHeaders_DeadCodeCleanup_IsAbsent(): void
     {
         $this->assertFalse(
             method_exists(AviationWXAPIAdapter::class, 'buildHeaders'),
@@ -68,7 +68,7 @@ class AviationWXAPIAdapterTest extends TestCase
         $this->assertNull(AviationWXAPIAdapter::parseResponse($payload));
     }
 
-    public function testMetadataHelpers(): void
+    public function testMetadataHelpers_Defaults_ReturnExpectedValues(): void
     {
         $this->assertSame('aviationwx_api', AviationWXAPIAdapter::getSourceType());
         $this->assertSame(60, AviationWXAPIAdapter::getTypicalUpdateFrequency());
