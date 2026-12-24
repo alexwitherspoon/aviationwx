@@ -965,6 +965,10 @@ function computeRunwayFusionHealth(?string $configSha256 = null): array {
         ];
     }
 
+    // From here lastChanged reports the artifact's built_at stamp (content age),
+    // matching the runways-cache check. The degraded branches above lack a
+    // validated content stamp, so they report the file mtime, or 0 when the
+    // file is absent.
     $builtAt = $data['built_at'];
     $age = time() - $builtAt;
     $airportsMap = $data['airports'];
@@ -989,7 +993,7 @@ function computeRunwayFusionHealth(?string $configSha256 = null): array {
             'name' => $name,
             'status' => 'degraded',
             'message' => 'Inventory ' . (int) floor($age / 3600) . 'h old (max ' . (int) floor(RUNWAY_FUSION_MAX_AGE / 3600) . 'h); rebuild pending',
-            'lastChanged' => $mtime,
+            'lastChanged' => $builtAt,
             'details' => $details,
         ];
     }
@@ -1002,7 +1006,7 @@ function computeRunwayFusionHealth(?string $configSha256 = null): array {
             'name' => $name,
             'status' => 'degraded',
             'message' => 'NASR cache newer than inventory; rebuild pending',
-            'lastChanged' => $mtime,
+            'lastChanged' => $builtAt,
             'details' => $details,
         ];
     }
@@ -1014,7 +1018,7 @@ function computeRunwayFusionHealth(?string $configSha256 = null): array {
                 'name' => $name,
                 'status' => 'degraded',
                 'message' => 'Runways merge cache removed since build; rebuild pending',
-                'lastChanged' => $mtime,
+                'lastChanged' => $builtAt,
                 'details' => $details,
             ];
         }
@@ -1023,7 +1027,7 @@ function computeRunwayFusionHealth(?string $configSha256 = null): array {
             'name' => $name,
             'status' => 'degraded',
             'message' => 'Runways merge cache newer than inventory; rebuild pending',
-            'lastChanged' => $mtime,
+            'lastChanged' => $builtAt,
             'details' => $details,
         ];
     }
@@ -1037,7 +1041,7 @@ function computeRunwayFusionHealth(?string $configSha256 = null): array {
             'name' => $name,
             'status' => 'degraded',
             'message' => 'Airport config path unresolvable; read paths serve the live resolver',
-            'lastChanged' => $mtime,
+            'lastChanged' => $builtAt,
             'details' => $details,
         ];
     }
@@ -1047,7 +1051,7 @@ function computeRunwayFusionHealth(?string $configSha256 = null): array {
             'name' => $name,
             'status' => 'degraded',
             'message' => 'Airport config newer than inventory; rebuild pending',
-            'lastChanged' => $mtime,
+            'lastChanged' => $builtAt,
             'details' => $details,
         ];
     }
@@ -1084,7 +1088,7 @@ function computeRunwayFusionHealth(?string $configSha256 = null): array {
             'name' => $name,
             'status' => 'degraded',
             'message' => 'Airport config digest differs from inventory; rebuild pending',
-            'lastChanged' => $mtime,
+            'lastChanged' => $builtAt,
             'details' => $details,
         ];
     }
@@ -1098,7 +1102,7 @@ function computeRunwayFusionHealth(?string $configSha256 = null): array {
         'name' => $name,
         'status' => 'operational',
         'message' => $message,
-        'lastChanged' => $mtime,
+        'lastChanged' => $builtAt,
         'details' => $details,
     ];
 }

@@ -113,6 +113,9 @@ function reportDiffSegmentPairKey(array $segment): string
     return implode('|', $pair);
 }
 
+// NOTAM-overlay switch, not a closed-flag kill switch. Both sides render with
+// live NOTAM closures dropped so the diff isolates the fusion delta; the
+// source-derived closed flag (NASR/OA plus config override) still applies.
 $emptyClosures = [
     'aerodrome_closed' => false,
     'closed_pair_designators' => [],
@@ -367,7 +370,7 @@ foreach ($diffs as $diff) {
         );
     }
     foreach ($diff['list_removed'] as $pair) {
-        printf("  - list %s (anomaly: fused inventory lost a live row)\n", $pair);
+        printf("  - list %s (absent from fused output; expected when a lettered parallel drops it or a named config row wins it)\n", $pair);
     }
     foreach ($diff['list_changed'] as $pair) {
         $fields = [];
