@@ -654,7 +654,7 @@ CONFIG_PATH=/path/to/your/airports.json make config-check
 docker compose -f docker/docker-compose.prod.yml exec -T web php scripts/report-runway-fusion-diff.php
 ```
 
-Per affected airport it lists added/changed/removed list pairs (with the fused source), field-level live-versus-fused values, and derived diagram segments. A removed pair is not automatically a loss. The fused inventory is a union, but the precedence rules can legitimately drop a pair the live list carried: a bare designator at a true-parallel bearing dropped by lettered parallels, or a pair now won by a named config row. The report labels removed pairs "expected when config renames the pair"; that label names one exception, not a verdict. Any removed pair that matches neither precedence exception is a bug, not data.
+Per affected airport it lists added/changed/removed list pairs (with the fused source), field-level live-versus-fused values, and derived diagram segments. A removed pair is not automatically a loss. The fused inventory is a union, but the precedence rules can legitimately drop a pair the live list carried: a bare designator at a true-parallel bearing dropped by lettered parallels, or a pair now won by a named config row. The report labels removed pairs "expected when a lettered parallel drops it or a named config row wins it"; the label names both precedence exceptions, not a verdict. Any removed pair that matches neither precedence exception is a bug, not data.
 
 ---
 

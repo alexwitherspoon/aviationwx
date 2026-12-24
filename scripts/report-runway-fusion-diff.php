@@ -370,7 +370,7 @@ foreach ($diffs as $diff) {
         );
     }
     foreach ($diff['list_removed'] as $pair) {
-        printf("  - list %s (absent from fused output; expected when config renames the pair)\n", $pair);
+        printf("  - list %s (absent from fused output; expected when a lettered parallel drops it or a named config row wins it)\n", $pair);
     }
     foreach ($diff['list_changed'] as $pair) {
         $fields = [];

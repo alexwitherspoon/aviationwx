@@ -89,7 +89,7 @@ class RunwayFusionReportDiffTest extends TestCase
         $this->assertStringContainsString('42d (Renamed Pair Field)', $stdout);
         $this->assertStringContainsString('+ list 18/36 [config]', $stdout);
         $this->assertStringContainsString(
-            '- list 18L/36R (absent from fused output; expected when config renames the pair)',
+            '- list 18L/36R (absent from fused output; expected when a lettered parallel drops it or a named config row wins it)',
             $stdout
         );
         $this->assertStringNotContainsString('anomaly', $stdout);
