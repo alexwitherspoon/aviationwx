@@ -359,9 +359,20 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
     {
         // The read-path gate falls back to the live resolver when the config
         // path cannot be resolved, so the status page must not claim the
-        // inventory is servable either.
-        $prior = getenv('CONFIG_PATH');
+        // inventory is servable either. The premise is "no config anywhere":
+        // CONFIG_PATH names a missing file, so the resolver walks its candidate
+        // list. A dev machine that ran `make config-example` carries the repo
+        // default config/airports.json (candidate 3) and a dev shell may carry
+        // AIRPORTS_CONFIG_DIR (candidate 4); either resolves and flips the
+        // verdict to operational. Hide the repo default and drop the override
+        // so the premise holds, the same hide/restore convention the cache
+        // tests use. The hide runs before any env change: if the rename fails
+        // there is nothing to restore yet.
+        $hiddenConfig = $this->hideFileIfPresent(__DIR__ . '/../../config/airports.json');
+        $priorConfigPath = getenv('CONFIG_PATH');
+        $priorConfigDir = getenv('AIRPORTS_CONFIG_DIR');
         putenv('CONFIG_PATH=/nonexistent/airports.json');
+        putenv('AIRPORTS_CONFIG_DIR');
         try {
             $builtAt = time() - 60;
             $this->writeArtifact([
@@ -375,11 +386,19 @@ final class StatusChecksRunwayFusionHealthTest extends TestCase
             $this->assertStringContainsString('unresolvable', $h['message']);
             $this->assertSame($builtAt, $h['lastChanged']);
         } finally {
-            if ($prior === false) {
+            // Restore the env first: putenv cannot fail, so the hidden-config
+            // restore is the only step that can trip, and it runs last.
+            if ($priorConfigPath === false) {
                 putenv('CONFIG_PATH');
             } else {
-                putenv('CONFIG_PATH=' . $prior);
+                putenv('CONFIG_PATH=' . $priorConfigPath);
             }
+            if ($priorConfigDir === false) {
+                putenv('AIRPORTS_CONFIG_DIR');
+            } else {
+                putenv('AIRPORTS_CONFIG_DIR=' . $priorConfigDir);
+            }
+            $this->restoreHiddenFile($hiddenConfig);
         }
     }
 
