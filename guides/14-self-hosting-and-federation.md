@@ -353,11 +353,13 @@ Example single-airport config:
       "elevation_ft": 108,
       "timezone": "America/Los_Angeles",
       
-      "weather_source": {
-        "type": "tempest",
-        "station_id": "YOUR_STATION_ID",
-        "api_key": "YOUR_TEMPEST_API_KEY"
-      },
+      "weather_sources": [
+        {
+          "type": "tempest",
+          "station_id": "YOUR_STATION_ID",
+          "api_key": "YOUR_TEMPEST_API_KEY"
+        }
+      ],
       
       "webcams": [
         {
@@ -724,11 +726,13 @@ After review, the main platform will add your airport as a federated source:
       "federated": true,
       "federated_source": "https://myairport.com",
       
-      "weather_source": {
-        "type": "aviationwx_api",
-        "base_url": "https://myairport.com",
-        "api_key": "ak_live_federated_k0s9_UNIQUE123"
-      },
+      "weather_sources": [
+        {
+          "type": "aviationwx_api",
+          "base_url": "https://myairport.com",
+          "airport_id": "K0S9"
+        }
+      ],
       
       "webcams": [{
         "name": "Runway 27",
@@ -765,7 +769,7 @@ Your airport will appear on:
 
 2. **Main platform fetches periodically:**
    - Calls your API endpoints (respecting rate limits)
-   - Validates data age and quality
+   - Validates data age and quality (weather observations older than 10 minutes are rejected)
    - Falls back to other sources if your server is offline
    - Uses circuit breaker to prevent repeated failures
 
