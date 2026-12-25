@@ -65,6 +65,20 @@ if (!is_string($configPath) || $configPath === '' || !is_readable($configPath)) 
     exit(1);
 }
 
+// Test seam: append a byte to the config after loadConfig() parsed it, so
+// the digest check below sees a config that moved mid-run. The appended
+// newline keeps the file valid JSON; nothing re-parses it in this run. A
+// missing config fails loudly instead of being created. The scheduler
+// never sets it.
+$mutateConfig = getenv('RUNWAY_FUSION_TEST_MUTATE_CONFIG');
+if (is_string($mutateConfig) && $mutateConfig !== '') {
+    if (!is_file($configPath)
+        || file_put_contents($configPath, "\n", FILE_APPEND) === false) {
+        fwrite(STDERR, "build-runway-fusion: test seam could not mutate config\n");
+        exit(1);
+    }
+}
+
 // loadConfig() recorded the digest of the bytes it parsed. If the file no
 // longer holds those bytes, the rows below would carry a stamp from a
 // different config generation. Keep the existing artifact and retry.
@@ -101,6 +115,19 @@ if ($nasrPayload === null) {
 $runwaysData = loadRunwaysCacheDataFromDisk();
 if ($runwaysData === null) {
     aviationwx_log('info', 'runway_fusion: runways merge cache missing; building without OurAirports rows or geometry', [], 'app');
+}
+
+// Test seam: move the NASR input stamp between the input pass and the drift
+// re-read below, simulating a cache republish during the build. touch()
+// creates missing files, and a 0-byte cache would pass the fetcher's
+// freshness gate, so a missing cache fails loudly instead. The scheduler
+// never sets it.
+$touchNasr = getenv('RUNWAY_FUSION_TEST_TOUCH_NASR');
+if (is_string($touchNasr) && $touchNasr !== '') {
+    if (!is_file(CACHE_NASR_APT_DATA_FILE) || !@touch(CACHE_NASR_APT_DATA_FILE)) {
+        fwrite(STDERR, "build-runway-fusion: test seam could not touch the NASR cache\n");
+        exit(1);
+    }
 }
 
 // The rows above came from one pass over the config and cache files; the
