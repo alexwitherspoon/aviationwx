@@ -946,6 +946,10 @@ function generateVariantsFromOriginal(string $sourceFile, string $airportId, int
     }
     $originalPath = getWebcamOriginalTimestampedPath($airportId, $camIndex, $timestamp, $sourceFormat);
     $originalPreserved = false;
+    // True only when this call placed the file at $originalPath. A file that
+    // already existed belongs to an earlier run and must never be quarantined
+    // by this call's failure path.
+    $originalCreated = false;
     
     if (!file_exists($originalPath)) {
         ensureCacheDir(getWebcamFramesDir($airportId, $camIndex, $timestamp));
@@ -976,6 +980,7 @@ function generateVariantsFromOriginal(string $sourceFile, string $airportId, int
             }
             
             $originalPreserved = true;
+            $originalCreated = true;
         } else {
             // Fallback: rename() failed, try copy() with explicit EXIF preservation
             aviationwx_log('warning', 'generateVariantsFromOriginal: rename() failed, falling back to copy()', [
@@ -1012,6 +1017,7 @@ function generateVariantsFromOriginal(string $sourceFile, string $airportId, int
                 }
                 
                 $originalPreserved = true;
+                $originalCreated = true;
             } else {
                 aviationwx_log('error', 'generateVariantsFromOriginal: failed to preserve original (both rename and copy failed)', [
                     'airport' => $airportId,
@@ -1227,6 +1233,84 @@ function generateVariantsFromOriginal(string $sourceFile, string $airportId, int
         } else {
             @unlink($stagingFile);
         }
+    }
+    
+    // Compound-failure gate: variants were attempted and none promoted. This
+    // is a failed frame, not a legitimate zero-variant frame (that has an empty
+    // $outputs because every configured height exceeds the source height). Do
+    // not promote: report failure so the pipeline stores no manifest and the
+    // previous frame keeps serving until the stale threshold. Quarantine this
+    // run's original for debugging, unless the file predated this run (a
+    // same-timestamp re-run), in which case it stays in place. Fail closed:
+    // even if quarantine fails, the frame is not promoted.
+    if (!empty($outputs) && empty($promoted)) {
+        $totalAttempted = count($results);
+        $successCount = count(array_filter($results, function($v) { return $v !== false; }));
+        
+        // Record variant health so compound failures stay visible on dashboards.
+        // The hero metric (global_variants_generated) is skipped on this path
+        // by design: nothing was promoted, so there is no served variant to count.
+        variant_health_track_generation($airportId, $camIndex, $successCount, $totalAttempted);
+        variant_health_track_promotion($airportId, $camIndex, false, 0, $successCount);
+        
+        aviationwx_log('error', 'generateVariantsFromOriginal: compound failure, no variants promoted', [
+            'airport' => $airportId,
+            'cam' => $camIndex,
+            'timestamp' => $timestamp,
+            'outputs_attempted' => count($outputs),
+            'note' => 'promotion gated, previous frame (if any) keeps serving'
+        ], 'app');
+        
+        // Move this run's failed original out of the frame directory so it
+        // leaves every file-based scan. A pre-existing original (same capture
+        // timestamp re-run after a successful promotion) is not this run's
+        // artifact: quarantining it would dangle the live symlink, so retention
+        // owns it instead.
+        if ($originalCreated) {
+            require_once __DIR__ . '/webcam-quarantine.php';
+            $quarantined = quarantineImage($originalPath, $airportId, $camIndex, 'no_variants_promoted', [
+                'timestamp' => $timestamp,
+                'outputs_attempted' => count($outputs),
+                'file' => basename($originalPath)
+            ]);
+            
+            // quarantineImage can fail (directory not writable) or, on the copy
+            // fallback, return true while leaving the source behind (copy
+            // succeeded, unlink failed). A failed original left in the frames
+            // dir is picked up by the serving scan fallback for a camera with
+            // no valid original symlink, e.g. its very first frame. Rename any
+            // leftover so no scan glob matches it: fail closed.
+            if (!$quarantined || file_exists($originalPath)) {
+                $leakedPath = $originalPath . '.quarantine-failed';
+                if (@rename($originalPath, $leakedPath)) {
+                    aviationwx_log('error', 'generateVariantsFromOriginal: compound-failure original escaped quarantine, renamed out of scan path', [
+                        'airport' => $airportId,
+                        'cam' => $camIndex,
+                        'file' => basename($originalPath),
+                        'quarantine_returned' => $quarantined,
+                        'renamed_to' => basename($leakedPath),
+                        'note' => 'gate still blocks promotion (fail closed)'
+                    ], 'app');
+                } else {
+                    aviationwx_log('error', 'generateVariantsFromOriginal: could not quarantine or rename compound-failure original', [
+                        'airport' => $airportId,
+                        'cam' => $camIndex,
+                        'file' => basename($originalPath),
+                        'quarantine_returned' => $quarantined,
+                        'note' => 'frames dir may be read-only; gate still blocks promotion (fail closed)'
+                    ], 'app');
+                }
+            }
+        } else {
+            aviationwx_log('warning', 'generateVariantsFromOriginal: compound failure on pre-existing original, left in place', [
+                'airport' => $airportId,
+                'cam' => $camIndex,
+                'file' => basename($originalPath),
+                'note' => 'original predates this run; promotion still gated (fail closed)'
+            ], 'app');
+        }
+        
+        return ['original' => null, 'variants' => [], 'metadata' => null];
     }
     
     updateWebcamSymlinks($airportId, $camIndex, $timestamp, $promoted, $originalPath, $sourceFormat);
