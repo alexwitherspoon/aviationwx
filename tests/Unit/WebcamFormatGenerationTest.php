@@ -724,5 +724,332 @@ class WebcamFormatGenerationTest extends TestCase
         }
         @rmdir($framesDir);
     }
+
+    /**
+     * Create an EXIF-stamped JPEG source of the given dimensions, so it can
+     * reach the variant generation path past the EXIF gate.
+     */
+    private function createExifJpeg(string $filename, int $width, int $height, int $captureTime, string $airportId): string
+    {
+        require_once __DIR__ . '/../../lib/exif-utils.php';
+
+        $path = $this->testImageDir . '/' . $filename;
+        $img = imagecreatetruecolor($width, $height);
+        imagefill($img, 0, 0, imagecolorallocate($img, 120, 140, 160));
+        imagejpeg($img, $path, 90);
+        imagedestroy($img);
+
+        $this->assertTrue(
+            ensureImageHasExif($path, $captureTime, 'UTC', [
+                'airport_id' => $airportId,
+                'cam_index' => 0,
+                'source_type' => 'test'
+            ]),
+            "source {$filename} must carry EXIF before variant generation"
+        );
+
+        return $path;
+    }
+
+    /**
+     * Install a fake ffmpeg on PATH that always fails, so variant generation
+     * attempts outputs and promotes none. Returns a restorer that puts PATH
+     * back and removes the fake binary; call it in a finally block.
+     */
+    private function installFailingFfmpeg(): callable
+    {
+        $binDir = $this->testImageDir . '/fake_bin';
+        @mkdir($binDir, 0755, true);
+        $fake = $binDir . '/ffmpeg';
+        file_put_contents($fake, "#!/bin/sh\necho 'simulated encoder failure' >&2\nexit 1\n");
+        chmod($fake, 0755);
+
+        $originalPath = (string) getenv('PATH');
+        putenv('PATH=' . $binDir . ':' . $originalPath);
+
+        return function () use ($binDir, $originalPath) {
+            putenv('PATH=' . $originalPath);
+            foreach (glob($binDir . '/*') ?: [] as $f) {
+                @unlink($f);
+            }
+            @rmdir($binDir);
+        };
+    }
+
+    /**
+     * Recursively remove a path: files and symlinks unlink, directories
+     * empty out then rmdir. Used to clear a test airport's cache tree.
+     */
+    private function rmrf(string $path): void
+    {
+        if (!is_dir($path)) {
+            if (is_link($path) || file_exists($path)) {
+                @unlink($path);
+            }
+            return;
+        }
+        foreach (scandir($path) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $this->rmrf($path . '/' . $entry);
+        }
+        @rmdir($path);
+    }
+
+    /**
+     * Remove every cache artifact a test airport may leave: the camera
+     * directory tree (date/hour subdirs, symlinks) and the quarantine tree.
+     */
+    private function cleanAirportCache(string $airportId): void
+    {
+        $this->rmrf(getWebcamCameraDir($airportId, 0));
+        $this->rmrf(getWebcamQuarantineDir($airportId, 0));
+    }
+
+    /**
+     * Compound failure gate: when every variant attempt fails, the frame is
+     * not promoted. The original is quarantined for debugging and the result
+     * reports failure (null original), so the pipeline stores no manifest and
+     * the previous frame keeps serving.
+     */
+    public function testGenerateVariantsFromOriginal_CompoundFailure_DoesNotPromoteAndQuarantines(): void
+    {
+        require_once __DIR__ . '/../../lib/webcam-quarantine.php';
+
+        $captureTime = strtotime('2026-12-24 18:00:00 UTC');
+        $testAirport = 'test_compound_fail_' . time();
+        ensureCacheDir(CACHE_WEBCAMS_DIR);
+
+        // A 1920x1080 source qualifies for every configured height, so the
+        // ffmpeg pass always runs and every output is attempted.
+        $source = $this->createExifJpeg('source.jpg', 1920, 1080, $captureTime, $testAirport);
+
+        $restore = $this->installFailingFfmpeg();
+        try {
+            $result = generateVariantsFromOriginal($source, $testAirport, 0, $captureTime);
+        } finally {
+            $restore();
+        }
+
+        $this->assertNull($result['original'], 'a failed frame must report failure, not a servable original');
+        $this->assertSame([], $result['variants'], 'nothing is promoted on compound failure');
+
+        $originalPath = getWebcamOriginalTimestampedPath($testAirport, 0, $captureTime, 'jpg');
+        $this->assertFileDoesNotExist($originalPath, 'the failed original must leave the frame directory');
+
+        // The failed original is preserved in quarantine for debugging.
+        $quarantineDir = getWebcamQuarantineDir($testAirport, 0);
+        $logs = glob($quarantineDir . '/*.log') ?: [];
+        $this->assertNotEmpty($logs, 'the quarantined failure must carry a metadata log');
+        $logData = json_decode((string) file_get_contents($logs[0]), true);
+        $this->assertSame('no_variants_promoted', $logData['reason'] ?? null);
+        $this->assertSame($testAirport, $logData['airport'] ?? null);
+        $quarantinedImages = array_values(array_filter(
+            glob($quarantineDir . '/*') ?: [],
+            fn($f) => substr($f, -4) !== '.log'
+        ));
+        $this->assertCount(1, $quarantinedImages, 'the failed original is preserved exactly once');
+
+        // Nothing leaked into the frame directory either.
+        $framesDir = getWebcamFramesDir($testAirport, 0, $captureTime);
+        $this->assertSame([], glob($framesDir . '/*') ?: [], 'no files may remain in the frame directory');
+
+        $this->cleanAirportCache($testAirport);
+    }
+
+    /**
+     * Compound failure must not move the original symlink: the previous frame
+     * keeps serving while the failed frame is quarantined out of every scan.
+     */
+    public function testGenerateVariantsFromOriginal_CompoundFailure_PriorFrameKeepsServing(): void
+    {
+        $ffmpeg = trim(shell_exec('which ffmpeg 2>/dev/null') ?: '');
+        if (empty($ffmpeg)) {
+            $this->markTestSkipped('ffmpeg not available');
+        }
+
+        $frameTime = strtotime('2026-12-24 16:00:00 UTC');
+        $failureTime = strtotime('2026-12-24 18:00:00 UTC');
+        $testAirport = 'test_compound_serve_' . time();
+        ensureCacheDir(CACHE_WEBCAMS_DIR);
+
+        // Seed a good frame with the real ffmpeg.
+        $sourceA = $this->createExifJpeg('source_a.jpg', 640, 480, $frameTime, $testAirport);
+        $resultA = generateVariantsFromOriginal($sourceA, $testAirport, 0, $frameTime);
+        $this->assertNotNull($resultA['original'], 'the seed frame must succeed');
+        $this->assertNotEmpty($resultA['variants'], 'the seed frame must produce variants');
+
+        $originalSymlink = getWebcamOriginalSymlinkPath($testAirport, 0, 'jpg');
+        $this->assertTrue(is_link($originalSymlink), 'the seed frame must set the original symlink');
+        $seedOriginalTarget = readlink($originalSymlink);
+        $currentSymlink = getWebcamCurrentPath($testAirport, 0, 'jpg');
+        $this->assertTrue(is_link($currentSymlink), 'the seed frame must set the current symlink');
+        $seedCurrentTarget = readlink($currentSymlink);
+
+        // A newer frame whose variants all fail.
+        $sourceB = $this->createExifJpeg('source_b.jpg', 1920, 1080, $failureTime, $testAirport);
+        $restore = $this->installFailingFfmpeg();
+        try {
+            $resultB = generateVariantsFromOriginal($sourceB, $testAirport, 0, $failureTime);
+        } finally {
+            $restore();
+        }
+
+        $this->assertNull($resultB['original'], 'the compound-failure frame must report failure');
+
+        // The previous frame keeps serving: neither symlink moves.
+        $this->assertSame($seedOriginalTarget, readlink($originalSymlink), 'the original symlink must keep pointing at the last valid frame');
+        $this->assertSame($seedCurrentTarget, readlink($currentSymlink), 'the current symlink must keep pointing at the last valid variant');
+        $this->assertStringContainsString((string) $frameTime, (string) readlink($originalSymlink));
+
+        // The failed frame's original is gone from disk (quarantined); the
+        // seed frame's files are untouched.
+        $this->assertFileDoesNotExist(getWebcamOriginalTimestampedPath($testAirport, 0, $failureTime, 'jpg'));
+        $this->assertFileExists(getWebcamOriginalTimestampedPath($testAirport, 0, $frameTime, 'jpg'), 'the seed frame original must remain');
+        $this->assertFileExists(getWebcamVariantPath($testAirport, 0, $frameTime, 360, 'jpg'), 'the seed frame variants must remain');
+
+        $this->cleanAirportCache($testAirport);
+    }
+
+    /**
+     * Regression guard: a source smaller than every configured height is a
+     * legitimate zero-variant frame. No ffmpeg pass is attempted, so the
+     * compound-failure gate must not fire and the original still promotes.
+     */
+    public function testGenerateVariantsFromOriginal_SmallSource_StillPromotesOriginal(): void
+    {
+        $captureTime = strtotime('2026-12-24 12:00:00 UTC');
+        $testAirport = 'test_small_src_' . time();
+        ensureCacheDir(CACHE_WEBCAMS_DIR);
+
+        // 320x180: every configured height (default [1080, 720, 360]) exceeds
+        // the source height, so no variant is attempted.
+        $source = $this->createExifJpeg('source_small.jpg', 320, 180, $captureTime, $testAirport);
+
+        $result = generateVariantsFromOriginal($source, $testAirport, 0, $captureTime);
+
+        $this->assertNotNull($result['original'], 'a legitimate zero-variant frame must still promote');
+        $this->assertFileExists($result['original']);
+        $this->assertSame([], $result['variants'], 'no variants exist below the configured heights');
+
+        $originalSymlink = getWebcamOriginalSymlinkPath($testAirport, 0, 'jpg');
+        $this->assertTrue(is_link($originalSymlink), 'the original symlink must update for a legitimate zero-variant frame');
+        $this->assertStringContainsString($captureTime . '_original.jpg', (string) readlink($originalSymlink));
+
+        $this->cleanAirportCache($testAirport);
+    }
+
+    /**
+     * Re-run guard: when the original at this timestamp already exists (a
+     * same-capture-time re-run after a successful promotion), a compound
+     * failure must not quarantine the pre-existing file. The live original
+     * stays on disk and the symlink keeps resolving; only files this run
+     * created may be quarantined.
+     */
+    public function testGenerateVariantsFromOriginal_CompoundFailure_RerunKeepsPreExistingOriginal(): void
+    {
+        $ffmpeg = trim(shell_exec('which ffmpeg 2>/dev/null') ?: '');
+        if (empty($ffmpeg)) {
+            $this->markTestSkipped('ffmpeg not available');
+        }
+
+        require_once __DIR__ . '/../../lib/webcam-quarantine.php';
+
+        $captureTime = strtotime('2026-12-24 17:00:00 UTC');
+        $testAirport = 'test_compound_rerun_' . time();
+        ensureCacheDir(CACHE_WEBCAMS_DIR);
+
+        // Seed a good frame at timestamp T with the real ffmpeg.
+        $sourceA = $this->createExifJpeg('source_a.jpg', 1920, 1080, $captureTime, $testAirport);
+        $resultA = generateVariantsFromOriginal($sourceA, $testAirport, 0, $captureTime);
+        $this->assertNotNull($resultA['original'], 'the seed frame must succeed');
+
+        $originalPath = getWebcamOriginalTimestampedPath($testAirport, 0, $captureTime, 'jpg');
+        $originalSymlink = getWebcamOriginalSymlinkPath($testAirport, 0, 'jpg');
+        $seedTarget = readlink($originalSymlink);
+
+        // A second file with the same capture timestamp re-runs generation at
+        // an already-promoted timestamp, and every variant attempt fails.
+        $sourceB = $this->createExifJpeg('source_b.jpg', 1920, 1080, $captureTime, $testAirport);
+        $restore = $this->installFailingFfmpeg();
+        try {
+            $resultB = generateVariantsFromOriginal($sourceB, $testAirport, 0, $captureTime);
+        } finally {
+            $restore();
+        }
+
+        $this->assertNull($resultB['original'], 'the compound-failure re-run must report failure');
+
+        // The pre-existing original is not this run's artifact: it stays on
+        // disk and the symlink keeps resolving to it.
+        $this->assertFileExists($originalPath, 'a re-run must not quarantine the already-promoted original');
+        $this->assertSame($seedTarget, readlink($originalSymlink), 'the original symlink must not move');
+        $this->assertFileExists($originalSymlink, 'the symlink target must still resolve');
+
+        // Nothing was quarantined for this run.
+        $quarantineDir = getWebcamQuarantineDir($testAirport, 0);
+        foreach (glob($quarantineDir . '/*.log') ?: [] as $log) {
+            $logData = json_decode((string) file_get_contents($log), true);
+            $this->assertNotSame('no_variants_promoted', $logData['reason'] ?? null, 'the live original must not be quarantined');
+        }
+
+        $this->cleanAirportCache($testAirport);
+    }
+
+    /**
+     * Quarantine-failure guard: quarantineImage can fail (directory not
+     * writable) or, on the copy fallback, return true while leaving the source
+     * behind. A failed original left in the frame directory is picked up by the
+     * serving scan fallback for a camera with no valid original symlink, e.g.
+     * its very first frame. The gate must rename the leftover out of every scan
+     * glob so getWebcamOriginalPath() serves nothing. Fail closed.
+     */
+    public function testGenerateVariantsFromOriginal_CompoundFailure_QuarantineFailureStillNotServable(): void
+    {
+        $ffmpeg = trim(shell_exec('which ffmpeg 2>/dev/null') ?: '');
+        if (empty($ffmpeg)) {
+            $this->markTestSkipped('ffmpeg not available');
+        }
+
+        require_once __DIR__ . '/../../lib/webcam-quarantine.php';
+        require_once __DIR__ . '/../../lib/webcam-metadata.php';
+
+        $captureTime = strtotime('2026-12-24 18:00:00 UTC');
+        $testAirport = 'test_quar_fail_' . time();
+        ensureCacheDir(CACHE_WEBCAMS_DIR);
+
+        // Block quarantine by planting a file at the quarantine dir path, so
+        // quarantineImage's mkdir fails and it returns false.
+        $quarantineDir = getWebcamQuarantineDir($testAirport, 0);
+        ensureCacheDir(dirname($quarantineDir));
+        file_put_contents($quarantineDir, 'blocked');
+
+        // A 1920x1080 source attempts every configured height, so every output
+        // fails under the failing ffmpeg and the compound-failure gate fires.
+        $source = $this->createExifJpeg('source.jpg', 1920, 1080, $captureTime, $testAirport);
+        $restore = $this->installFailingFfmpeg();
+        try {
+            $result = generateVariantsFromOriginal($source, $testAirport, 0, $captureTime);
+        } finally {
+            $restore();
+        }
+
+        $this->assertNull($result['original'], 'a compound failure must report failure even when quarantine fails');
+
+        // The failed original left the timestamped path and was renamed out of
+        // every scan glob.
+        $originalPath = getWebcamOriginalTimestampedPath($testAirport, 0, $captureTime, 'jpg');
+        $this->assertFileDoesNotExist($originalPath, 'the failed original must not remain at its timestamped path');
+        $this->assertFileExists($originalPath . '.quarantine-failed', 'the leftover must be renamed out of the scan path');
+
+        // The serving fallback finds nothing: the failed frame is not servable.
+        $this->assertNull(getWebcamOriginalPath($testAirport, 0), 'a failed frame must not be served when quarantine fails');
+
+        // Cleanup: remove the planted blocker, the camera tree, and the parent.
+        @unlink($quarantineDir);
+        $this->cleanAirportCache($testAirport);
+        $this->rmrf(dirname($quarantineDir));
+    }
 }
 
