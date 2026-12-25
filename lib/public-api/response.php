@@ -68,6 +68,8 @@ function sendPublicApiSuccess(array $data, array $meta = [], int $httpCode = 200
         $response['airport'] = $data['airport'];
     } elseif (isset($data['weather'])) {
         $response['weather'] = $data['weather'];
+    } elseif (isset($data['station_power'])) {
+        $response['station_power'] = $data['station_power'];
     } elseif (isset($data['webcams'])) {
         $response['webcams'] = $data['webcams'];
     } elseif (isset($data['observations'])) {
@@ -275,6 +277,23 @@ function getPublicApiWeatherUnits(): array
         'ceiling' => 'feet_agl',
         'precipitation' => 'inches',
         'elevation' => 'feet',
+    ];
+}
+
+/**
+ * Get units metadata for station power responses
+ *
+ * @return array Units information
+ */
+function getPublicApiStationPowerUnits(): array
+{
+    return [
+        'voltage' => 'volts',
+        'state_of_charge' => 'percent',
+        'battery_power' => 'watts',
+        'solar_power' => 'watts',
+        'solar_generation' => 'watts',
+        'load_power' => 'watts',
     ];
 }
 

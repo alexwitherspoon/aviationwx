@@ -635,6 +635,21 @@ $attribution = getPublicApiAttributionText();
         <div class="endpoint">
             <div class="endpoint-header">
                 <span class="method">GET</span>
+                <span class="endpoint-path">/v1/airports/{id}/station-power/history</span>
+            </div>
+            <div class="endpoint-body">
+                <p class="endpoint-desc">See how an off-grid site's DC power trended: battery voltage and state of charge, battery, solar, and load power in 15-minute buckets. Gaps stay gaps: only buckets the site actually reported appear.</p>
+                <table>
+                    <tr><th>Parameter</th><th>Type</th><th>Description</th></tr>
+                    <tr><td><code>start</code></td><td>integer</td><td>Window start, unix seconds. Default: one retention period before <code>end</code>.</td></tr>
+                    <tr><td><code>end</code></td><td>integer</td><td>Window end, unix seconds. Default: the current 15-minute bucket. Must be after <code>start</code>.</td></tr>
+                </table>
+            </div>
+        </div>
+        
+        <div class="endpoint">
+            <div class="endpoint-header">
+                <span class="method">GET</span>
                 <span class="endpoint-path">/v1/airports/{id}/webcams</span>
             </div>
             <div class="endpoint-body">
@@ -720,6 +735,23 @@ $attribution = getPublicApiAttributionText();
                     <tr><td><code>airports</code></td><td>string</td><td>Optional. Comma-separated airport identifiers, up to <?= getPublicApiBulkMaxAirports() ?> when present. Omit for all listed airports.</td></tr>
                     <tr><td><code>operator</code></td><td>string</td><td>Keep airports whose weather sources match this operator. <code>aviationwx</code> keeps non-FAA/NWS/institutional sources.</td></tr>
                     <tr><td><code>maintenance</code></td><td>string</td><td><code>true</code> includes maintenance airports; <code>false</code> or omitted (default) excludes them.</td></tr>
+                </table>
+            </div>
+        </div>
+        
+        <div class="endpoint">
+            <div class="endpoint-header">
+                <span class="method">GET</span>
+                <span class="endpoint-path">/v1/station-power/bulk</span>
+            </div>
+            <div class="endpoint-body">
+                <p class="endpoint-desc">Rolling 15-minute DC power history for several off-grid airports in one round trip. Entries are null for airports with no ring file. No operator filter: station power has no operator axis.</p>
+                <table>
+                    <tr><th>Parameter</th><th>Type</th><th>Description</th></tr>
+                    <tr><td><code>airports</code></td><td>string</td><td>Optional. Comma-separated airport identifiers, up to <?= getPublicApiBulkMaxAirports() ?> when present. Omit for all listed off-grid airports.</td></tr>
+                    <tr><td><code>maintenance</code></td><td>string</td><td><code>true</code> includes maintenance airports; <code>false</code> or omitted (default) excludes them.</td></tr>
+                    <tr><td><code>start</code></td><td>integer</td><td>Window start, unix seconds. Default: one retention period before <code>end</code>.</td></tr>
+                    <tr><td><code>end</code></td><td>integer</td><td>Window end, unix seconds. Default: the current 15-minute bucket. Must be after <code>start</code>.</td></tr>
                 </table>
             </div>
         </div>
@@ -844,6 +876,18 @@ $attribution = getPublicApiAttributionText();
             <tr>
                 <td>Elevation</td>
                 <td>Feet MSL</td>
+            </tr>
+            <tr>
+                <td>Voltage</td>
+                <td>Volts</td>
+            </tr>
+            <tr>
+                <td>State of Charge</td>
+                <td>Percent</td>
+            </tr>
+            <tr>
+                <td>Battery, Solar, and Load Power</td>
+                <td>Watts</td>
             </tr>
         </table>
         
