@@ -1,0 +1,153 @@
+name: Prune Merged Branches
+run-name: "Prune merged branches (${{ github.event_name }})"
+
+# Clean up head branches left behind by merged PRs.
+#
+# #538 turned delete_branch_on_merge off so a merge can no longer delete a PR
+# head branch out from under a CodeQL run that is still uploading results. The
+# trade-off is that merged branches linger. This workflow deletes them on a
+# daily cadence, long after any analysis on them has finished.
+#
+# Safety rules. A deletion is loud, never silent, and never guesses:
+#   - Only branches whose PR merged in this repo are touched. Fork PR heads
+#     live in the fork; trying to delete them against this repo would fail
+#     with "Reference does not exist" or, worse, hit a same-named local
+#     branch that was never PR'd here.
+#   - A branch is only pruned once its PR has been merged for MIN_AGE_HOURS,
+#     so a CodeQL run on the head (triggered before the merge) has finished.
+#     The daily cadence already leaves a wide margin; this is belt-and-suspenders.
+#   - The default branch is never deleted.
+#   - A branch that is the head of an open PR is skipped even if an older PR
+#     with the same name merged. Branch names get reused, and deleting active
+#     work is worse than letting it linger.
+#   - A branch that is already gone is a clean no-op, not a failure. GitHub
+#     reports a missing ref as HTTP 422 "Reference does not exist", so match
+#     on that message.
+#   - Any other deletion failure is reported as an error and reddens the run.
+#     A prune that half-worked must not look green.
+on:
+  schedule:
+    # Daily at 00:00 UTC. Only branches merged at least MIN_AGE_HOURS ago get
+    # pruned, so a frequent run stays cheap: it just turns up fewer and fewer
+    # eligible branches. Daily cadence keeps merged branches from lingering
+    # for the better part of a week between passes.
+    - cron: '0 0 * * *'
+  workflow_dispatch: {}
+
+# Two prunes at once would race on the same branch list: the loser's DELETE
+# lands on an already-deleted branch. Serializing means the queued run re-lists
+# after the first finishes and simply finds less to delete.
+concurrency:
+  group: prune-merged-branches
+  cancel-in-progress: false
+
+permissions:
+  contents: write       # delete branch refs
+  pull-requests: read   # list merged and open PRs
+
+env:
+  # Only prune branches whose PR merged at least this many hours ago. CodeQL
+  # finishes in minutes, so this is a wide margin; it exists so a branch merged
+  # moments before the scheduled run is never deleted mid-analysis.
+  MIN_AGE_HOURS: '24'
+
+jobs:
+  prune:
+    name: Delete merged PR head branches
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Prune merged branches
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! [[ "$MIN_AGE_HOURS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "MIN_AGE_HOURS must be a positive integer, got: ${MIN_AGE_HOURS}" >&2
+            exit 1
+          fi
+
+          repo_owner="${GH_REPO%%/*}"
+          default_branch="$(gh api "repos/${GH_REPO}" --jq '.default_branch')"
+          cutoff="$(date -u -d "${MIN_AGE_HOURS} hours ago" +%Y-%m-%dT%H:%M:%SZ)"
+
+          # Heads of open PRs are protected: a branch name can be reused for
+          # new work, so deleting the head of an open PR would break active
+          # work even if an older PR with the same name merged. This list is
+          # uncapped via gh api --paginate, because a cap here is NOT
+          # safe-direction: an open head missing from a truncated list could
+          # have its reused name deleted under active work.
+          open_heads="$(gh api "repos/${GH_REPO}/pulls?state=open&per_page=100" \
+            --paginate --jq '.[].head.ref' | sort -u)"
+
+          # Candidate branches: head refs of PRs merged in this repo at least
+          # MIN_AGE_HOURS ago. The owner check drops fork PR heads; the cutoff
+          # drops anything merged too recently to be sure analysis is done.
+          # gh pr list has no --paginate, so this is capped at 300. A cap miss
+          # is safe-direction: old branches linger, nothing gets wrongly
+          # deleted. Today the oldest merged PR branches are already gone, so
+          # the cap misses nothing.
+          merged_heads="$(gh pr list --state merged --limit 300 \
+            --json headRefName,headRepositoryOwner,mergedAt \
+            --jq ".[] | select(.headRepositoryOwner.login == \"${repo_owner}\" and .mergedAt < \"${cutoff}\") | .headRefName" \
+            | sort -u)"
+
+          deleted=0
+          already_gone=0
+          errors=0
+          skipped_open=0
+          candidates=0
+          while IFS= read -r branch; do
+            [ -n "$branch" ] || continue
+            [ "$branch" != "$default_branch" ] || continue
+
+            if [ -n "$open_heads" ] && printf '%s\n' "$open_heads" | grep -qxF "$branch"; then
+              echo "Skipping ${branch}: head of an open PR"
+              skipped_open=$((skipped_open + 1))
+              continue
+            fi
+
+            candidates=$((candidates + 1))
+
+            # Percent-encode the branch for the URL: '#' would be read as a
+            # fragment delimiter and '%' as an escape, either way corrupting
+            # the ref. GitHub decodes %2F, so ordinary fix/* names are safe.
+            #
+            # gh api exits non-zero on any error. A missing branch is a clean
+            # no-op: GitHub reports it as HTTP 422 "Reference does not exist"
+            # (not 404, verified against the live API). Match on the message
+            # so no other error can masquerade as already-gone. Anything else
+            # is a real failure, reported and never swallowed.
+            branch_ref="$(jq -rn --arg b "$branch" '$b | @uri')"
+            if err="$(gh api -X DELETE "repos/${GH_REPO}/git/refs/heads/${branch_ref}" 2>&1)"; then
+              echo "Deleted ${branch}"
+              deleted=$((deleted + 1))
+            elif printf '%s' "$err" | grep -q 'Reference does not exist'; then
+              already_gone=$((already_gone + 1))
+            else
+              echo "::error::Failed to delete ${branch}: ${err}"
+              errors=$((errors + 1))
+            fi
+          done <<< "$merged_heads"
+
+          {
+            echo "### Merged branch prune"
+            echo
+            echo "- repository: \`${GH_REPO}\`"
+            echo "- merged at least ${MIN_AGE_HOURS}h ago, eligible: ${candidates}"
+            echo "- skipped (head of an open PR): ${skipped_open}"
+            echo "- deleted: ${deleted}"
+            echo "- already gone: ${already_gone}"
+            echo "- errors: ${errors}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$errors" -gt 0 ]; then
+            echo "${errors} branch deletion(s) failed" >&2
+            exit 1
+          fi
+
+          echo "Pruned ${deleted} merged branch(es); ${already_gone} already gone; ${errors} errors"
