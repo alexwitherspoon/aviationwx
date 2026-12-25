@@ -11,7 +11,18 @@
  * These tests help detect when external services change their URL structure
  * or when links break, so we can update them proactively.
  * 
- * Note: These tests are non-blocking as external services can be flaky.
+ * External services are flaky, so CI tolerates transient failures. airnav.com
+ * sits behind Cloudflare and occasionally returns a 5xx, or rate-limits and
+ * blocks HEAD requests with 429 and 403, for a few minutes at a time. A hard
+ * failure on those responses failed the QA gate for a blip outside our
+ * control, so in CI (CI env set) those statuses and connection errors pass
+ * with a note. 404 and other 4xx are the broken-link signal this test exists
+ * to catch, so they fail in CI too. Locally (CI unset) every bad status fails,
+ * unchanged. The weekly live-site link check is the durable signal for a
+ * genuinely dead link. The AirNav test also runs a preflight: when the
+ * airnav.com apex itself is down in CI, whether from a transient status
+ * or a failed connection, the test skips as a site outage, so an outage
+ * is not mistaken for broken links.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -20,6 +31,8 @@ require_once __DIR__ . '/../../lib/config.php';
 
 class ExternalLinksTest extends TestCase
 {
+    private const AIRNAV_APEX_URL = 'https://airnav.com';
+
     private $testAirports = [];
     
     protected function setUp(): void
@@ -55,6 +68,13 @@ class ExternalLinksTest extends TestCase
      */
     public function testAirNavLinks_AreValid()
     {
+        if ($this->airNavApexIsDown()) {
+            $this->markTestSkipped(
+                'AirNav apex (airnav.com) is unreachable with a transient status or a connection error; '
+                . 'skipping per-airport link evaluation. Site outage, not a broken link.'
+            );
+        }
+
         foreach ($this->testAirports as $airportId => $airport) {
             // Check for manual override first
             if (!empty($airport['airnav_url'])) {
@@ -391,8 +411,14 @@ class ExternalLinksTest extends TestCase
             ];
         }
         
-        // 4xx and 5xx are failures
+        // 4xx and 5xx are failures, except transient ones in CI (see #539).
         if ($httpCode >= 400) {
+            if ($this->isTransientInCi($httpCode)) {
+                return [
+                    'valid' => true,
+                    'message' => "HTTP $httpCode - transient error tolerated in CI"
+                ];
+            }
             return [
                 'valid' => false,
                 'message' => "HTTP $httpCode - URL not reachable or returned error"
@@ -403,6 +429,71 @@ class ExternalLinksTest extends TestCase
             'valid' => false,
             'message' => "Unexpected HTTP status: $httpCode"
         ];
+    }
+
+    /**
+     * True when CI should tolerate this HTTP status as a transient blip
+     * instead of failing the QA gate. Tolerated only when CI is set, and
+     * only for 5xx, 429, and 403; every other status >= 400 fails, in CI
+     * and locally. Backstory and rationale: class docblock, #539.
+     */
+    private function isTransientInCi(int $httpCode): bool
+    {
+        if (!getenv('CI')) {
+            return false;
+        }
+        return $httpCode >= 500 || $httpCode === 429 || $httpCode === 403;
+    }
+
+    /**
+     * Preflight for the AirNav test: probe the apex once and decide whether
+     * the whole per-airport check should skip as a site outage. Returns false
+     * when CI is unset, so local runs stay strict and every bad status still
+     * fails. See #539 and the class docblock.
+     */
+    private function airNavApexIsDown(): bool
+    {
+        if (!getenv('CI')) {
+            return false;
+        }
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, self::AIRNAV_APEX_URL);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_NOBODY, true); // HEAD request
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+        curl_setopt($ch, CURLOPT_MAXREDIRS, 5); // Same limit as validateUrl()
+        curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+        curl_setopt($ch, CURLOPT_USERAGENT, 'AviationWX Link Validator/1.0');
+        curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlError = curl_error($ch);
+        curl_close($ch);
+
+        return $this->apexIsDownFromProbe($httpCode, $curlError === '' ? null : $curlError);
+    }
+
+    /**
+     * Decide whether a probed apex means "AirNav is down." Only in CI, and
+     * only for a connection failure or a transient status (5xx, 429, 403, via
+     * isTransientInCi). A healthy apex, or a non-transient 4xx, returns false
+     * so the per-airport checks run and a genuine broken link still fails.
+     */
+    private function apexIsDownFromProbe(int $httpCode, string|null $curlError): bool
+    {
+        if (!getenv('CI')) {
+            return false;
+        }
+        if ($curlError !== null && $curlError !== '') {
+            return true;
+        }
+        if ($httpCode === 0) {
+            return true;
+        }
+        return $this->isTransientInCi($httpCode);
     }
 }
 
