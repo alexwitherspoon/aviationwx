@@ -1,0 +1,82 @@
+name: CodeQL
+run-name: "CodeQL (${{ github.event_name }})"
+
+# Advanced CodeQL setup, replacing the GitHub default setup (#538).
+#
+# Why a committed workflow instead of the default setup:
+#
+#   The default setup analyzes the PR head branch. With
+#   delete_branch_on_merge enabled, a merge could delete the head branch
+#   while the PR-head analysis was still uploading results, and the run
+#   then failed at the SARIF upload step with "ref not found" (#538). The
+#   analysis itself completed; only the upload broke. The repo now turns
+#   auto-delete off and prunes merged branches daily
+#   (prune-merged-branches.yml), so head branches live until the analysis
+#   finishes. A committed workflow owns the triggers and the language
+#   matrix explicitly, and keeps CodeQL running once the default setup is
+#   disabled.
+#
+# Languages: this repo is mostly PHP, but CodeQL does not support PHP. The
+# supported languages present here are JavaScript/TypeScript, Python, and
+# GitHub Actions workflows, which are the three jobs the default setup ran.
+# All three are interpreted, so build-mode is none for each.
+#
+# Actions are SHA-pinned to match the repo's supply-chain posture. Dependabot
+# (github-actions ecosystem) keeps the pins current, which also covers the
+# CodeQL action's note that a stale pin can lose server-side features.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Thursday 09:30 UTC, clear of the other weekly jobs: link-check Mon
+    # 09:00, prune-images Mon 09:45, release Mon 20:30, probes Tue 10:15,
+    # wmm Wed 10:30. Branch prune runs daily at 00:00, clear of all of these.
+    - cron: '30 9 * * 4'
+  workflow_dispatch: {}
+
+# Two runs against the same ref would upload results twice. Serializing them
+# means the queued run re-analyzes after the first finishes. cancel-in-progress
+# stays false so a run is never killed mid-upload, which is the failure mode
+# #538 is about.
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  security-events: write  # upload SARIF results to code scanning
+  actions: read           # CodeQL reads workflow metadata for some queries
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: python
+            build-mode: none
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"
