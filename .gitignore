@@ -12,6 +12,8 @@ scripts/cache/
 # CI (GitHub Actions) never has access - uses test fixtures (tests/Fixtures/airports.json.test)
 # CD (Deployment) has access - runs on production host where file exists
 airports.json
+# Hidden copies tests rename aside mid-run; an interrupted run can orphan one
+airports.json.hidden.*
 # Keep airports.json.example in the repo as a template
 # Keep airports.json.test for CI/CD testing
 !airports.json.test
