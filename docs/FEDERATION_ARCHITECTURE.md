@@ -71,177 +71,48 @@ See [Configuration Guide](CONFIGURATION.md#faa-profile-crop-margins) for FAA pro
 
 ## Implementation
 
-### 1. New Weather Source Adapter
+### 1. Weather Source Adapter
 
-**File:** `lib/weather/adapter/AviationWXAPIAdapter.php`
+**File:** `lib/weather/adapter/aviationwx-api-v1.php`
 
-```php
-<?php
-/**
- * AviationWX API Weather Adapter
- * 
- * Fetches weather data from another AviationWX instance's public API.
- * Enables federated architecture for self-hosted installations.
- * 
- * Source Configuration:
- * {
- *   "type": "aviationwx_api",
- *   "base_url": "https://weather.myairport.com",
- *   "api_key": "ak_live_federated_xyz123",
- *   "timeout_seconds": 10
- * }
- */
+`AviationWXAPIAdapter` builds the request URL for a peer instance's weather
+endpoint and parses the peer's public API JSON into a `WeatherSnapshot`.
+`UnifiedFetcher` performs the HTTP request, applies the circuit breaker, and
+handles retries and fallback. The adapter itself never fetches.
 
-require_once __DIR__ . '/../WeatherAdapter.php';
-require_once __DIR__ . '/../../circuit-breaker.php';
-require_once __DIR__ . '/../../logger.php';
+**Route contract.** The peer serves weather at
+`GET /api/v1/airports/{id}/weather` (see `api/v1/router.php`). The adapter
+joins `base_url` with that path and validates that `airport_id` matches the
+route's charset, `[a-zA-Z0-9-]+`. A config with a missing or malformed
+`airport_id` fails closed instead of producing a URL that matches no route on
+the peer.
 
-class AviationWXAPIAdapter implements WeatherAdapter {
-    
-    public function getName(): string {
-        return 'AviationWX API (Federated)';
-    }
-    
-    public function fetchWeather(string $airportId, array $sourceConfig): ?array {
-        $baseUrl = rtrim($sourceConfig['base_url'] ?? '', '/');
-        $apiKey = $sourceConfig['api_key'] ?? null;
-        $timeout = $sourceConfig['timeout_seconds'] ?? 10;
-        
-        if (empty($baseUrl)) {
-            aviationwx_log('error', 'AviationWXAPIAdapter: Missing base_url', [
-                'airport_id' => $airportId
-            ]);
-            return null;
-        }
-        
-        // Check circuit breaker
-        $breakerKey = "aviationwx_api_{$baseUrl}";
-        if (isCircuitOpen($breakerKey)) {
-            aviationwx_log('warning', 'AviationWXAPIAdapter: Circuit breaker open', [
-                'airport_id' => $airportId,
-                'base_url' => $baseUrl
-            ]);
-            return null;
-        }
-        
-        try {
-            // Construct API endpoint
-            $url = "{$baseUrl}/api/v1/weather/{$airportId}";
-            
-            // Make HTTP request
-            $ch = curl_init();
-            curl_setopt_array($ch, [
-                CURLOPT_URL => $url,
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_TIMEOUT => $timeout,
-                CURLOPT_CONNECTTIMEOUT => 5,
-                CURLOPT_HTTPHEADER => $this->buildHeaders($apiKey),
-                CURLOPT_USERAGENT => 'AviationWX-Federation/1.0'
-            ]);
-            
-            $response = curl_exec($ch);
-            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            $error = curl_error($ch);
-            curl_close($ch);
-            
-            if ($response === false) {
-                recordCircuitBreakerFailure($breakerKey);
-                aviationwx_log('error', 'AviationWXAPIAdapter: cURL error', [
-                    'airport_id' => $airportId,
-                    'base_url' => $baseUrl,
-                    'error' => $error
-                ]);
-                return null;
-            }
-            
-            if ($httpCode !== 200) {
-                recordCircuitBreakerFailure($breakerKey);
-                aviationwx_log('error', 'AviationWXAPIAdapter: HTTP error', [
-                    'airport_id' => $airportId,
-                    'base_url' => $baseUrl,
-                    'http_code' => $httpCode
-                ]);
-                return null;
-            }
-            
-            // Parse JSON response
-            $data = json_decode($response, true);
-            if (!$data || !is_array($data)) {
-                recordCircuitBreakerFailure($breakerKey);
-                aviationwx_log('error', 'AviationWXAPIAdapter: Invalid JSON', [
-                    'airport_id' => $airportId,
-                    'base_url' => $baseUrl
-                ]);
-                return null;
-            }
-            
-            // Success - reset circuit breaker
-            recordCircuitBreakerSuccess($breakerKey);
-            
-            // Transform API response to internal format
-            return $this->transformResponse($data, $airportId);
-            
-        } catch (Exception $e) {
-            recordCircuitBreakerFailure($breakerKey);
-            aviationwx_log('error', 'AviationWXAPIAdapter: Exception', [
-                'airport_id' => $airportId,
-                'base_url' => $baseUrl,
-                'exception' => $e->getMessage()
-            ]);
-            return null;
-        }
-    }
-    
-    private function buildHeaders(?string $apiKey): array {
-        $headers = [
-            'Accept: application/json',
-            'Content-Type: application/json'
-        ];
-        
-        if ($apiKey) {
-            $headers[] = "X-API-Key: {$apiKey}";
-        }
-        
-        return $headers;
-    }
-    
-    private function transformResponse(array $apiResponse, string $airportId): ?array {
-        // The API response should already be in our standard format
-        // Just validate it has required fields
-        
-        if (!isset($apiResponse['airport_id']) || $apiResponse['airport_id'] !== $airportId) {
-            aviationwx_log('warning', 'AviationWXAPIAdapter: Airport ID mismatch', [
-                'expected' => $airportId,
-                'received' => $apiResponse['airport_id'] ?? 'null'
-            ]);
-            return null;
-        }
-        
-        // Validate timestamp exists and is recent
-        if (!isset($apiResponse['timestamp'])) {
-            aviationwx_log('warning', 'AviationWXAPIAdapter: Missing timestamp', [
-                'airport_id' => $airportId
-            ]);
-            return null;
-        }
-        
-        $timestamp = strtotime($apiResponse['timestamp']);
-        $age = time() - $timestamp;
-        
-        // Reject data older than 1 hour
-        if ($age > 3600) {
-            aviationwx_log('warning', 'AviationWXAPIAdapter: Data too old', [
-                'airport_id' => $airportId,
-                'age_seconds' => $age
-            ]);
-            return null;
-        }
-        
-        // Return the data as-is (already in our format)
-        return $apiResponse;
-    }
+**Response contract.** The peer responds with a
+`{"success": true, "meta": {...}, "weather": {...}}` envelope. Units follow
+the public API weather contract: temperature Celsius, wind knots, pressure
+inHg, visibility statute miles, ceiling feet AGL, precipitation inches. Wind
+direction is true north. The adapter never throws. `UnifiedFetcher` has no
+try/catch around parsing, so a malformed peer payload must come back as a
+rejected snapshot instead of an exception. A payload with no temperature and
+no wind is rejected rather than reported as a healthy source.
+
+**Staleness.** The peer's `observation_time` is required and must parse. Data
+older than ten minutes is rejected instead of served as fresh federated data.
+
+**Source configuration.**
+
+```json
+{
+  "type": "aviationwx_api",
+  "base_url": "https://weather.myairport.com",
+  "airport_id": "KSPB"
 }
 ```
+
+`airport_id` is the peer's airport identifier, the same one used in that
+instance's public API URLs. Case is not significant; the peer normalizes it
+when it looks the airport up. The weather endpoint is served on the anonymous
+tier, so no `api_key` is required to federate weather.
 
 ### 2. Webcam Fetcher Integration
 
@@ -314,17 +185,18 @@ if (isset($webcam['type']) && $webcam['type'] === 'aviationwx_api') {
       "federated": true,
       "federated_source": "https://weather.k0s9.org",
       
-      "weather_source": {
-        "type": "aviationwx_api",
-        "base_url": "https://weather.k0s9.org",
-        "api_key": "ak_live_federated_k0s9_12345",
-        "timeout_seconds": 10
-      },
-      
-      "weather_source_backup": {
-        "type": "metar",
-        "station": "K0S9"
-      },
+      "weather_sources": [
+        {
+          "type": "aviationwx_api",
+          "base_url": "https://weather.k0s9.org",
+          "airport_id": "K0S9"
+        },
+        {
+          "type": "metar",
+          "station_id": "K0S9",
+          "backup": true
+        }
+      ],
       
       "webcams": [
         {
@@ -382,11 +254,13 @@ if (isset($webcam['type']) && $webcam['type'] === 'aviationwx_api') {
       "name": "Jefferson County International",
       "enabled": true,
       
-      "weather_source": {
-        "type": "tempest",
-        "station_id": "149918",
-        "api_key": "local_tempest_api_key"
-      },
+      "weather_sources": [
+        {
+          "type": "tempest",
+          "station_id": "149918",
+          "api_key": "local_tempest_api_key"
+        }
+      ],
       
       "webcams": [
         {
@@ -438,7 +312,7 @@ if (isset($webcam['type']) && $webcam['type'] === 'aviationwx_api') {
 
 ### Data Validation
 - Validate airport ID matches
-- Reject stale data (> 1 hour old)
+- Reject stale weather data (> 10 minutes old)
 - Sanity checks on weather values
 - Circuit breaker for failing sources
 
@@ -532,24 +406,20 @@ if (isset($webcam['type']) && $webcam['type'] === 'aviationwx_api') {
 
 ## Rollout Plan
 
-### Phase 1: Foundation (Current Task)
-- [x] Design federation architecture
-- [ ] Implement `AviationWXAPIAdapter.php`
-- [ ] Add webcam federation support
-- [ ] Add tests
-- [ ] Documentation
+Rollout status and gaps are tracked in GitHub issues and pull requests, not
+here. The intended rollout approach:
 
-### Phase 2: Pilot Program
-- [ ] Find volunteer airport operator
-- [ ] Set up first federated airport
-- [ ] Monitor for issues
-- [ ] Refine based on feedback
+### Pilot Program
+- Find a volunteer airport operator
+- Set up the first federated airport
+- Monitor for issues
+- Refine based on feedback
 
-### Phase 3: Community Launch
-- [ ] Announce federation capability
-- [ ] Create onboarding workflow
-- [ ] Build contributor dashboard
-- [ ] Marketing/outreach
+### Community Launch
+- Announce the federation capability
+- Create an onboarding workflow
+- Build a contributor dashboard
+- Marketing and outreach
 
 ## Success Metrics
 
@@ -562,4 +432,4 @@ if (isset($webcam['type']) && $webcam['type'] === 'aviationwx_api') {
 
 ## Conclusion
 
-Federation transforms AviationWX from a centralized platform into a **decentralized network**. This empowers airport operators while expanding coverage for pilots. The architecture is robust, secure, and scales naturally with community growth.
+Federation transforms AviationWX from a centralized platform into a **decentralized network**. This empowers airport operators while expanding coverage for pilots. The architecture is secure and scales naturally with community growth.
