@@ -1928,6 +1928,50 @@ When `config.public_api.enabled` is true, the Public API and weather history fea
 
 **Nginx:** On **api.aviationwx.org**, `/api/v1/` redirects must target the same host and path prefix as this value. CD installs **`docker/nginx-prod.conf`** from the repository (see `docker/docker-compose.prod.yml`). Any manual nginx overlay must preserve **`embed.aviationwx.org`** on-host Public API v1 routing (rewrite + `/v1/` → `api/v1/router.php`) so cross-origin `fetch()` to `/api/v1` on the embed host does not hit an off-host redirect before CORS. Deploy runs **`scripts/verify-embed-nginx-conf.php`** in the **`web` container** after image build (not on the bare host). CI covers the same rules via **`tests/Unit/NginxEmbedVhostConfigTest.php`**.
 
+### Partner API keys
+
+`config.public_api.partner_keys` is where you hand out partner API keys. A valid key moves the caller to the partner tier: partner rate limits (next section) and partner-only features. Today that means custom `width=`/`height=` transforms on the webcam image endpoint; anonymous callers get the precomputed `size=` variants instead.
+
+The map keys are the API key strings. The config validator requires the `ak_live_` or `ak_test_` prefix. Each value:
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `name` | Yes | Who holds the key. Non-empty string |
+| `contact` | No | How to reach them (email, handle) |
+| `enabled` | No | Only the boolean `true` counts as valid. A missing or `false` entry is rejected at request time |
+| `created` | No | String, ideally a date |
+| `notes` | No | Free-form string |
+
+Clients send the key in the `X-API-Key` header (preferred) or as the `api_key` query parameter. The rules:
+
+- No key: anonymous tier.
+- Unknown key, or a key whose `enabled` is not `true`: `401 INVALID_API_KEY`. A request that carries a key is never downgraded to anonymous.
+- Valid, enabled key: partner tier, rate limited per key.
+
+To disable a partner, flip `enabled` to `false` or remove the entry.
+
+Example:
+
+```json
+{
+  "config": {
+    "public_api": {
+      "partner_keys": {
+        "ak_live_example1234567890abcd": {
+          "name": "Example Partner",
+          "contact": "developer@example.com",
+          "enabled": true,
+          "created": "2024-01-01",
+          "notes": "Replace with a real key"
+        }
+      }
+    }
+  }
+}
+```
+
+Validation lives in `validatePublicApiConfig()` in [`lib/config.php`](../lib/config.php). Example shape: [`config/airports.json.example`](../config/airports.json.example) under `config.public_api.partner_keys`.
+
 ### Rate limits
 
 Anonymous and partner tiers use `config.public_api.rate_limits` with `requests_per_minute`, `requests_per_hour`, and `requests_per_day` per tier. **Numeric defaults are not listed here** so documentation does not drift from code.
