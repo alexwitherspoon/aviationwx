@@ -11,7 +11,15 @@
  * These tests help detect when external services change their URL structure
  * or when links break, so we can update them proactively.
  * 
- * Note: These tests are non-blocking as external services can be flaky.
+ * External services are flaky, so CI tolerates transient failures. airnav.com
+ * sits behind Cloudflare and occasionally returns a 5xx, or rate-limits and
+ * blocks HEAD requests with 429 and 403, for a few minutes at a time. A hard
+ * failure on those responses failed the QA gate for a blip outside our
+ * control, so in CI (CI env set) those statuses and connection errors pass
+ * with a note. 404 and other 4xx are the broken-link signal this test exists
+ * to catch, so they fail in CI too. Locally (CI unset) every bad status fails,
+ * unchanged. The weekly live-site link check is the durable signal for a
+ * genuinely dead link.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -391,8 +399,14 @@ class ExternalLinksTest extends TestCase
             ];
         }
         
-        // 4xx and 5xx are failures
+        // 4xx and 5xx are failures, except transient ones in CI (see #539).
         if ($httpCode >= 400) {
+            if ($this->isTransientInCi($httpCode)) {
+                return [
+                    'valid' => true,
+                    'message' => "HTTP $httpCode - transient error tolerated in CI"
+                ];
+            }
             return [
                 'valid' => false,
                 'message' => "HTTP $httpCode - URL not reachable or returned error"
@@ -403,6 +417,20 @@ class ExternalLinksTest extends TestCase
             'valid' => false,
             'message' => "Unexpected HTTP status: $httpCode"
         ];
+    }
+
+    /**
+     * True when CI should tolerate this HTTP status as a transient blip
+     * instead of failing the QA gate. Tolerated only when CI is set, and
+     * only for 5xx, 429, and 403; every other status >= 400 fails, in CI
+     * and locally. Backstory and rationale: class docblock, #539.
+     */
+    private function isTransientInCi(int $httpCode): bool
+    {
+        if (!getenv('CI')) {
+            return false;
+        }
+        return $httpCode >= 500 || $httpCode === 429 || $httpCode === 403;
     }
 }
 
