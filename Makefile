@@ -461,7 +461,14 @@ test-logs: ## View test container logs
 test-clean: ## Remove test containers, volumes, and cache
 	@echo "Cleaning up test environment..."
 	@docker compose -f docker/docker-compose.test.yml down -v
-	@rm -rf /tmp/aviationwx-cache-test
+	# Same www-data-owned cache problem test-up handles: the entrypoint
+	# chowns it to uid 33, so the host rm can fail. Same fallback chain.
+	@rm -rf /tmp/aviationwx-cache-test 2>/dev/null || \
+		docker run --rm -v /tmp:/host-tmp alpine rm -rf /host-tmp/aviationwx-cache-test || \
+		{ echo "❌ Cannot clean /tmp/aviationwx-cache-test (www-data-owned from a previous container run)."; \
+		  echo "   Fix: sudo rm -rf /tmp/aviationwx-cache-test" >&2; \
+		  echo "   Rootless docker? Container root maps to your host user, which cannot delete these files; retry the fallback with -u 33:33." >&2; \
+		  exit 1; }
 	@echo "✓ Test environment cleaned"
 
 # Layered test image: a thin layer on the local production build (same PHP,
