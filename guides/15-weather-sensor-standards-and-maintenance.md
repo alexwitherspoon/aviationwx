@@ -151,9 +151,9 @@ These elements determine whether published data can be trusted for aviation use:
 
 ### Locally Flexible (Convenience/Cost/Local Fit)
 These elements adapt to site conditions without affecting data validity:
-- **Mounting approach** (pole, building, tower — multiple options in Guide 03)
-- **Power solution** (grid, solar, battery — multiple approaches in Guide 05)
-- **Internet connectivity method** (wired, cellular, satellite — multiple approaches in Guide 06)
+- **Mounting approach** (pole, building, tower - multiple options in Guide 03)
+- **Power solution** (grid, solar, battery - multiple approaches in Guide 05)
+- **Internet connectivity method** (wired, cellular, satellite - multiple approaches in Guide 06)
 - **Self-hosting vs. shared network choice** (both supported per Guide 14)
 - **Installation execution details** (physical labor, local adaptation within siting constraints)
 
