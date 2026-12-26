@@ -298,6 +298,8 @@ AviationWX supports the weather station platforms below, plus METAR-only configu
 
 Davis WeatherLink intervals depend on subscription; see [WeatherLink v2 Data Permissions](https://weatherlink.github.io/v2-api/data-permissions).
 
+All weather sources for an airport live in one `weather_sources` array. The per-source examples below each show one source; the backup examples list several rows in one array.
+
 ---
 
 ## Tempest (WeatherFlow) - What We Need
@@ -325,11 +327,13 @@ Davis WeatherLink intervals depend on subscription; see [WeatherLink v2 Data Per
 ### Configuration Example
 
 ```json
-"weather_source": {
-  "type": "tempest",
-  "station_id": "149918",
-  "api_key": "your-api-token-here"
-}
+"weather_sources": [
+  {
+    "type": "tempest",
+    "station_id": "149918",
+    "api_key": "your-api-token-here"
+  }
+]
 ```
 
 ### How AviationWX reads Tempest data
@@ -378,12 +382,14 @@ Alternatively, the MAC address is printed on a label on your weather station's b
 ### Configuration Example
 
 ```json
-"weather_source": {
-  "type": "ambient",
-  "api_key": "your-api-key-here",
-  "application_key": "your-application-key-here",
-  "mac_address": "AA:BB:CC:DD:EE:FF"
-}
+"weather_sources": [
+  {
+    "type": "ambient",
+    "api_key": "your-api-key-here",
+    "application_key": "your-application-key-here",
+    "mac_address": "AA:BB:CC:DD:EE:FF"
+  }
+]
 ```
 
 ### API Documentation
@@ -394,7 +400,7 @@ Alternatively, the MAC address is printed on a label on your weather station's b
 
 ## Davis WeatherLink - What We Need
 
-This is **Path 1** from the Davis setup section above: direct polling through the WeatherLink cloud API. If you don't have a WeatherLink account and want to use the local hub instead, that's **Path 2** with the AviationWX Bridge (see **Guide 10**). If neither works, the [WiFiLogger direct upload](#wifilogger-direct-upload--fallback-path) path is the fallback.
+This is **Path 1** from the Davis setup section above: direct polling through the WeatherLink cloud API. If you don't have a WeatherLink account and want to use the local hub instead, that's **Path 2** with the AviationWX Bridge (see **Guide 10**). If neither works, the [WiFiLogger direct upload](#wifilogger-direct-upload-fallback-path) path is the fallback.
 
 Davis offers two API versions (v1 and v2) depending on your hardware.
 
@@ -458,12 +464,14 @@ Alternatively, if you have multiple stations and need to identify a specific one
 Once you have all the information, your configuration will look like this:
 
 ```json
-"weather_source": {
-  "type": "weatherlink_v2",
-  "station_id": "123456",
-  "api_key": "abc123def456...",
-  "api_secret": "xyz789..."
-}
+"weather_sources": [
+  {
+    "type": "weatherlink_v2",
+    "station_id": "123456",
+    "api_key": "abc123def456...",
+    "api_secret": "xyz789..."
+  }
+]
 ```
 
 ---
@@ -511,12 +519,14 @@ Some legacy v1 stations reject requests with an empty `pass` parameter. If Weath
 #### Example Configuration (v1)
 
 ```json
-"weather_source": {
-  "type": "weatherlink_v1",
-  "device_id": "001D0A12345678",
-  "api_token": "ABCDEF123456...",
-  "password": "optional-device-password"
-}
+"weather_sources": [
+  {
+    "type": "weatherlink_v1",
+    "device_id": "001D0A12345678",
+    "api_token": "ABCDEF123456...",
+    "password": "optional-device-password"
+  }
+]
 ```
 
 ---
@@ -561,12 +571,14 @@ The numeric `station_id` for the API is not the public widget `pid` used in embe
 ### Configuration Example
 
 ```json
-"weather_source": {
-  "type": "dyaconlive",
-  "station_id": 130114,
-  "username": "your-dyaconlive-email",
-  "password": "your-dyaconlive-password"
-}
+"weather_sources": [
+  {
+    "type": "dyaconlive",
+    "station_id": 130114,
+    "username": "your-dyaconlive-email",
+    "password": "your-dyaconlive-password"
+  }
+]
 ```
 
 ### How AviationWX reads DyaconLive data
@@ -618,12 +630,14 @@ PWSWeather station owners get **free access** to the AerisWeather API for their 
 ### Configuration Example
 
 ```json
-"weather_source": {
-  "type": "pwsweather",
-  "station_id": "KMAHANOV10",
-  "client_id": "your-aeris-client-id",
-  "client_secret": "your-aeris-client-secret"
-}
+"weather_sources": [
+  {
+    "type": "pwsweather",
+    "station_id": "KMAHANOV10",
+    "client_id": "your-aeris-client-id",
+    "client_secret": "your-aeris-client-secret"
+  }
+]
 ```
 
 ### API Documentation
@@ -677,21 +691,16 @@ If an airport has official METAR reporting, you can use that as the primary weat
 
 | Field | Description |
 |-------|-------------|
-| `metar_station` | ICAO airport code (e.g., `KSPB`) |
+| `station_id` | ICAO airport code of the METAR station (e.g., `KSPB`) |
 
 ### Configuration Example
 
-Simple (METAR as only weather source):
+METAR as the only weather source:
 
 ```json
-"metar_station": "KSPB"
-```
-
-Or explicitly declare it as primary:
-
-```json
-"weather_source": { "type": "metar" },
-"metar_station": "KSPB"
+"weather_sources": [
+  { "type": "metar", "station_id": "KSPB" }
+]
 ```
 
 ### METAR Limitations
@@ -702,19 +711,25 @@ Or explicitly declare it as primary:
 
 ### Using METAR as Backup
 
-You can combine a primary station with METAR fallback:
+You can pair a local station with METAR so the airport keeps reporting when the local source is down. Add the METAR row to the same `weather_sources` array:
 
 ```json
-"weather_source": {
-  "type": "tempest",
-  "station_id": "149918",
-  "api_key": "your-key"
-},
-"metar_station": "KSPB",
-"nearby_metar_stations": ["KVUO", "KHIO"]
+"weather_sources": [
+  {
+    "type": "tempest",
+    "station_id": "149918",
+    "api_key": "your-key"
+  },
+  {
+    "type": "metar",
+    "station_id": "KSPB",
+    "nearby_stations": ["KVUO", "KHIO"],
+    "backup": true
+  }
+]
 ```
 
-The system will try the primary first, then fall back to METAR stations in order.
+`nearby_stations` lists fallback METAR stations: when the METAR source's primary station is unavailable, the pipeline tries them in order. The `"backup": true` flag marks the row as a fallback source; see [Backup Weather Sources](#backup-weather-sources) below.
 
 ---
 
@@ -739,10 +754,12 @@ The station ID is the subdomain used on awosnet.com. For example, if your airpor
 ### Configuration Example
 
 ```json
-"weather_source": {
-  "type": "awosnet",
-  "station_id": "ks40"
-}
+"weather_sources": [
+  {
+    "type": "awosnet",
+    "station_id": "ks40"
+  }
+]
 ```
 
 ### AWOSnet Limitations
@@ -812,22 +829,25 @@ Or for a manned station:
 
 ## Backup Weather Sources
 
-For reliability, you can configure a backup weather source that activates when the primary fails:
+For reliability, add backup rows to the same `weather_sources` array and mark each one with `"backup": true`:
 
 ```json
-"weather_source": {
-  "type": "tempest",
-  "station_id": "149918",
-  "api_key": "your-primary-key"
-},
-"weather_source_backup": {
-  "type": "ambient",
-  "api_key": "backup-key",
-  "application_key": "backup-app-key"
-}
+"weather_sources": [
+  {
+    "type": "tempest",
+    "station_id": "149918",
+    "api_key": "your-primary-key"
+  },
+  {
+    "type": "ambient",
+    "api_key": "backup-key",
+    "application_key": "backup-app-key",
+    "backup": true
+  }
+]
 ```
 
-The backup activates automatically when the primary source exceeds 5× its normal refresh interval.
+Backup sources are only used when the primary sources fail or are stale. They are fetched on the same schedule as every other source, and the status page tracks backup activity separately.
 
 ---
 
@@ -861,7 +881,7 @@ We'll validate the connection, verify data quality, and add your airport to the 
 | **SynopticData** | `station_id` + permission (we have a central API key) |
 | **AWOSnet** | `station_id` (e.g., `ks40`) |
 | **Nav Canada Weather** | `station_id` (4-letter ICAO, e.g., `CYAV`), `type` (`swob_auto` or `swob_man`) |
-| **METAR Only** | `metar_station` (ICAO code) |
+| **METAR Only** | `station_id` (ICAO code) |
 
 ---
 
