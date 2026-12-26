@@ -1028,7 +1028,7 @@ $ogImage = getDefaultSocialCardImageUrl();
             
             <!-- Trust Signals -->
             <p style="margin-top: 1rem; font-size: 0.85rem; opacity: 0.85; text-align: center;">
-                Featured in Flying Magazine & General Aviation News
+                Featured in AOPA & General Aviation News
             </p>
         </div>
 
@@ -1191,10 +1191,6 @@ Best regards,
                 <!-- For CFIs -->
                 <div class="user-group-section" style="border-left-color: #0066cc;">
                     <h3 style="color: #0066cc;">📚 For CFIs & Flight Schools</h3>
-                    <p style="font-style: italic; margin-bottom: 1rem;">
-                        "CFIs love this tool - it helps teach student pilots how to make smart weather decisions." <br/>
-                        <span style="font-size: 0.9rem;">- Flying Magazine</span>
-                    </p>
                     <p><strong>Use AviationWX to demonstrate:</strong></p>
                     <ul style="margin: 0.75rem 0 0 1.5rem; line-height: 1.7; font-size: 0.95rem;">
                         <li>How to verify automated weather</li>
