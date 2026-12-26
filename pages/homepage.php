@@ -1213,7 +1213,7 @@ Best regards,
         <section style="margin-top: 4rem;">
             <h2 style="text-align: center;">Verified Data You Can Trust</h2>
             <p style="font-size: 1.05rem; line-height: 1.7; text-align: center; max-width: 900px; margin: 1rem auto; color: #555;">
-                AviationWX aggregates information from cameras, weather sensors, and METAR feeds — then validates every reading before display. Built-in safeguards include timestamp verification, physical bounds checking, multi-source correlation, staleness detection, and ML-powered anomaly analysis. If we can't confirm data is accurate and current, you see no data rather than potentially misleading information.
+                AviationWX aggregates information from cameras, weather sensors, and METAR feeds - then validates every reading before display. Built-in safeguards include timestamp verification, physical bounds checking, multi-source correlation, staleness detection, and ML-powered anomaly analysis. If we can't confirm data is accurate and current, you see no data rather than potentially misleading information.
             </p>
             <p style="text-align: center; margin-top: 1.5rem;">
                 📖 <a href="https://guides.aviationwx.org/data-validation-faq" style="color: #0066cc; font-weight: 500; font-size: 1.05rem;">Learn How Our Validation Works →</a>
