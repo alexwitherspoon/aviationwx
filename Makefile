@@ -405,9 +405,11 @@ test-up: ## Start isolated test container (port 9080, test fixtures)
 	# The container entrypoint chowns this bind mount to www-data (uid 33),
 	# so after the first run the host user cannot rm it. Fall back to a root
 	# container; if even that fails, print the manual fix instead of reusing
-	# a stale cache.
+	# a stale cache. Mount /tmp, not the cache dir itself: rm on a bind mount
+	# exits 1 (the mount point can't be removed), which trips this chain's own
+	# error path. Mount the parent, rm the subdir.
 	@rm -rf /tmp/aviationwx-cache-test 2>/dev/null || \
-		docker run --rm -v /tmp:/host-tmp alpine rm -rf /host-tmp/aviationwx-cache-test || \
+		docker run --rm -v /tmp:/host-tmp alpine:3.25.1 rm -rf /host-tmp/aviationwx-cache-test || \
 		{ echo "❌ Cannot clean /tmp/aviationwx-cache-test (www-data-owned from a previous container run)."; \
 		  echo "   Fix: sudo rm -rf /tmp/aviationwx-cache-test" >&2; \
 		  echo "   Rootless docker? Container root maps to your host user, which cannot delete these files; retry the fallback with -u 33:33." >&2; \
@@ -464,7 +466,7 @@ test-clean: ## Remove test containers, volumes, and cache
 	# Same www-data-owned cache problem test-up handles: the entrypoint
 	# chowns it to uid 33, so the host rm can fail. Same fallback chain.
 	@rm -rf /tmp/aviationwx-cache-test 2>/dev/null || \
-		docker run --rm -v /tmp:/host-tmp alpine rm -rf /host-tmp/aviationwx-cache-test || \
+		docker run --rm -v /tmp:/host-tmp alpine:3.25.1 rm -rf /host-tmp/aviationwx-cache-test || \
 		{ echo "❌ Cannot clean /tmp/aviationwx-cache-test (www-data-owned from a previous container run)."; \
 		  echo "   Fix: sudo rm -rf /tmp/aviationwx-cache-test" >&2; \
 		  echo "   Rootless docker? Container root maps to your host user, which cannot delete these files; retry the fallback with -u 33:33." >&2; \
@@ -479,7 +481,10 @@ TEST_IMAGE := aviationwx-test:layered
 
 build-test-image: ## Build local prod base + layered test image (docker/Dockerfile.test)
 	docker build -f docker/Dockerfile -t $(PROD_BASE_IMAGE) .
-	docker build -f docker/Dockerfile.test --build-arg BASE_IMAGE=$(PROD_BASE_IMAGE) -t $(TEST_IMAGE) .
+	docker build -f docker/Dockerfile.test \
+		--build-arg BASE_IMAGE=$(PROD_BASE_IMAGE) \
+		--build-arg COMPOSER_LOCK_SHA256=$$(sha256sum composer.lock | cut -d' ' -f1) \
+		-t $(TEST_IMAGE) .
 
 # test-docker runs the Unit suite only: the image has no server, so the
 # server-backed tests would skip by design. They run against the isolated
@@ -489,6 +494,22 @@ test-docker: ## Run the Unit suite in the layered test image (no server; HTTP te
 		echo "❌ $(TEST_IMAGE) not built; run 'make build-test-image' first" >&2; \
 		exit 1; \
 	}
+	# The image bakes vendor/ from composer.lock at build time. If the lock
+	# changed since, the baked vendor is stale and the suite would test the
+	# wrong dependency set. Fail instead of silently running against it.
+	@host_lock=$$(sha256sum composer.lock 2>/dev/null | cut -d' ' -f1); \
+	if [ -z "$$host_lock" ]; then \
+		echo "❌ composer.lock missing or unreadable; cannot verify the baked vendor." >&2; \
+		exit 1; \
+	fi; \
+	image_lock=$$(docker image inspect $(TEST_IMAGE) \
+		--format '{{index .Config.Labels "aviationwx.composer-lock-sha256"}}' 2>/dev/null); \
+	if [ "$$host_lock" != "$$image_lock" ]; then \
+		echo "❌ The vendor baked into $(TEST_IMAGE) does not match composer.lock." >&2; \
+		echo "   The lock changed since the image was built (or the image predates" >&2; \
+		echo "   this check). Run 'make build-test-image' to refresh it." >&2; \
+		exit 1; \
+	fi
 	docker run --rm \
 		-v "$(CURDIR)":/var/www/html \
 		-v /var/www/html/vendor \

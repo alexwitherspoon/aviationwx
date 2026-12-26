@@ -48,6 +48,13 @@ FROM ${BASE_IMAGE}
 RUN --mount=type=cache,target=/root/.cache/composer,sharing=locked \
     composer install --no-interaction --prefer-dist --optimize-autoloader --no-progress
 
+# Stamp the composer.lock hash the baked vendor was installed from so
+# `make test-docker` can detect drift and fail instead of silently testing a
+# stale dependency set. build-test-image passes the real hash; a manual build
+# without the build-arg stamps "unknown" and fails the check.
+ARG COMPOSER_LOCK_SHA256=unknown
+LABEL aviationwx.composer-lock-sha256="${COMPOSER_LOCK_SHA256}"
+
 # ssh-keygen refuses to run for a uid with no passwd entry ("No user exists
 # for uid NNNN", exit 255). The suite runs as the host user (-u), which the
 # image has never heard of. A static entry for the common first-user uid
