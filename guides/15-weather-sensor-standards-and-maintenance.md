@@ -137,6 +137,37 @@ Meeting this bar does **not** imply FAA, ICAO, or NWS endorsement. It does align
 
 ---
 
+## Standards vs. Local Flexibility
+
+Some aspects of installation and operation are centrally standardized because they affect whether data is accurate, reliable, and validatable. Other aspects are locally discretionary because they affect convenience, cost, or local fit without compromising data quality.
+
+### Centrally Standardized (Data Integrity Impact)
+These elements determine whether published data can be trusted for aviation use:
+- **Siting guidelines** that produce useful/reliable observations (Guide 02)
+- **Equipment recommendations** ensuring compatibility with validation systems (Guide 07)
+- **Configuration parameters** required for validated operation (Guides 08, 09)
+- **Sensor maintenance requirements** preserving accuracy over time (this guide)
+- **Network inclusion review** process for new sites (Guide 12)
+
+### Locally Flexible (Convenience/Cost/Local Fit)
+These elements adapt to site conditions without affecting data validity:
+- **Mounting approach** (pole, building, tower - multiple options in Guide 03)
+- **Power solution** (grid, solar, battery - multiple approaches in Guide 05)
+- **Internet connectivity method** (wired, cellular, satellite - multiple approaches in Guide 06)
+- **Self-hosting vs. shared network choice** (both supported per Guide 14)
+- **Installation execution details** (physical labor, local adaptation within siting constraints)
+
+### Collaborative Deviation Handling
+When proposing deviations from recommended designs, AviationWX engages collaboratively based on demonstrated competence and capability. Final authority on published data remains centralized to ensure consistent quality across the network. This means:
+- Competent local managers proposing justified adaptations receive collaborative engagement
+- Unproven parties may receive more guidance/oversight before autonomy is granted
+- Autonomy is earned through demonstrated performance, not assumed by position/title
+- The goal is maintaining one consistent quality check while enabling local ownership
+
+This framework reflects AviationWX's governance philosophy: proximity-based trust hierarchy (local manager > regional group > national group), relationship-based calibration rather than formal charter, and transparent standards enforcement focused on data integrity rather than bureaucratic compliance.
+
+---
+
 ## Outside the United States: where to look next
 
 Use this list as starting points, not an exhaustive map of every civil aviation authority. In every region, three layers usually appear:
