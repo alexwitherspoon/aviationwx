@@ -16,7 +16,9 @@ require_once __DIR__ . '/logger.php';
  * @param int $camIndex Camera index (0-based)
  * @param string $reason Rejection reason (e.g., 'no_exif', 'invalid_dimensions', 'too_old')
  * @param array $context Additional context for debugging
- * @return bool True if quarantined successfully, false otherwise
+ * @return bool True if quarantined successfully, false otherwise. A failed
+ * metadata log write does not change the return: the image is already out of
+ * the serving path, and the missing record is logged as an error.
  */
 function quarantineImage(string $sourceFile, string $airportId, int $camIndex, string $reason, array $context = []): bool {
     require_once __DIR__ . '/cache-paths.php';
@@ -58,16 +60,70 @@ function quarantineImage(string $sourceFile, string $airportId, int $camIndex, s
         'file_mtime' => file_exists($quarantinePath) ? filemtime($quarantinePath) : 0
     ];
     
-    file_put_contents($logPath, json_encode($logData, JSON_PRETTY_PRINT));
-    
-    aviationwx_log('info', 'quarantine: image quarantined', [
-        'airport' => $airportId,
-        'cam' => $camIndex,
-        'file' => basename($quarantinePath),
-        'reason' => $reason
-    ], 'app');
-    
+    // The image move above already succeeded: even if this write fails, the
+    // frame is out of every serving scan, so quarantine still counts as done
+    // and the return value stays true. But a missing metadata record is a
+    // loud error, not a silent info line: whoever pulls the file back out of
+    // quarantine later has nothing telling them why it was rejected.
+    //
+    // Logged at the default non-internal rate, like the other webcam write
+    // failures (quarantine dir creation, manifest write). The frame is already
+    // off the serving path, so a missing metadata record is a debug-trail gap,
+    // not a serving failure. It stays out of the internal error count so it
+    // cannot drive the health status or alert threshold on its own.
+    $encoded = json_encode($logData, JSON_PRETTY_PRINT);
+    $encodeFailed = ($encoded === false);
+    $encodeError = $encodeFailed ? json_last_error_msg() : null;
+    $writeOk = $encodeFailed ? false : @file_put_contents($logPath, $encoded);
+
+    if ($encodeFailed || $writeOk === false) {
+        // Sanitize the fields that can carry invalid UTF-8 so this entry
+        // always encodes. A dirty basename (invalid UTF-8 in the quarantined
+        // filename) would otherwise make json_encode fail inside
+        // aviationwx_log and degrade the whole line to a bare newline: the
+        // loud error going silent in exactly the case this branch exists to
+        // catch.
+        $errorContext = [
+            'airport' => quarantineLogSafeString($airportId),
+            'cam' => $camIndex,
+            'file' => quarantineLogSafeString(basename($quarantinePath)),
+            'log_path' => quarantineLogSafeString($logPath),
+            'reason' => quarantineLogSafeString($reason),
+            'note' => 'image quarantined but no metadata record exists'
+        ];
+        if ($encodeFailed) {
+            // Name the encoder failure so an operator does not chase disk or
+            // permissions when the payload itself was unencodable.
+            $errorContext['encode_error'] = $encodeError;
+        }
+        aviationwx_log('error', 'quarantine: metadata log write failed', $errorContext, 'app');
+    } else {
+        aviationwx_log('info', 'quarantine: image quarantined', [
+            'airport' => $airportId,
+            'cam' => $camIndex,
+            'file' => basename($quarantinePath),
+            'reason' => $reason
+        ], 'app');
+    }
+
     return true;
+}
+
+/**
+ * Return a version of $value that json_encode() will always accept.
+ *
+ * A quarantined filename can carry invalid UTF-8, and that basename lands
+ * in the error entry's file/log_path fields. aviationwx_log() json_encodes
+ * the whole entry, so one bad byte would turn the line into a bare newline
+ * and lose the error. Invalid bytes become U+FFFD: visible, not silent.
+ */
+function quarantineLogSafeString(string $value): string {
+    $encoded = json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($encoded === false) {
+        return '';
+    }
+    $decoded = json_decode($encoded, true);
+    return is_string($decoded) ? $decoded : '';
 }
 
 /**
