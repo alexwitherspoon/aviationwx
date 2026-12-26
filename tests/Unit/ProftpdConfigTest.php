@@ -36,6 +36,14 @@ class ProftpdConfigTest extends TestCase
             $this->markTestSkipped('proftpd binary not available in CI host');
         }
 
+        // `proftpd -t` initializes privileged runtime paths (delay table,
+        // control socket, system log), so the syntax check only works as
+        // root. Skip elsewhere instead of failing on permissions unrelated
+        // to config syntax.
+        if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+            $this->markTestSkipped('proftpd -t config check requires root');
+        }
+
         $fragDir = sys_get_temp_dir() . '/proftpd-frag-' . uniqid('', true);
         mkdir($fragDir, 0755, true);
         // Keep the main config outside the fragment dir, otherwise the rewritten

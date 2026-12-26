@@ -146,6 +146,7 @@ make restart-env # Restart and recreate containers (picks up env var changes)
 make logs        # View logs (Ctrl+C to exit)
 make shell       # Open shell in container
 make test        # Test the application
+make test-docker # PHPUnit suite in Docker, layered on the prod image (see TESTING.md)
 make validate-upload  # ProFTPD PASV/EPSV gate (see TESTING.md)
 make clean       # Remove containers and cleanup
 ```

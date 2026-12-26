@@ -66,6 +66,10 @@ docker compose up
    # Run tests if available
    make test
    
+   # No PHP or composer on the host? Run the suite in Docker,
+   # layered on the production image (see docs/TESTING.md)
+   make build-test-image && make test-docker
+   
    # Test manually
    make up
    # Visit http://localhost:8080/?airport=kspb

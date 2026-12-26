@@ -46,6 +46,8 @@ make test-ci
 
 **Real Example**: A syntax error (unmatched brace) in `process-push-webcams.php` passed `make test` locally because no tests load that script, but failed in GitHub CI which runs syntax validation on all files.
 
+**No PHP or composer on the host?** The [Layered Test Image](#layered-test-image-phpunit-suite) runs the PHPUnit suite in Docker on the production image's exact toolchain, with phpunit baked in.
+
 ## Scheduled link checks (GitHub Actions)
 
 These jobs use the network and are **not** part of `make test-ci` (unit tests stay deterministic).
@@ -141,6 +143,30 @@ make test-local
 # Smoke test the isolated environment
 make smoke-test
 ```
+
+### Layered Test Image (PHPUnit Suite)
+
+For the PHPUnit suite, the test image is a thin layer on the local production build (`docker/Dockerfile.test` on top of `docker/Dockerfile`). Same PHP, same extensions, same tools as production, plus phpunit baked into the image. No host-side composer or `vendor/` directory needed. The repo is bind-mounted at run time, so tests always run against the code in front of you.
+
+This keeps the test environment honest: a tool missing from the test image cannot hide a production failure, and a tool present only in the test image cannot invent one. The test image deliberately does not have the `exif` PHP extension, and neither does production: the pipeline uses the native reader in `lib/exif-utils.php`, so tests exercise the implementation that ships.
+
+```bash
+# Build the prod base + test layer (rebuild after Dockerfile changes)
+make build-test-image
+
+# Run the full suite in the layered image
+make test-docker
+
+# Run a subset
+make test-docker PHPUNIT_ARGS='--filter ProcessPoolTest'
+
+# Shell inside the image with the repo mounted
+make test-docker-shell
+```
+
+The Makefile targets pass `-v /var/www/html/vendor` on the `docker run` line. That matters: the repo bind mount hides the image's `vendor/`, and a fresh worktree has none. The anonymous volume re-exposes the dev vendor baked into the image, and `docker run --rm` discards it afterwards, so nothing accumulates.
+
+This complements the isolated test container above, it does not replace it: the E2E and HTTP tests still need a server to hit (`make test-up`).
 
 ### Running Both Environments Simultaneously
 

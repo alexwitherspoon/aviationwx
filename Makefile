@@ -14,7 +14,7 @@
 # docker/docker-compose.override.yml.example to it to customize.
 COMPOSE_OVERRIDE := $(if $(wildcard docker/docker-compose.override.yml),-f docker/docker-compose.override.yml,)
 
-.PHONY: help init build build-force up down down-prod restart logs shell test test-unit test-integration test-external-apis test-browser test-local test-error-detector metrics-test smoke clean config config-check config-example dev update-leaflet test-up test-down test-shell test-logs test-e2e test-clean smoke-test station-power-fetch check-builtin-aviation-links verify-wmm-coefficients update-wmm-coefficients
+.PHONY: help init build build-force build-test-image up down down-prod restart logs shell test test-unit test-integration test-external-apis test-browser test-local test-error-detector metrics-test smoke clean config config-check config-example dev update-leaflet test-up test-down test-shell test-logs test-e2e test-clean test-docker test-docker-shell smoke-test station-power-fetch check-builtin-aviation-links verify-wmm-coefficients update-wmm-coefficients
 
 help: ## Show this help message
 	@echo ''
@@ -25,7 +25,7 @@ help: ## Show this help message
 	@grep -E '^(dev|up|down|down-prod|restart|logs|shell|station-power-fetch):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
 	@echo ''
 	@echo '\033[1;33mTesting:\033[0m'
-	@grep -E '^(test|test-ci|test-unit|test-integration|test-external-apis|test-e2e|test-browser|test-local|metrics-test|smoke|smoke-test|check-builtin-aviation-links|verify-wmm-coefficients|update-wmm-coefficients):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^(test|test-ci|test-unit|test-integration|test-external-apis|test-e2e|test-browser|test-local|test-docker|test-docker-shell|metrics-test|smoke|smoke-test|check-builtin-aviation-links|verify-wmm-coefficients|update-wmm-coefficients):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 	@echo ''
 	@echo '\033[1;33mTest Environment (Isolated):\033[0m'
 	@grep -E '^(test-up|test-down|test-shell|test-logs|test-clean):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -34,7 +34,7 @@ help: ## Show this help message
 	@grep -E '^(init|config|config-check|config-example|runways-cache-reset):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 	@echo ''
 	@echo '\033[1;33mBuild & Cleanup:\033[0m'
-	@grep -E '^(build|build-force|clean|update-leaflet):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^(build|build-force|build-test-image|clean|update-leaflet):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 	@echo ''
 	@echo 'See docs/LOCAL_SETUP.md for complete setup guide'
 	@echo ''
@@ -449,6 +449,42 @@ test-clean: ## Remove test containers, volumes, and cache
 	@docker compose -f docker/docker-compose.test.yml down -v
 	@rm -rf /tmp/aviationwx-cache-test
 	@echo "✓ Test environment cleaned"
+
+# Layered test image: a thin layer on the local production build (same PHP,
+# same extensions, same tools) plus phpunit baked in. No host-side composer
+# or vendor/ needed. See docker/Dockerfile.test for the full rationale.
+PROD_BASE_IMAGE := aviationwx-prod:local
+TEST_IMAGE := aviationwx-test:layered
+
+build-test-image: ## Build local prod base + layered test image (docker/Dockerfile.test)
+	docker build -f docker/Dockerfile -t $(PROD_BASE_IMAGE) .
+	docker build -f docker/Dockerfile.test --build-arg BASE_IMAGE=$(PROD_BASE_IMAGE) -t $(TEST_IMAGE) .
+
+test-docker: ## Run the PHPUnit suite in the layered test image (needs: make build-test-image)
+	@docker image inspect $(TEST_IMAGE) >/dev/null 2>&1 || { \
+		echo "❌ $(TEST_IMAGE) not built; run 'make build-test-image' first" >&2; \
+		exit 1; \
+	}
+	docker run --rm \
+		-v "$(CURDIR)":/var/www/html \
+		-v /var/www/html/vendor \
+		-u $(shell id -u):$(shell id -g) \
+		-e APP_ENV=testing \
+		$(TEST_IMAGE) \
+		php vendor/bin/phpunit --no-coverage $(PHPUNIT_ARGS)
+
+test-docker-shell: ## Open a shell in the layered test image with the repo mounted
+	@docker image inspect $(TEST_IMAGE) >/dev/null 2>&1 || { \
+		echo "❌ $(TEST_IMAGE) not built; run 'make build-test-image' first" >&2; \
+		exit 1; \
+	}
+	docker run --rm -it \
+		-v "$(CURDIR)":/var/www/html \
+		-v /var/www/html/vendor \
+		-u $(shell id -u):$(shell id -g) \
+		-e APP_ENV=testing \
+		$(TEST_IMAGE) \
+		bash
 
 test-e2e: ## Run E2E tests with ephemeral test container (starts, tests, stops)
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

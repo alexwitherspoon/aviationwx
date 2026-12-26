@@ -1,0 +1,48 @@
+# AviationWX - layered test image
+#
+# A thin layer on top of the local production build: same PHP, same
+# extensions (gd, zip, pcntl, apcu), same tools (jq, ffmpeg). Tests run
+# against exactly what ships, so a tool that is missing or extra in the
+# test image cannot hide a production failure or invent one. The test image
+# stays exif-free like production: the pipeline uses the native reader in
+# lib/exif-utils.php, and tests should exercise that implementation.
+#
+# What this layer adds on top of production:
+#   - dev vendor (phpunit), baked in so neither host-side composer nor a
+#     host vendor/ directory is needed
+#   - ENTRYPOINT/CMD/HEALTHCHECK reset: `docker run` executes the given
+#     command directly instead of starting Apache, cron, ProFTPD, etc.
+#
+# Build (in order; see also `make build-test-image`):
+#   docker build -f docker/Dockerfile -t aviationwx-prod:local .
+#   docker build -f docker/Dockerfile.test -t aviationwx-test:layered .
+#
+# Run the suite (see also `make test-docker`):
+#   docker run --rm -v "$PWD":/var/www/html -v /var/www/html/vendor \
+#     -u "$(id -u):$(id -g)" -e APP_ENV=testing aviationwx-test:layered \
+#     php vendor/bin/phpunit --no-coverage
+#
+# Why the second -v: the repo bind mount hides the image's vendor/ (a fresh
+# worktree has none, and the prod vendor is --no-dev). The anonymous volume
+# at /var/www/html/vendor is initialized from this image on every run, so
+# the baked dev vendor is what tests see, and `docker run --rm` discards it
+# afterwards. Nothing accumulates, and the vendor always matches the image
+# the suite ran against.
+
+ARG BASE_IMAGE=aviationwx-prod:local
+FROM ${BASE_IMAGE}
+
+# Add dev dependencies (phpunit) on top of production's --no-dev vendor.
+# composer.json and composer.lock are already in /var/www/html from the
+# production build. The cache mount keeps rebuilds fast; composer install
+# runs as root and the resulting files are world-readable, so the suite can
+# run as a non-root user (-u on the docker run line).
+RUN --mount=type=cache,target=/root/.composer/cache \
+    composer install --no-interaction --prefer-dist --no-progress
+
+# Do not inherit the production entrypoint (tini + docker-entrypoint.sh:
+# Apache, cron, ProFTPD, fail2ban). Tests invoke phpunit directly.
+ENTRYPOINT []
+
+# The production healthcheck probes Apache over HTTP; nothing is serving here.
+HEALTHCHECK NONE
