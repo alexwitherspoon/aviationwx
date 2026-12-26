@@ -116,6 +116,10 @@ function quarantineImage(string $sourceFile, string $airportId, int $camIndex, s
  * in the error entry's file/log_path fields. aviationwx_log() json_encodes
  * the whole entry, so one bad byte would turn the line into a bare newline
  * and lose the error. Invalid bytes become U+FFFD: visible, not silent.
+ *
+ * @param string $value Raw string; may carry invalid UTF-8
+ * @return string Encodable string. Invalid bytes become U+FFFD, or '' if
+ *         the value cannot be encoded at all.
  */
 function quarantineLogSafeString(string $value): string {
     $encoded = json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE);
