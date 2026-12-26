@@ -32,7 +32,10 @@ class WebcamQuarantineTest extends TestCase
 
     protected function tearDown(): void
     {
-        $this->rmrf(getWebcamQuarantineDir($this->airport, 0));
+        // getWebcamQuarantineDir() appends /<cam>, so removing only that
+        // leaf orphans the airport-level directory. Remove the airport
+        // directory itself so each run leaves no empty parent behind.
+        $this->rmrf(dirname(getWebcamQuarantineDir($this->airport, 0)));
         $this->rmrf($this->sourceDir);
         parent::tearDown();
     }
@@ -253,7 +256,11 @@ class WebcamQuarantineTest extends TestCase
             quarantineLogSafeString($dirtyAirport)
         );
 
-        $this->rmrf($quarantineDir);
+        // Remove the airport-level directory, not just the /<cam> leaf. The
+        // orphaned parent would carry this test's raw invalid UTF-8 byte, and
+        // a directory name the runner cannot lstat fails the post-step file
+        // hash and the whole job.
+        $this->rmrf(dirname($quarantineDir));
 
         $this->assertTrue($ok, 'the image moved out of the serving path, so quarantine succeeds');
         $this->assertFileDoesNotExist($source, 'the source file must leave its original location');
