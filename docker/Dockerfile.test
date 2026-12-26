@@ -19,7 +19,9 @@
 #
 # Build (in order; see also `make build-test-image`):
 #   docker build -f docker/Dockerfile -t aviationwx-prod:local .
-#   docker build -f docker/Dockerfile.test -t aviationwx-test:layered .
+#   docker build -f docker/Dockerfile.test \
+#     --build-arg COMPOSER_LOCK_SHA256=$(sha256sum composer.lock | cut -d' ' -f1) \
+#     -t aviationwx-test:layered .
 #
 # Run the suite (see also `make test-docker`):
 #   docker run --rm -v "$PWD":/var/www/html -v /var/www/html/vendor \

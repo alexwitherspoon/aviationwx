@@ -481,9 +481,15 @@ TEST_IMAGE := aviationwx-test:layered
 
 build-test-image: ## Build local prod base + layered test image (docker/Dockerfile.test)
 	docker build -f docker/Dockerfile -t $(PROD_BASE_IMAGE) .
+	@h=$$(sha256sum composer.lock 2>/dev/null | cut -d' ' -f1); \
+	if [ -z "$$h" ]; then \
+		echo "❌ cannot hash composer.lock; the test image would get an empty" >&2; \
+		echo "   label and fail test-docker. Check that composer.lock exists." >&2; \
+		exit 1; \
+	fi; \
 	docker build -f docker/Dockerfile.test \
 		--build-arg BASE_IMAGE=$(PROD_BASE_IMAGE) \
-		--build-arg COMPOSER_LOCK_SHA256=$$(sha256sum composer.lock | cut -d' ' -f1) \
+		--build-arg COMPOSER_LOCK_SHA256=$$h \
 		-t $(TEST_IMAGE) .
 
 # test-docker runs the Unit suite only: the image has no server, so the
