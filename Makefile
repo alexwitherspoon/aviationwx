@@ -409,7 +409,9 @@ test-up: ## Start isolated test container (port 9080, test fixtures)
 	@rm -rf /tmp/aviationwx-cache-test 2>/dev/null || \
 		docker run --rm -v /tmp:/host-tmp alpine rm -rf /host-tmp/aviationwx-cache-test || \
 		{ echo "❌ Cannot clean /tmp/aviationwx-cache-test (www-data-owned from a previous container run)."; \
-		  echo "   Fix: sudo rm -rf /tmp/aviationwx-cache-test" >&2; exit 1; }
+		  echo "   Fix: sudo rm -rf /tmp/aviationwx-cache-test" >&2; \
+		  echo "   Rootless docker? Container root maps to your host user, which cannot delete these files; retry the fallback with -u 33:33." >&2; \
+		  exit 1; }
 	@mkdir -p /tmp/aviationwx-cache-test
 	@test -f vendor/bin/phpunit || (echo "❌ vendor/bin/phpunit missing; run 'composer install' first" >&2; exit 1)
 	@docker compose -f docker/docker-compose.test.yml build

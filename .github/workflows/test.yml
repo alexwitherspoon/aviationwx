@@ -507,7 +507,17 @@ jobs:
           grep -q "openssh-server" docker/Dockerfile || (echo "❌ openssh-server not found in Dockerfile (required for SFTP)" && exit 1)
           grep -q "certbot" docker/Dockerfile || (echo "⚠️  certbot not found in Dockerfile (required for FTPS)" || true)
           grep -q "logrotate" docker/Dockerfile || (echo "⚠️  logrotate not found in Dockerfile (recommended for FTP/SFTP logs)" || true)
-          
+
+          # Layered test image: CI does not build it, but a broken
+          # docker/Dockerfile.test should fail here instead of at the next
+          # local build (make build-test-image).
+          if [ ! -f "docker/Dockerfile.test" ]; then
+            echo "❌ docker/Dockerfile.test missing (make build-test-image needs it)"
+            exit 1
+          fi
+          grep -q "ARG BASE_IMAGE=aviationwx-prod:local" docker/Dockerfile.test || (echo "❌ Dockerfile.test must default to the local prod base (ARG BASE_IMAGE=aviationwx-prod:local)" && exit 1)
+          grep -q "composer install" docker/Dockerfile.test || (echo "❌ Dockerfile.test must bake dev vendor via composer install (the test image needs phpunit)" && exit 1)
+
           echo "✓ Dockerfile checks passed"
       
       - name: Check docker-compose files
