@@ -288,7 +288,7 @@ Each model has distinct processes, funding paths, friction patterns, and value p
 
 Typical timeline: ~2 weeks from permission to live site across all models. Process includes discovery/discussion, equipment recommendation, installation approach decision (DIY/volunteer/kit), pre-live documentation, data validation, go-live activation.
 
-Discovery channels ranking: Partnerships (pilot associations + state entities) hardest to broker but highest impact > word of mouth/pilot groups > outbound outreach > social media (Facebook). Visibility/distribution work (ForeFlight/Windy integration) serves hardest-to-broker partnership category establishing platform credibility.
+Discovery channels ranking: Partnerships (pilot associations + state entities) hardest to broker but highest impact > word of mouth/pilot groups > outbound outreach > social media (Facebook). Visibility/distribution work through established aviation platforms serves hardest-to-broker partnership category establishing platform credibility.
 
 Not every airport viable prospect. Privacy objections challenge value proposition itself (philosophical disagreement about monitoring); cold outreach resistance challenges entry mechanism (same airport might accept via warm introduction/referral/partnership channel). Both realities argue prioritizing organic/discovery channels and partnership pathways over high-volume cold outreach.
 
