@@ -1025,6 +1025,11 @@ $ogImage = getDefaultSocialCardImageUrl();
                 <a href="#for-airport-owners" class="btn-primary" style="font-size: 1.05rem; padding: 0.85rem 2rem;">Add Your Airport</a>
                 <a href="https://airports.aviationwx.org" class="btn-secondary" style="font-size: 1.05rem; padding: 0.85rem 2rem;">Browse Live Dashboards</a>
             </div>
+            
+            <!-- Trust Signals -->
+            <p style="margin-top: 1rem; font-size: 0.85rem; opacity: 0.85; text-align: center;">
+                Featured in AOPA & General Aviation News
+            </p>
         </div>
 
         <!-- Why Data Quality Matters -->
@@ -1186,10 +1191,6 @@ Best regards,
                 <!-- For CFIs -->
                 <div class="user-group-section" style="border-left-color: #0066cc;">
                     <h3 style="color: #0066cc;">📚 For CFIs & Flight Schools</h3>
-                    <p style="font-style: italic; margin-bottom: 1rem;">
-                        "CFIs love this tool - it helps teach student pilots how to make smart weather decisions." <br/>
-                        <span style="font-size: 0.9rem;">- Flying Magazine</span>
-                    </p>
                     <p><strong>Use AviationWX to demonstrate:</strong></p>
                     <ul style="margin: 0.75rem 0 0 1.5rem; line-height: 1.7; font-size: 0.95rem;">
                         <li>How to verify automated weather</li>
@@ -1204,46 +1205,19 @@ Best regards,
             </div>
         </section>
 
-        <!-- Data Quality & Verification -->
+        <!-- Data Quality & Verification (Simplified) -->
         <section style="margin-top: 4rem;">
             <h2 style="text-align: center;">Verified Data You Can Trust</h2>
-            <p style="font-size: 1.05rem; text-align: center; margin-bottom: 2rem; color: #555;">Built-in quality checks that commercial systems often skip</p>
-            
-            <div class="features" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));">
-                <div class="feature-card">
-                    <h3>🔍 Timestamp Validation</h3>
-                    <p>Rejects stale data from delayed uploads or stuck sensors. Shows data age clearly.</p>
-                </div>
-                
-                <div class="feature-card">
-                    <h3>📸 Camera Quality Checks</h3>
-                    <p>Detects incomplete uploads, corrupt images, and error frames before display.</p>
-                </div>
-                
-                <div class="feature-card">
-                    <h3>🌡️ Sensor Verification</h3>
-                    <p>Confirms weather station connectivity and validates reasonable sensor values.</p>
-                </div>
-                
-                <div class="feature-card">
-                    <h3>⏱️ Staleness Detection</h3>
-                    <p>Warns when information is outdated instead of silently showing old data.</p>
-                </div>
-                
-                <div class="feature-card">
-                    <h3>🔄 Multi-Source Comparison</h3>
-                    <p>Cross-checks METAR, local sensors, and cameras for consistency.</p>
-                </div>
-                
-                <div class="feature-card">
-                    <h3>🔓 Transparent Failures</h3>
-                    <p>When data fails checks, we show it clearly instead of hiding problems.</p>
-                </div>
-            </div>
+            <p style="font-size: 1.05rem; line-height: 1.7; text-align: center; max-width: 900px; margin: 1rem auto; color: #555;">
+                AviationWX aggregates information from cameras, weather sensors, and METAR feeds - then validates every reading before display. Built-in safeguards include timestamp verification, physical bounds checking, multi-source correlation, staleness detection, and ML-powered anomaly analysis. If we can't confirm data is accurate and current, you see no data rather than potentially misleading information.
+            </p>
+            <p style="text-align: center; margin-top: 1.5rem;">
+                📖 <a href="https://guides.aviationwx.org/faq-data-validation" style="color: #0066cc; font-weight: 500; font-size: 1.05rem;">Learn How Our Validation Works →</a>
+            </p>
             
             <div class="highlight-box" style="border-left-color: #0066cc; background: #f0f8ff; margin-top: 2rem;">
                 <p><strong>Why This Matters:</strong></p>
-                <p>Bad data leads to bad decisions. Our open-source approach means the community can audit, improve, and trust the verification logic. Transparency helps pilots make informed decisions.</p>
+                <p>Bad data leads to bad decisions. When validation fails, showing gaps respects pilot intelligence enough to say "we don't know" rather than guessing. False precision is dangerous. Gaps are honest.</p>
             </div>
         </section>
 
@@ -1605,6 +1579,9 @@ Best regards,
                 <h3 style="color: #28a745; margin-top: 0;">Support the Project (Optional)</h3>
                 <p>
                     If you'd like to support this project financially, that's wonderful and greatly appreciated! However, <strong>donations are completely optional</strong> - AviationWX will always remain free to use for everyone in the aviation community.
+                </p>
+                <p style="margin-top: 1rem; color: #666; font-size: 0.95rem;">
+                    <em>Bare metal hosting with fixed costs keeps expenses predictable. Commercial contracts and contributions currently cover operational costs. Free for pilots, non-profits, and public benefit organizations.</em>
                 </p>
                 <p style="margin-top: 1rem;">
                     Donations help cover hosting costs for all airport dashboards, server infrastructure for weather data processing, ongoing development of new features and equipment support, and maintenance and data integrity improvements.
