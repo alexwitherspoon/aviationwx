@@ -57,6 +57,13 @@ These pages support the numbered install path. They are not required reading bef
 
 ---
 
+## FAQ & Platform Understanding
+Accessible synthesis for pilots, evaluators, grant reviewers, and curious minds. Not part of the installation sequence.
+
+- [Data Validation & Platform Reliability: Common Questions Answered](faq-data-validation.md) *(How we ensure accuracy, governance model, community participation, sustainability)*
+
+---
+
 ## What AviationWX is (plain language)
 AviationWX provides a clean, fast dashboard for each airport that focuses on the most practical "right now" information:
 - one or more still-image views (updated every 1-15 minutes)
