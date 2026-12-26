@@ -383,6 +383,11 @@ class PullAcquisitionStrategy extends BaseAcquisitionStrategy
      * (see api/v1/router.php). Federated fetches used to target
      * /api/v1/webcams/{id}/{cam}/latest, which matches no route on the
      * peer and 404s on every attempt (#545).
+     *
+     * @param string $baseUrl   Peer base URL; a trailing slash is trimmed
+     * @param string $airportId Local airport ID; federation assumes the peer hosts the same ID
+     * @param int    $camIndex  Camera position in the airport's webcam list
+     * @return string Full image URL with no trailing-slash double
      */
     public static function buildFederatedWebcamUrl(string $baseUrl, string $airportId, int $camIndex): string
     {
