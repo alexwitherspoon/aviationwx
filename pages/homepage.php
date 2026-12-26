@@ -1216,7 +1216,7 @@ Best regards,
                 AviationWX aggregates information from cameras, weather sensors, and METAR feeds — then validates every reading before display. Built-in safeguards include timestamp verification, physical bounds checking, multi-source correlation, staleness detection, and ML-powered anomaly analysis. If we can't confirm data is accurate and current, you see no data rather than potentially misleading information.
             </p>
             <p style="text-align: center; margin-top: 1.5rem;">
-                📖 <a href="https://guides.aviationwx.org/17-data-validation-faq" style="color: #0066cc; font-weight: 500; font-size: 1.05rem;">Learn How Our Validation Works →</a>
+                📖 <a href="https://guides.aviationwx.org/data-validation-faq" style="color: #0066cc; font-weight: 500; font-size: 1.05rem;">Learn How Our Validation Works →</a>
             </p>
             
             <div class="highlight-box" style="border-left-color: #0066cc; background: #f0f8ff; margin-top: 2rem;">
