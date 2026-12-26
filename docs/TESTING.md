@@ -46,7 +46,7 @@ make test-ci
 
 **Real Example**: A syntax error (unmatched brace) in `process-push-webcams.php` passed `make test` locally because no tests load that script, but failed in GitHub CI which runs syntax validation on all files.
 
-**No PHP or composer on the host?** The [Layered Test Image](#layered-test-image-phpunit-suite) runs the PHPUnit suite in Docker on the production image's exact toolchain, with phpunit baked in.
+**No PHP or composer on the host?** The [Layered Test Image](#layered-test-image-phpunit-suite) runs the PHPUnit Unit suite in Docker on the production image's exact toolchain, with phpunit baked in.
 
 ## Scheduled link checks (GitHub Actions)
 
@@ -151,10 +151,10 @@ For the PHPUnit suite, the test image is a thin layer on the local production bu
 This keeps the test environment honest: a tool missing from the test image cannot hide a production failure, and a tool present only in the test image cannot invent one. The test image deliberately does not have the `exif` PHP extension, and neither does production: the pipeline uses the native reader in `lib/exif-utils.php`, so tests exercise the implementation that ships.
 
 ```bash
-# Build the prod base + test layer (rebuild after Dockerfile changes)
+# Build the prod base + test layer (rebuild after Dockerfile or composer.lock changes)
 make build-test-image
 
-# Run the full suite in the layered image
+# Run the Unit suite in the layered image
 make test-docker
 
 # Run a subset
@@ -162,11 +162,18 @@ make test-docker PHPUNIT_ARGS='--filter ProcessPoolTest'
 
 # Shell inside the image with the repo mounted
 make test-docker-shell
+
+# Run the server-backed tests against the isolated stack
+make test-docker-http
 ```
 
 The Makefile targets pass `-v /var/www/html/vendor` on the `docker run` line. That matters: the repo bind mount hides the image's `vendor/`, and a fresh worktree has none. The anonymous volume re-exposes the dev vendor baked into the image, and `docker run --rm` discards it afterwards, so nothing accumulates.
 
-This complements the isolated test container above, it does not replace it: the E2E and HTTP tests still need a server to hit (`make test-up`).
+The image has no HTTP server, so `make test-docker` runs the Unit suite. The server-backed tests run via `make test-docker-http`: it brings up the isolated stack and runs CI's native-HTTP test set (the same four files CI runs) in-container as www-data, the same pattern CI's native-HTTP step uses (www-data owns the cache, `127.0.0.1` passes the internal-endpoint local-access checks, and the cache path ends in `/cache` as the assertions expect). That target needs the host `vendor/`, like every other stack target. Running the full Integration suite against the stack still has failures: rate-limit budget under full-suite load, and fixture-dependent page assertions. Greening those is a follow-up.
+
+A handful of Unit tests still skip in the image, and every one is environmental: root-only chroot-repair checks, deploy artifacts (the version file), external network lookups, date-window and APCu-config guards, and one HTTP-dependent test that lives in tests/Unit. They pass wherever the prerequisite exists. The SSH key tests need a passwd entry for the run uid, so the image bakes one in for uid 1000; hosts on other uids still skip there, with no regression.
+
+This complements the isolated test container above, it does not replace it: the E2E tests still need a server to hit (`make test-e2e`).
 
 ### Running Both Environments Simultaneously
 
@@ -670,7 +677,7 @@ Credentials come from `config.upload_health_probe.ftps` when set; otherwise the 
 
 The gate also checks PASV IPv4 against `/var/lib/aviationwx/upload-endpoints.json` when present. Run `php scripts/refresh-upload-endpoints.php` after `sync-push-config.php` if the cache is missing.
 
-Unit tests: `tests/Unit/ProftpdAuthTest.php`, `tests/Unit/ProftpdConfigTest.php` (syntax check when `proftpd` is installed on the host).
+Unit tests: `tests/Unit/ProftpdAuthTest.php`, `tests/Unit/ProftpdConfigTest.php` (syntax check runs unprivileged; skips when `proftpd` is not installed).
 
 ## Related Documentation
 

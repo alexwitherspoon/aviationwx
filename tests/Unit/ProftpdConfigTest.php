@@ -36,14 +36,6 @@ class ProftpdConfigTest extends TestCase
             $this->markTestSkipped('proftpd binary not available in CI host');
         }
 
-        // `proftpd -t` initializes privileged runtime paths (delay table,
-        // control socket, system log), so the syntax check only works as
-        // root. Skip elsewhere instead of failing on permissions unrelated
-        // to config syntax.
-        if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
-            $this->markTestSkipped('proftpd -t config check requires root');
-        }
-
         $fragDir = sys_get_temp_dir() . '/proftpd-frag-' . uniqid('', true);
         mkdir($fragDir, 0755, true);
         // Keep the main config outside the fragment dir, otherwise the rewritten
@@ -54,6 +46,8 @@ class ProftpdConfigTest extends TestCase
             @unlink($fragDir . '/runtime.conf');
             @unlink($fragDir . '/masquerade.conf');
             @unlink($fragDir . '/tls.conf');
+            @unlink($fragDir . '/proftpd.log');
+            @unlink($fragDir . '/proftpd.delay');
             @rmdir($fragDir);
             @unlink($testConf);
         });
@@ -71,6 +65,14 @@ class ProftpdConfigTest extends TestCase
 
         $base = file_get_contents($configPath);
         $base = str_replace('/etc/proftpd/conf.d/*.conf', $fragDir . '/*.conf', $base);
+        // `proftpd -t` touches privileged runtime paths. As non-root the
+        // system log open is fatal; the delay table and controls engine only
+        // warn. Redirect the log, point the delay table at the temp dir, and
+        // disable the controls engine to keep the check quiet and unprivileged.
+        $base = str_replace('/var/log/proftpd.log', $fragDir . '/proftpd.log', $base);
+        $base .= "\n# Test-only overrides: keep runtime state out of root-only paths.\n";
+        $base .= 'DelayTable                      ' . $fragDir . "/proftpd.delay\n";
+        $base .= 'ControlsEngine                  off' . "\n";
         file_put_contents($testConf, $base);
 
         exec('proftpd -t -c ' . escapeshellarg($testConf) . ' 2>&1', $output, $returnCode);
