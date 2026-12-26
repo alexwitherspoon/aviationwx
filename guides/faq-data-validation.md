@@ -1,8 +1,5 @@
 # Data Validation & Platform Reliability: Common Questions Answered
 
-**Last Updated:** 2026-12-25  
-**Status:** Draft for Review
-
 ---
 
 ## About This Guide
@@ -105,7 +102,7 @@ The same inference pass validates data fitness for pilots AND diagnoses equipmen
 
 Important boundary: We document methodology transparently but retain implementation details internally. The ML model's existence and purpose are public knowledge; specific algorithms/training data remain proprietary. This balances openness with practical competitive considerations.
 
-### Why cross-brand compatibility matters
+### Why cross-brand compatibility matters?
 
 Cross-brand support isn't about feature parity - it's about **reach**. Many airports arrive with nothing. Some have existing gear (single camera, weather station) requiring assessment before acceptance. Municipal airports may have AWOS/ASOS where AviationWX adds secondary sensors for higher refresh rates.
 
@@ -118,7 +115,7 @@ Without cross-brand capability, deployment would be limited to airports willing/
 
 It also future-proofs installations. Airports aren't locked into single vendors. Equipment can be replaced/upgraded over time without rebuilding entire validation architecture.
 
-### How camera validation differs from sensor validation
+### How camera validation differs from sensor validation?
 
 Same philosophy, different mechanics:
 
@@ -467,12 +464,12 @@ Support model currently relies on Alex's personal detection + relationship-based
 | Timestamp integrity | SAFETY_CRITICAL_CALCULATIONS.md | Guide 08 (Camera Configuration) |
 | Sensor validation | ARCHITECTURE.md, DATA_FLOW.md | Guide 09 (Weather Station Config), Guide 15 (Sensor Standards) |
 | Fail-closed philosophy | SAFETY_CRITICAL_CALCULATIONS.md | Guide 13 (Using Dashboard) |
-| Governance model | Positioning & Messaging Guide | All guides (contextual) |
-| Community personas | Interview captures (Q9) | Guide 12 (Submit New Airport) |
+| Governance model | Guide 15 (Standards vs. Local Flexibility section) | All guides (contextual) |
+| Community personas | CONTRIBUTING.md, GitHub Discussions | Guide 12 (Submit New Airport) |
 | Sustainability model | DEPLOYMENT.md | Guide 14 (Self-Hosting) |
-| Competitive landscape | Positioning & Messaging Guide | N/A |
-| Failure modes | OPERATIONS.md, GitHub docs | Guide 15 (Sensor Standards) |
-| Data provenance | Internal retention policy | SAFETY_CRITICAL_CALCULATIONS.md |
+| Competitive landscape | README.md (project overview), Flying Magazine article | N/A |
+| Failure modes | OPERATIONS.md, DATA_FLOW.md | Guide 15 (Sensor Standards) |
+| Data provenance | SAFETY_CRITICAL_CALCULATIONS.md, DATA_FLOW.md | SAFETY_CRITICAL_CALCULATIONS.md |
 
 ---
 
