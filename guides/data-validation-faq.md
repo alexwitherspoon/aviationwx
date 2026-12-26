@@ -1,6 +1,6 @@
 # Data Validation & Platform Reliability: Common Questions Answered
 
-**Status:** Draft — Full content coming soon  
+**Status:** Draft - Full content coming soon  
 **Last Updated:** 2026-12-25
 
 ---
