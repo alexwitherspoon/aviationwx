@@ -60,7 +60,7 @@ These pages support the numbered install path. They are not required reading bef
 ## FAQ & Platform Understanding
 Accessible synthesis for pilots, evaluators, grant reviewers, and curious minds. Not part of the installation sequence.
 
-- [Data Validation & Platform Reliability: Common Questions Answered](data-validation-faq.md) *(How we ensure accuracy, governance model, community participation, sustainability)*
+- [Data Validation & Platform Reliability: Common Questions Answered](faq-data-validation.md) *(How we ensure accuracy, governance model, community participation, sustainability)*
 
 ---
 
