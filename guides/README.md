@@ -2,7 +2,7 @@
 
 These guides help airport sponsors, volunteers, pilots, and community groups set up **weather and runway observations** (cameras + weather stations) and publish them through AviationWX.
 
-They are written to be approachable for non-technical readers, while still giving enough detail to do safe, reliable installs.
+They are written to be approachable for non-technical readers, while still giving enough detail to do safe, reliable installs. Every installation contributes to AviationWX's core mission: gathering raw sensor data and bridging gaps to make it aviation-ready, aviation-safe, and reliable for pilot decision-making. The procedures here translate that philosophy into practical steps toward safer go/no-go decisions through honest, validated, site-specific operational awareness.
 
 A working example dashboard:
 - https://kspb.aviationwx.org
