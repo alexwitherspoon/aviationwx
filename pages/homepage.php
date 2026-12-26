@@ -1028,7 +1028,7 @@ $ogImage = getDefaultSocialCardImageUrl();
             
             <!-- Trust Signals -->
             <p style="margin-top: 1rem; font-size: 0.85rem; opacity: 0.85; text-align: center;">
-                Visual data partner of ForeFlight · Featured in Flying Magazine & General Aviation News
+                Featured in Flying Magazine & General Aviation News
             </p>
         </div>
 
