@@ -907,10 +907,11 @@ function generatorVariantHeightAsWritten(int $height, ?int $sourceWidth, ?int $s
  * on-the-fly transform. Resolves the frame the image endpoint actually
  * serves first, then asks what variants exist for it: that frame's manifest
  * when it has one, otherwise the configured variant heights predicted from
- * the served frame's own dimensions. When no candidate stays under the cap,
- * the smallest one wins: an oversized card still renders, a dead URL does
- * not. Returns null when nothing usable is found, including a manifest
- * that lists no variants; callers fall back to the brand image.
+ * the served frame's own dimensions and narrowed to the variants actually on
+ * disk. When no candidate stays under the cap, the smallest one wins: an
+ * oversized card still renders, a dead URL does not. Returns null when
+ * nothing usable is found, including a manifest that lists no variants;
+ * callers fall back to the brand image.
  *
  * @param string $airportId Airport identifier
  * @param int $camIndex Camera index (0-based)
@@ -1001,6 +1002,29 @@ function buildSocialCardImageUrl(string $airportId, int $camIndex, int $maxEdge 
             },
             $candidateHeights
         )));
+
+        // A guess still has to name a file that exists. The image endpoint
+        // gates a size= response on file_exists (getImagePathForSize), so a
+        // predicted height with no variant on disk 400s. Keep only the
+        // candidates whose jpg variant is present, and fail closed when none
+        // are: a brand-image card beats a dead og:image. The normal promotion
+        // window renames variants into place before the symlink moves, so
+        // this only bites on a half-finished frame or an orphaned original.
+        $candidateHeights = array_values(array_filter(
+            $candidateHeights,
+            function ($height) use ($airportId, $camIndex, $served) {
+                return file_exists(getWebcamVariantPath(
+                    $airportId,
+                    $camIndex,
+                    $served['timestamp'],
+                    (int)$height,
+                    'jpg'
+                ));
+            }
+        ));
+        if ($candidateHeights === []) {
+            return null;
+        }
     }
 
     $chosen = pickSocialCardVariantHeight($candidateHeights, $sourceWidth, $sourceHeight, $maxEdge);
