@@ -536,9 +536,11 @@ class SeoUtilsTest extends TestCase
 
         // Private airport id: a shared id could carry webcam state
         // seeded by another test in the suite. Seed two 1920x1080
-        // cameras with no manifests: the 1080 candidate renders 1920
-        // wide, over the cap, and 720 renders 1280 wide and wins.
-        seedMockWebcamData(['seoog_schema'], 2, 1920, 1080);
+        // cameras with their real variant files on disk and no
+        // manifests: the 1080 candidate renders 1920 wide, over the cap,
+        // and 720 renders 1280 wide and wins.
+        $this->seedFrameWithVariants('seoog_schema', 1920, 1080, null, 0);
+        $this->seedFrameWithVariants('seoog_schema', 1920, 1080, null, 1);
 
         try {
             $schema = generateAirportSchema($airport, 'seoog_schema');
@@ -572,11 +574,11 @@ class SeoUtilsTest extends TestCase
     public function testBuildSocialCardImageUrl_FixtureAirport()
     {
         // Private airport id: a shared id could carry webcam state seeded
-        // by another test in the suite. Seed a 1920x1080 original with no
-        // manifest: the 1080 candidate renders 1920 wide, over the cap,
-        // and 720 renders 1280 wide and wins.
+        // by another test in the suite. Seed a 1920x1080 original with its
+        // variant files on disk and no manifest: the 1080 candidate renders
+        // 1920 wide, over the cap, and 720 renders 1280 wide and wins.
         $airportId = 'seoog_fixture';
-        seedMockWebcamData([$airportId], 1, 1920, 1080);
+        $this->seedFrameWithVariants($airportId, 1920, 1080);
 
         try {
             $url = buildSocialCardImageUrl($airportId, 0);
@@ -612,7 +614,55 @@ class SeoUtilsTest extends TestCase
         }
         @apcu_delete("webcam_meta_{$airportId}_0");
         @apcu_delete("webcam_variant_manifest_scan:{$airportId}:0");
-        @apcu_delete("webcam_fallback_dims:{$airportId}:0");
+    }
+
+    /**
+     * Seed a servable frame with the variant files the generator would write
+     * for it: the original plus a jpg at each configured height at or below
+     * the source, each normalized to the height it is written at. No manifest
+     * is written, so buildSocialCardImageUrl() takes the predict path. This
+     * models a fully-promoted frame minus its manifest, which is the state
+     * the predict path is trusted to handle.
+     */
+    private function seedFrameWithVariants(string $airportId, int $width, int $height, ?int $timestamp = null, int $camIndex = 0): void
+    {
+        require_once __DIR__ . '/../../lib/cache-paths.php';
+        require_once __DIR__ . '/../../lib/mock-webcam.php';
+        require_once __DIR__ . '/../../lib/webcam-metadata.php';
+
+        $timestamp = $timestamp ?? time();
+        $camDir = getWebcamCameraDir($airportId, $camIndex);
+        ensureCacheDir($camDir);
+        $framesDir = getWebcamFramesDir($airportId, $camIndex, $timestamp);
+        ensureCacheDir($framesDir);
+        $subdir = getWebcamFramesSubdir($timestamp);
+
+        $imageData = generateMockWebcamImage($airportId, $camIndex, $width, $height);
+        $originalBasename = $timestamp . '_original.jpg';
+        file_put_contents($framesDir . '/' . $originalBasename, $imageData);
+
+        // Write the variants the generator produces for this source: the
+        // configured heights at or below the source, each renamed under the
+        // width cap. Same rules the predict path applies, so the files line
+        // up with what buildSocialCardImageUrl() checks for.
+        $configured = getVariantHeights($airportId, $camIndex);
+        foreach (filterGeneratableVariantHeights($configured, $height) as $configuredHeight) {
+            $asWritten = generatorVariantHeightAsWritten($configuredHeight, $width, $height);
+            file_put_contents($framesDir . '/' . $timestamp . '_' . $asWritten . '.jpg', $imageData);
+        }
+
+        $symlink = $camDir . '/original.jpg';
+        if (is_link($symlink)) {
+            @unlink($symlink);
+        }
+        symlink($subdir . '/' . $originalBasename, $symlink);
+
+        $statePath = $camDir . '/state.json';
+        file_put_contents($statePath, json_encode([
+            'last_processed' => $timestamp,
+            'last_filename' => $originalBasename,
+            'source' => 'test_fixture',
+        ], JSON_PRETTY_PRINT));
     }
 
     /**
@@ -621,15 +671,15 @@ class SeoUtilsTest extends TestCase
      */
     public function testBuildSocialCardImageUrl_NoManifest_FiltersHeightsAboveSource()
     {
-        // Seed a private camera with a 640x480 original and no variant
-        // manifest. The generator only writes variants at or below the
-        // source height, so 1080 and 720 are not eligible and 360 is the
-        // only pick: the URL must point at size=360, never a dead size.
-        // Private airport id on purpose: other tests in the suite mutate
-        // the shared cache tree, and this fixture must not depend on
+        // Seed a private camera with a 640x480 original, its 360 variant on
+        // disk, and no variant manifest. The generator only writes variants
+        // at or below the source height, so 1080 and 720 are not eligible
+        // and 360 is the only pick: the URL must point at size=360, never a
+        // dead size. Private airport id on purpose: other tests in the suite
+        // mutate the shared cache tree, and this fixture must not depend on
         // bootstrap-seeded state surviving to this point.
         $airportId = 'seoog_unit';
-        seedMockWebcamData([$airportId], 1);
+        $this->seedFrameWithVariants($airportId, 640, 480);
 
         try {
             $url = buildSocialCardImageUrl($airportId, 0);
@@ -652,7 +702,7 @@ class SeoUtilsTest extends TestCase
         // name size=320, the height the file is actually written at. A
         // size=360 URL would 400 at the endpoint.
         $airportId = 'seoog_ultrawide';
-        seedMockWebcamData([$airportId], 1, 6000, 500);
+        $this->seedFrameWithVariants($airportId, 6000, 500);
 
         try {
             $url = buildSocialCardImageUrl($airportId, 0);
@@ -665,20 +715,74 @@ class SeoUtilsTest extends TestCase
     }
 
     /**
-     * Test buildSocialCardImageUrl() - no manifest fallback reads the
-     * second-newest frame's dimensions
+     * Test buildSocialCardImageUrl() - no manifest predicts from the frame
+     * the endpoint actually serves
      */
-    public function testBuildSocialCardImageUrl_NoManifest_UsesSecondNewestFrame()
+    public function testBuildSocialCardImageUrl_NoManifest_PredictsFromServedFrame()
     {
-        // Two frames, no manifests: while the newest frame's variants are
-        // generating, the endpoint serves the older 640x480 frame, so the
-        // pick must come from its dimensions. Reading the newest frame
-        // (1200x800) would pick size=720 and race the generation.
+        // Two frames, no manifests, each with its real variant files on
+        // disk. The seed points original.jpg at the newer frame, so that is
+        // the one the endpoint serves, and the promotion order (variants
+        // renamed before the symlink moves) means its variants are already
+        // on disk. The pick must come from the served 1200x800 frame: 1080
+        // is above its source height and stays dropped, 720 renders 1080
+        // wide under the cap and wins.
         $airportId = 'seoog_frames';
         $olderTs = time() - 3600;
         $newerTs = time();
-        seedMockWebcamData([$airportId], 1, 640, 480, $olderTs);
-        seedMockWebcamData([$airportId], 1, 1200, 800, $newerTs);
+        $this->seedFrameWithVariants($airportId, 640, 480, $olderTs);
+        $this->seedFrameWithVariants($airportId, 1200, 800, $newerTs);
+
+        try {
+            $url = buildSocialCardImageUrl($airportId, 0);
+            $this->assertIsString($url);
+            $this->assertStringContainsString('/airports/' . $airportId . '/webcams/0/image', $url);
+            $this->assertStringContainsString('size=720', $url);
+            $this->assertStringNotContainsString('size=1080', $url);
+        } finally {
+            $this->cleanupSeededWebcamFixture($airportId);
+        }
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - a stale "latest" manifest describing
+     * an older frame must not name sizes the served frame cannot return
+     */
+    public function testBuildSocialCardImageUrl_StaleManifest_ServesServedFrameSize()
+    {
+        if (!function_exists('apcu_store')) {
+            $this->markTestSkipped('APCu not available to seed stale manifest cache');
+        }
+
+        // The older 1920x1080 frame is fully promoted, its variant files on
+        // disk, and the stale latest pointer and scan cache describe it with
+        // 1080/720/360 jpg variants. The newer 640x480 frame is the one the
+        // symlink now points at, but the pointer is CLI-written and
+        // invisible to FPM, so request paths ride the 45s scan cache.
+        // The endpoint serves the newer frame, whose 720 and 1080 variants
+        // were never generated (both above its 480 source height), so a
+        // size=720 card would 400. The pick must predict from the served
+        // frame instead: 360 is the only eligible height.
+        $airportId = 'seoog_stale';
+        $olderTs = time() - 7200;
+        $newerTs = time();
+        $this->seedFrameWithVariants($airportId, 1920, 1080, $olderTs);
+        $this->seedFrameWithVariants($airportId, 640, 480, $newerTs);
+
+        $staleManifest = [
+            'timestamp' => $olderTs,
+            'source_dimensions' => ['width' => 1920, 'height' => 1080],
+            'original' => ['format' => 'jpg', 'exists' => true],
+            'variants' => [
+                1080 => ['jpg'],
+                720 => ['jpg'],
+                360 => ['jpg'],
+            ],
+        ];
+        $latestKey = "webcam_variant_manifest_latest:{$airportId}:0";
+        $scanKey = "webcam_variant_manifest_scan:{$airportId}:0";
+        apcu_store($latestKey, ['timestamp' => $olderTs, 'manifest' => $staleManifest], 45);
+        apcu_store($scanKey, ['manifest' => $staleManifest], 45);
 
         try {
             $url = buildSocialCardImageUrl($airportId, 0);
@@ -686,6 +790,108 @@ class SeoUtilsTest extends TestCase
             $this->assertStringContainsString('/airports/' . $airportId . '/webcams/0/image', $url);
             $this->assertStringContainsString('size=360', $url);
             $this->assertStringNotContainsString('size=720', $url);
+            $this->assertStringNotContainsString('size=1080', $url);
+        } finally {
+            @apcu_delete($latestKey);
+            @apcu_delete($scanKey);
+            $this->cleanupSeededWebcamFixture($airportId);
+        }
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - an unreadable newer original falls
+     * back to the older servable frame, matching the endpoint's ground
+     * truth rather than failing closed
+     */
+    public function testBuildSocialCardImageUrl_CorruptNewFrame_ServesOlderFrame()
+    {
+        // The newer original exists but is no longer a servable image, and
+        // the symlink points at it. The endpoint skips it and serves the
+        // older 640x480 frame, so the card must follow: 360 is the only
+        // eligible height there, and its variant file is on disk.
+        $airportId = 'seoog_corrupt';
+        $olderTs = time() - 3600;
+        $newerTs = time();
+        $this->seedFrameWithVariants($airportId, 640, 480, $olderTs);
+
+        // A newer frame whose original got corrupted: not a servable image.
+        $newerFramesDir = getWebcamFramesDir($airportId, 0, $newerTs);
+        ensureCacheDir($newerFramesDir);
+        file_put_contents($newerFramesDir . '/' . $newerTs . '_original.jpg', 'not an image');
+        $symlink = getWebcamCameraDir($airportId, 0) . '/original.jpg';
+        if (is_link($symlink)) {
+            @unlink($symlink);
+        }
+        symlink(getWebcamFramesSubdir($newerTs) . '/' . $newerTs . '_original.jpg', $symlink);
+
+        try {
+            $url = buildSocialCardImageUrl($airportId, 0);
+            $this->assertIsString($url);
+            $this->assertStringContainsString('/airports/' . $airportId . '/webcams/0/image', $url);
+            $this->assertStringContainsString('size=360', $url);
+            $this->assertStringNotContainsString('size=720', $url);
+        } finally {
+            $this->cleanupSeededWebcamFixture($airportId);
+        }
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - a served frame whose variant files
+     * are not on disk fails closed instead of naming a dead size
+     */
+    public function testBuildSocialCardImageUrl_NoManifest_VariantsNotOnDisk_ReturnsNull()
+    {
+        // Mid-generation, or a camera half-cleaned by hand: the original is
+        // on disk and the endpoint serves it, but no sized variant file
+        // exists for any configured height. The image endpoint gates a size=
+        // response on file_exists (getImagePathForSize), so a guessed height
+        // with no backing file 400s. The predict path must not emit that dead
+        // URL: it fails closed to the brand image.
+        $airportId = 'seoog_novar';
+        $camDir = getWebcamCameraDir($airportId, 0);
+        ensureCacheDir($camDir);
+        $timestamp = time();
+        $framesDir = getWebcamFramesDir($airportId, 0, $timestamp);
+        ensureCacheDir($framesDir);
+        $subdir = getWebcamFramesSubdir($timestamp);
+
+        $imageData = generateMockWebcamImage($airportId, 0, 640, 480);
+        file_put_contents($framesDir . '/' . $timestamp . '_original.jpg', $imageData);
+        // Deliberately no variant files and no manifest.
+
+        $symlink = $camDir . '/original.jpg';
+        if (is_link($symlink)) {
+            @unlink($symlink);
+        }
+        symlink($subdir . '/' . $timestamp . '_original.jpg', $symlink);
+
+        try {
+            $this->assertNull(buildSocialCardImageUrl($airportId, 0));
+        } finally {
+            $this->cleanupSeededWebcamFixture($airportId);
+        }
+    }
+
+    /**
+     * Test buildSocialCardImageUrl() - a dangling original.jpg symlink with
+     * no frames on disk returns null
+     */
+    public function testBuildSocialCardImageUrl_DanglingSymlink_ReturnsNull()
+    {
+        // A half-deleted camera: the symlink survives, its target does not.
+        // Nothing is servable, so every size= URL is a dead end and the
+        // caller must fall back to the brand image.
+        $airportId = 'seoog_dangling';
+        $camDir = getWebcamCameraDir($airportId, 0);
+        ensureCacheDir($camDir);
+        $symlink = $camDir . '/original.jpg';
+        if (is_link($symlink)) {
+            @unlink($symlink);
+        }
+        @symlink('2099-01-01/00/4102444800_original.jpg', $symlink);
+
+        try {
+            $this->assertNull(buildSocialCardImageUrl($airportId, 0));
         } finally {
             $this->cleanupSeededWebcamFixture($airportId);
         }
@@ -712,61 +918,40 @@ class SeoUtilsTest extends TestCase
     }
 
     /**
-     * Test getFallbackSourceDimensions() - honors a timestamp list from
-     * the manifest scan cache instead of rescanning the directory
-     */
-    public function testGetFallbackSourceDimensions_UsesKnownTimestamps()
-    {
-        // The scan list below names only the newer frame. If the function
-        // rescanned, second-newest logic would report the older 640x480
-        // frame; honoring the list reports 1200x800.
-        require_once __DIR__ . '/../../lib/webcam-variant-manifest.php';
-
-        $airportId = 'seoog_scanlist';
-        $olderTs = time() - 3600;
-        $newerTs = time();
-        seedMockWebcamData([$airportId], 1, 640, 480, $olderTs);
-        seedMockWebcamData([$airportId], 1, 1200, 800, $newerTs);
-
-        try {
-            $dims = getFallbackSourceDimensions($airportId, 0, [$newerTs]);
-            $this->assertSame([1200, 800], $dims);
-        } finally {
-            $this->cleanupSeededWebcamFixture($airportId);
-        }
-    }
-
-    /**
-     * Test buildSocialCardImageUrl() - manifest drives selection when present
+     * Test buildSocialCardImageUrl() - the served frame's manifest drives
+     * selection when it exists
      */
     public function testBuildSocialCardImageUrl_WithManifest()
     {
-        if (!function_exists('apcu_store')) {
-            $this->markTestSkipped('APCu not available to inject a variant manifest');
-        }
+        // A real 1920x1080 frame with its promotion manifest on disk. The
+        // manifest is authoritative for what was written: the 1080 variant
+        // renders 1920 wide, over the cap, and 720 (1280 wide) is the
+        // largest that fits.
+        $airportId = 'seoog_manifest';
+        $ts = 1700000001;
+        seedMockWebcamData([$airportId], 1, 1920, 1080, $ts);
 
-        $latestKey = 'webcam_variant_manifest_latest:test:0';
         $manifest = [
-            'timestamp' => 1700000000,
+            'timestamp' => $ts,
             'source_dimensions' => ['width' => 1920, 'height' => 1080],
             'original' => ['format' => 'jpg', 'exists' => true],
             'variants' => [
                 1080 => ['jpg'],
                 720 => ['jpg'],
             ],
+            'total_files' => 3,
         ];
+        $framesDir = getWebcamFramesDir($airportId, 0, $ts);
+        file_put_contents($framesDir . '/' . $ts . '_manifest.json', json_encode($manifest));
 
         try {
-            apcu_store($latestKey, ['timestamp' => 1700000000, 'manifest' => $manifest], 86400);
-            $url = buildSocialCardImageUrl('test', 0);
-            // 1920x1080 source: the 1080 variant is over the cap, 720
-            // (1280 wide) is the largest that fits
             $this->assertSame(
-                publicApiV1Url('/airports/test/webcams/0/image', true, ['size' => 720]),
-                $url
+                publicApiV1Url('/airports/' . $airportId . '/webcams/0/image', true, ['size' => 720]),
+                buildSocialCardImageUrl($airportId, 0)
             );
         } finally {
-            apcu_delete($latestKey);
+            @apcu_delete("webcam_variant_manifest:{$airportId}:0:{$ts}");
+            $this->cleanupSeededWebcamFixture($airportId);
         }
     }
 
@@ -775,29 +960,30 @@ class SeoUtilsTest extends TestCase
      */
     public function testBuildSocialCardImageUrl_EmptyManifest()
     {
-        if (!function_exists('apcu_store')) {
-            $this->markTestSkipped('APCu not available to inject a variant manifest');
-        }
-
-        $latestKey = 'webcam_variant_manifest_latest:test:0';
         // The shape storeVariantManifest() writes when every generation
-        // fails: a manifest exists but lists no variant files.
+        // fails: a manifest exists for the served frame but lists no
+        // variant files. The manifest is authoritative, guessing a
+        // configured height would produce a size= URL that 400s, so
+        // resolve to null and let the caller fall back to the brand image.
+        $airportId = 'seoog_empty';
+        $ts = 1700000002;
+        seedMockWebcamData([$airportId], 1, 1920, 1080, $ts);
+
         $manifest = [
-            'timestamp' => 1700000000,
+            'timestamp' => $ts,
             'source_dimensions' => ['width' => 1920, 'height' => 1080],
             'original' => ['format' => 'jpg', 'exists' => true],
             'variants' => [],
             'total_files' => 1,
         ];
+        $framesDir = getWebcamFramesDir($airportId, 0, $ts);
+        file_put_contents($framesDir . '/' . $ts . '_manifest.json', json_encode($manifest));
 
         try {
-            apcu_store($latestKey, ['timestamp' => 1700000000, 'manifest' => $manifest], 86400);
-            // The manifest is authoritative: guessing a configured height
-            // would produce a size= URL that 400s, so resolve to null and
-            // let the caller fall back to the brand image.
-            $this->assertNull(buildSocialCardImageUrl('test', 0));
+            $this->assertNull(buildSocialCardImageUrl($airportId, 0));
         } finally {
-            apcu_delete($latestKey);
+            @apcu_delete("webcam_variant_manifest:{$airportId}:0:{$ts}");
+            $this->cleanupSeededWebcamFixture($airportId);
         }
     }
 
@@ -806,33 +992,35 @@ class SeoUtilsTest extends TestCase
      */
     public function testBuildSocialCardImageUrl_SkipsNonJpgVariants()
     {
-        if (!function_exists('apcu_store')) {
-            $this->markTestSkipped('APCu not available to inject a variant manifest');
-        }
+        // Square 1080x1080 source with its manifest on disk: the webp-only
+        // 1080 would fit under the cap and win without the jpg filter. The
+        // endpoint defaults to fmt=jpg and would 400 on size=1080, so only
+        // the 720 jpg is a candidate.
+        $airportId = 'seoog_nonjpg';
+        $ts = 1700000003;
+        seedMockWebcamData([$airportId], 1, 1080, 1080, $ts);
 
-        $latestKey = 'webcam_variant_manifest_latest:test:0';
         $manifest = [
-            'timestamp' => 1700000000,
+            'timestamp' => $ts,
             'source_dimensions' => ['width' => 1080, 'height' => 1080],
             'original' => ['format' => 'jpg', 'exists' => true],
             'variants' => [
                 1080 => ['webp'],
                 720 => ['jpg', 'webp'],
             ],
+            'total_files' => 3,
         ];
+        $framesDir = getWebcamFramesDir($airportId, 0, $ts);
+        file_put_contents($framesDir . '/' . $ts . '_manifest.json', json_encode($manifest));
 
         try {
-            apcu_store($latestKey, ['timestamp' => 1700000000, 'manifest' => $manifest], 86400);
-            // Square 1080x1080 source: the webp-only 1080 would fit under
-            // the cap and win without the jpg filter. The endpoint defaults
-            // to fmt=jpg and would 400 on size=1080, so only the 720 jpg
-            // is a candidate.
             $this->assertSame(
-                publicApiV1Url('/airports/test/webcams/0/image', true, ['size' => 720]),
-                buildSocialCardImageUrl('test', 0)
+                publicApiV1Url('/airports/' . $airportId . '/webcams/0/image', true, ['size' => 720]),
+                buildSocialCardImageUrl($airportId, 0)
             );
         } finally {
-            apcu_delete($latestKey);
+            @apcu_delete("webcam_variant_manifest:{$airportId}:0:{$ts}");
+            $this->cleanupSeededWebcamFixture($airportId);
         }
     }
 
