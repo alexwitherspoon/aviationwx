@@ -377,6 +377,24 @@ class PullAcquisitionStrategy extends BaseAcquisitionStrategy
     }
 
     /**
+     * Build the URL of the peer's webcam image endpoint.
+     *
+     * The peer serves images at /api/v1/airports/{id}/webcams/{cam}/image
+     * (see api/v1/router.php). Federated fetches used to target
+     * /api/v1/webcams/{id}/{cam}/latest, which matches no route on the
+     * peer and 404s on every attempt (#545).
+     *
+     * @param string $baseUrl   Peer base URL; a trailing slash is trimmed
+     * @param string $airportId Local airport ID; federation assumes the peer hosts the same ID
+     * @param int    $camIndex  Camera position in the airport's webcam list
+     * @return string Full image URL with no trailing-slash double
+     */
+    public static function buildFederatedWebcamUrl(string $baseUrl, string $airportId, int $camIndex): string
+    {
+        return rtrim($baseUrl, '/') . "/api/v1/airports/{$airportId}/webcams/{$camIndex}/image";
+    }
+
+    /**
      * Acquire from federated AviationWX API
      *
      * Uses HTTP conditional (If-None-Match) and checksum to skip when image unchanged.
@@ -391,7 +409,7 @@ class PullAcquisitionStrategy extends BaseAcquisitionStrategy
             return AcquisitionResult::failure('missing_base_url', 'federated');
         }
 
-        $url = "{$baseUrl}/api/v1/webcams/{$this->airportId}/{$this->camIndex}/latest";
+        $url = self::buildFederatedWebcamUrl($baseUrl, $this->airportId, $this->camIndex);
         $metadata = getWebcamPullMetadata($this->airportId, $this->camIndex);
 
         $headers = ['Accept: image/jpeg'];

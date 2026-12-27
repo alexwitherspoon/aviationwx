@@ -116,61 +116,44 @@ tier, so no `api_key` is required to federate weather.
 
 ### 2. Webcam Fetcher Integration
 
-**File:** `scripts/fetch-webcam.php` (add new case)
+**File:** `lib/webcam-acquisition.php` (`PullAcquisitionStrategy::acquireFederated`)
 
-```php
-// Handle federated webcam sources
-if (isset($webcam['type']) && $webcam['type'] === 'aviationwx_api') {
-    $baseUrl = rtrim($webcam['base_url'] ?? '', '/');
-    $apiKey = $webcam['api_key'] ?? null;
-    $cameraIndex = $webcam['camera_index'] ?? 0;
-    
-    if (empty($baseUrl)) {
-        aviationwx_log('error', 'Federated webcam: Missing base_url', [
-            'airport_id' => $airportId,
-            'camera_index' => $camIndex
-        ]);
-        return false;
-    }
-    
-    // Fetch from federated instance's webcam endpoint
-    $url = "{$baseUrl}/api/v1/webcams/{$airportId}/{$cameraIndex}/latest";
-    
-    // Use circuit breaker
-    $breakerKey = "aviationwx_api_webcam_{$baseUrl}_{$airportId}_{$cameraIndex}";
-    if (isCircuitOpen($breakerKey)) {
-        aviationwx_log('warning', 'Federated webcam: Circuit breaker open', [
-            'airport_id' => $airportId,
-            'camera_index' => $camIndex
-        ]);
-        return false;
-    }
-    
-    // Fetch image
-    $ch = curl_init();
-    curl_setopt_array($ch, [
-        CURLOPT_URL => $url,
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 15,
-        CURLOPT_HTTPHEADER => $apiKey ? ["X-API-Key: {$apiKey}"] : [],
-        CURLOPT_USERAGENT => 'AviationWX-Federation/1.0'
-    ]);
-    
-    $imageData = curl_exec($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-    
-    if ($imageData === false || $httpCode !== 200) {
-        recordCircuitBreakerFailure($breakerKey);
-        return false;
-    }
-    
-    recordCircuitBreakerSuccess($breakerKey);
-    
-    // Save to local storage
-    return saveWebcamImage($airportId, $camIndex, $imageData);
-}
-```
+The federated webcam fetcher pulls the current frame from a peer instance's
+public API and feeds it through the same validation and EXIF pipeline as a
+local camera. A federated camera is declared with `type: aviationwx_api` and
+a `base_url`; the fetcher builds the request from `base_url`, the airport
+identifier, and the camera index.
+
+**Route contract.** The peer serves the current frame at
+`GET /api/v1/airports/{id}/webcams/{cam}/image` (see `api/v1/router.php`).
+The fetcher joins `base_url` with that path, trimming any trailing slash. A
+missing `base_url` fails closed as `missing_base_url` instead of building a
+URL that matches no route on the peer. The airport identifier is the local
+airport's own key: federation assumes the peer hosts the same airport ID.
+The camera index is the camera's position in the airport's webcam list.
+
+**Request contract.** The fetcher sends `Accept: image/jpeg`. A configured
+`api_key` is sent as `X-API-Key` and moves the request to the peer's partner
+rate-limit tier; without it, the route is served on the anonymous tier. The
+configured `timeout_seconds` (integer 1-300, default 15) bounds the request.
+
+**Conditional fetch.** The fetcher caches the peer's ETag and content
+checksum. It sends `If-None-Match` with the cached ETag, and on 304 the
+cached frame stands with no download. On 200, it compares the SHA-256
+checksum against the cached copy; unchanged bytes skip processing, and the
+response ETag is persisted so future requests can use 304.
+
+**Capture time.** The source is a healthy AviationWX instance that ships a
+complete EXIF payload: the UTC GPS time and the local `DateTimeOriginal`.
+The fetcher adopts the GPS UTC time as the capture time. A missing,
+unreasonable, or partial timestamp payload fails closed rather than falling
+back to the fetch time. A frame that fails validation is never promoted; the
+last known-good frame stands until it passes the stale threshold.
+
+**Failure handling.** HTTP errors and validation failures are recorded
+against the camera's circuit breaker, and an open breaker skips the fetch.
+A 304 or an unchanged checksum counts as success, so a quiet peer never
+trips the breaker.
 
 ### 3. Configuration Examples
 
