@@ -14,6 +14,7 @@ require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/webcam-source-validation.php';
 require_once __DIR__ . '/logger.php';
 require_once __DIR__ . '/circuit-breaker.php';
+require_once __DIR__ . '/curl-exec.php';
 require_once __DIR__ . '/exif-utils.php';
 require_once __DIR__ . '/webcam-error-detector.php';
 require_once __DIR__ . '/webcam-pull-metadata.php';
@@ -447,9 +448,11 @@ class PullAcquisitionStrategy extends BaseAcquisitionStrategy
             CURLOPT_HEADERFUNCTION => $headerCallback,
         ]);
 
-        $imageData = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
+        // Signal-dispatched exec: a cancel lands mid-transfer, not after the response.
+        $result = curlExecWithSignalDispatch($ch);
+        $imageData = $result['body'];
+        $httpCode = $result['http_code'];
+        $error = $result['error'];
         curl_close($ch);
 
         if ($httpCode === 304) {
@@ -700,9 +703,11 @@ class PullAcquisitionStrategy extends BaseAcquisitionStrategy
         $ch = curl_init();
         curl_setopt_array($ch, $curlOpts);
 
-        $data = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
+        // Signal-dispatched exec: a cancel lands mid-transfer, not after the response.
+        $result = curlExecWithSignalDispatch($ch);
+        $data = $result['body'];
+        $httpCode = $result['http_code'];
+        $error = $result['error'];
         curl_close($ch);
 
         if ($httpCode === 304) {
@@ -877,8 +882,12 @@ class PullAcquisitionStrategy extends BaseAcquisitionStrategy
         };
 
         curl_setopt($ch, CURLOPT_WRITEFUNCTION, $outputHandler);
-        curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        // Signal-dispatched exec: a cancel lands mid-transfer, not after the response.
+        // The handler stops the transfer with CURLE_WRITE_ERROR on the first
+        // complete frame; that return is ignored, as it was with bare curl_exec.
+        $result = curlExecWithSignalDispatch($ch);
+        $httpCode = $result['http_code'];
+        curl_close($ch);
 
         if ($httpCode !== 200 || empty($data) || strlen($data) < 1000) {
             $this->recordFailure('http_' . $httpCode, 'transient', $httpCode !== 200 ? $httpCode : null);

@@ -1,16 +1,23 @@
 <?php
 
 /**
- * Unit tests for the weather refresh curl helpers, including mid-transfer
- * signal dispatch for pool workers.
+ * Unit tests for the generic curl exec helper in lib/curl-exec.php,
+ * including mid-transfer signal dispatch for pool workers (issue #454).
+ *
+ * Every outbound HTTP request a pool worker makes runs through this
+ * helper, so a cancel signal lands mid-transfer instead of after the
+ * response. The weather refresh caller (scripts/fetch-weather.php) and
+ * the webcam acquisition paths (lib/webcam-acquisition.php) both use it;
+ * the acquisition-side wiring has its own test in
+ * WebcamAcquisitionSignalDispatchTest.
  */
 
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../../lib/worker-timeout.php';
-require_once __DIR__ . '/../../lib/weather/refresh-curl.php';
+require_once __DIR__ . '/../../lib/curl-exec.php';
 
-class WeatherRefreshCurlSignalDispatchTest extends TestCase
+class CurlExecSignalDispatchTest extends TestCase
 {
     /**
      * Start a local server whose single endpoint holds its response body
@@ -21,7 +28,7 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
      */
     private function startHoldingServer(int $holdSeconds): array
     {
-        $docRoot = sys_get_temp_dir() . '/wrefresh_' . bin2hex(random_bytes(4));
+        $docRoot = sys_get_temp_dir() . '/curexec_' . bin2hex(random_bytes(4));
         mkdir($docRoot, 0777, true);
         // The endpoint writes the ?marker= file before its sleep, so a test
         // can synchronize on request acceptance instead of on the worker's
@@ -33,7 +40,7 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
             . '}' . "\n"
             . 'sleep(' . $holdSeconds . ');' . "\n"
             . 'echo "late";';
-        file_put_contents($docRoot . '/weather.php', $serverScript);
+        file_put_contents($docRoot . '/hold.php', $serverScript);
 
         $serverPipes = [];
         $server = proc_open([PHP_BINARY, '-S', '127.0.0.1:0', '-t', $docRoot], [
@@ -64,6 +71,22 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
     }
 
     /**
+     * A plain handle with the options every helper caller relies on:
+     * RETURNTRANSFER so the body comes back from the multi loop, and
+     * timeouts so a dead endpoint cannot stall a worker forever.
+     */
+    private function plainHandle(string $url): \CurlHandle
+    {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 10,
+            CURLOPT_CONNECTTIMEOUT => 5,
+        ]);
+        return $ch;
+    }
+
+    /**
      * A completed transfer returns its body and keeps the HTTP code readable,
      * the same contract as the curl_exec it replaces.
      */
@@ -76,8 +99,9 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
         [$server, $serverPipes, $baseUrl, $docRoot] = $this->startHoldingServer(0);
 
         try {
-            $ch = weatherRefreshCurlHandle($baseUrl . '/weather.php?airport=KXYZ');
-            $result = weatherCurlExecWithSignalDispatch($ch);
+            $ch = $this->plainHandle($baseUrl . '/hold.php');
+            $result = curlExecWithSignalDispatch($ch);
+            curl_close($ch);
 
             $this->assertSame('late', $result['body']);
             $this->assertSame(200, $result['http_code']);
@@ -87,7 +111,7 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
                 @proc_terminate($server);
                 proc_close($server);
             }
-            @unlink($docRoot . '/weather.php');
+            @unlink($docRoot . '/hold.php');
             @rmdir($docRoot);
         }
     }
@@ -102,8 +126,9 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
             $this->markTestSkipped('curl not available');
         }
 
-        $ch = weatherRefreshCurlHandle('http://127.0.0.1:1/weather.php?airport=KXYZ');
-        $result = weatherCurlExecWithSignalDispatch($ch);
+        $ch = $this->plainHandle('http://127.0.0.1:1/hold.php');
+        $result = curlExecWithSignalDispatch($ch);
+        curl_close($ch);
 
         $this->assertFalse($result['body']);
         $this->assertSame(0, $result['http_code']);
@@ -126,22 +151,29 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
         }
 
         [$server, $serverPipes, $baseUrl, $docRoot] = $this->startHoldingServer(5);
-        $marker = sys_get_temp_dir() . '/wrefresh_marker_' . bin2hex(random_bytes(4));
+        $marker = sys_get_temp_dir() . '/curexec_marker_' . bin2hex(random_bytes(4));
 
-        $worker = sys_get_temp_dir() . '/wrefresh_worker_' . bin2hex(random_bytes(4)) . '.php';
+        $libDir = dirname(__DIR__, 2) . '/lib';
+        $worker = sys_get_temp_dir() . '/curexec_worker_' . bin2hex(random_bytes(4)) . '.php';
         file_put_contents($worker, '<?php
-require_once ' . var_export(dirname(__DIR__, 2) . '/lib/worker-timeout.php', true) . ';
-require_once ' . var_export(dirname(__DIR__, 2) . '/lib/weather/refresh-curl.php', true) . ';
+require_once ' . var_export($libDir . '/worker-timeout.php', true) . ';
+require_once ' . var_export($libDir . '/curl-exec.php', true) . ';
 initWorkerTimeout(30, null);
 echo "ready\n";
 fflush(STDOUT);
-$ch = weatherRefreshCurlHandle($argv[1]);
-weatherCurlExecWithSignalDispatch($ch);
+$ch = curl_init($argv[1]);
+curl_setopt_array($ch, [
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_TIMEOUT => 10,
+    CURLOPT_CONNECTTIMEOUT => 5,
+]);
+$result = curlExecWithSignalDispatch($ch);
+curl_close($ch);
 exit(1);
 ');
 
         $pipes = [];
-        $proc = proc_open([PHP_BINARY, $worker, $baseUrl . '/weather.php?airport=KXYZ&marker=' . rawurlencode($marker)], [
+        $proc = proc_open([PHP_BINARY, $worker, $baseUrl . '/hold.php?marker=' . rawurlencode($marker)], [
             1 => ['pipe', 'w'],
             2 => ['pipe', 'w'],
         ], $pipes);
@@ -205,7 +237,7 @@ exit(1);
             }
             @unlink($worker);
             @unlink($marker);
-            @unlink($docRoot . '/weather.php');
+            @unlink($docRoot . '/hold.php');
             @rmdir($docRoot);
         }
     }
