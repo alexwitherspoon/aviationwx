@@ -781,11 +781,11 @@ Organize workers by airport, then by data source:
 scripts/
   workers/
     weather/
-      fetch-weather.php        # Main weather fetcher (handles all sources)
+      fetch-weather.php          # Main weather fetcher (handles all sources)
     webcam/
-      fetch-webcam.php         # Main webcam fetcher (handles all types)
+      unified-webcam-worker.php  # Main webcam worker (handles all types)
   utilities/
-    sync-push-config.php       # Utility scripts
+    sync-push-config.php         # Utility scripts
 ```
 
 Workers should:

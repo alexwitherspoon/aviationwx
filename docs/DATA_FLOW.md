@@ -1331,7 +1331,7 @@ The webcam processing pipeline uses three main components:
   - Saves to staging
 
 #### 5. Federated API
-- **Detection**: URL contains `/api/v1/webcams/` and `aviationwx.org` or `localhost`
+- **Detection**: Explicit `type: aviationwx_api` in the camera config
 - **Fetch Method**:
   - Fetches latest image from another AviationWX instance
   - **HTTP conditional + checksum**: Same as Static JPEG (ETag + checksum skip when unchanged)

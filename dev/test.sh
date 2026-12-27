@@ -19,7 +19,7 @@ echo ""
 echo "Available commands:"
 echo ""
 echo "1. Test webcam fetching"
-echo "   php scripts/fetch-webcam.php"
+echo "   php scripts/unified-webcam-worker.php --all"
 echo ""
 echo "2. Check weather API"
 echo "   curl -s 'http://localhost:8080/weather.php?airport=kspb' | python3 -m json.tool"
@@ -39,7 +39,7 @@ read -p "Enter a command number (or 'q' to quit): " choice
 case $choice in
     1)
         echo "Fetching webcam images..."
-        php scripts/fetch-webcam.php
+        php scripts/unified-webcam-worker.php --all
         ;;
     2)
         echo "Testing weather API..."
