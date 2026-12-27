@@ -258,7 +258,6 @@ Values are strings in MHz (e.g. `"122.8"`, `"123.05"`).
 | `base_url` | - | Required when `type` is `aviationwx_api`: root URL of the Public API host |
 | `api_key` | - | Optional API key when the remote endpoint requires authentication |
 | `timeout_seconds` | *(inherit)* | Optional HTTP timeout in seconds (integer **1**-**300**) |
-| `camera_index` | - | Optional remote camera index (integer **0**-**99**) |
 
 **Scheduling:** The scheduler only runs acquisition for cameras with `enabled !== false` and enough configuration to fetch: pull cameras need a non-empty `url`, except `type: aviationwx_api`, which uses `base_url` instead; push cameras need `push_config.username`. Placeholder slots (`enabled: false` or missing acquisition fields) are skipped, matching the weather pipeline rule for airports without `weather_sources`.
 

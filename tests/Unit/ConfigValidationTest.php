@@ -1380,7 +1380,6 @@ class ConfigValidationTest extends TestCase
                             'type' => 'aviationwx_api',
                             'base_url' => 'https://weather.example.com',
                             'api_key' => 'ak_test_partner_key',
-                            'camera_index' => 0,
                             'timeout_seconds' => 15,
                         ],
                     ],
@@ -1390,6 +1389,42 @@ class ConfigValidationTest extends TestCase
 
         $result = validateAirportsJsonStructure($config);
         $this->assertTrue($result['valid'], 'aviationwx_api webcam should validate with base_url');
+    }
+
+    /**
+     * The federated webcam index is the array position of the entry in the
+     * webcams list. camera_index was validated but never read by acquisition,
+     * so keeping it would advertise a selector the code never honored. A
+     * config still carrying the field must fail validation loudly.
+     */
+    public function testWebcam_AviationwxApiCameraRejectsCameraIndex(): void
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'webcams' => [
+                        [
+                            'name' => 'Federated runway cam',
+                            'type' => 'aviationwx_api',
+                            'base_url' => 'https://weather.example.com',
+                            'api_key' => 'ak_test_partner_key',
+                            'camera_index' => 0,
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'camera_index must be rejected');
+        $errors = implode(' ', $result['errors']);
+        $this->assertStringContainsString('camera_index', $errors);
+        $this->assertStringContainsString('unknown field', $errors);
     }
 
     /**

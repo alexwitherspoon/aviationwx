@@ -5257,7 +5257,7 @@ function validateAirportsJsonStructure(array $config): array {
                         // Still reject unknown top-level keys so typos cannot slip through (e.g. refesh_seconds)
                         if ($skipAcquisitionValidation) {
                             $allowedDisabledWebcamFields = [
-                                'api_key', 'approximate_heading', 'base_url', 'camera_index', 'crop_margins',
+                                'api_key', 'approximate_heading', 'base_url', 'crop_margins',
                                 'enabled', 'name', 'operator', 'push_config', 'refresh_seconds', 'rtsp_fetch_timeout',
                                 'rtsp_max_runtime', 'rtsp_transport', 'timeout_seconds', 'transcode_timeout',
                                 'type', 'url', 'variant_heights',
@@ -5362,7 +5362,7 @@ function validateAirportsJsonStructure(array $config): array {
                         } elseif ($webcamType === 'aviationwx_api') {
                             $allowedFederatedWebcamFields = [
                                 'name', 'type', 'base_url', 'api_key', 'timeout_seconds',
-                                'camera_index', 'refresh_seconds', 'variant_heights', 'crop_margins',
+                                'refresh_seconds', 'variant_heights', 'crop_margins',
                                 'enabled', 'approximate_heading', 'operator',
                                 'stale_failclosed_seconds',
                             ];
@@ -5380,12 +5380,6 @@ function validateAirportsJsonStructure(array $config): array {
                                 $ts = $webcam['timeout_seconds'];
                                 if (!is_int($ts) || $ts < 1 || $ts > 300) {
                                     $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (aviationwx_api) timeout_seconds must be integer 1-300";
-                                }
-                            }
-                            if (isset($webcam['camera_index'])) {
-                                $ci = $webcam['camera_index'];
-                                if (!is_int($ci) || $ci < 0 || $ci > 99) {
-                                    $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (aviationwx_api) camera_index must be integer 0-99";
                                 }
                             }
                         } else {
