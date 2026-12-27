@@ -5182,6 +5182,17 @@ function validateAirportsJsonStructure(array $config): array {
                         if (!isset($ws['base_url']) || $ws['base_url'] === '') {
                             $errors[] = "Airport '{$airportCode}' {$label} (aviationwx_api) missing 'base_url'";
                         }
+                        // airport_id picks the peer route (/api/v1/airports/{id}/weather).
+                        // AviationWXAPIAdapter::buildUrl() fails closed when it is missing or
+                        // malformed, so the source would silently never fetch. The config
+                        // validation pass (scripts/validate-airports-json.php) catches this
+                        // before the config reaches production. Validate the raw value,
+                        // untrimmed, with the same charset the adapter and the peer router accept.
+                        if (!isset($ws['airport_id']) || !is_string($ws['airport_id']) || $ws['airport_id'] === '') {
+                            $errors[] = "Airport '{$airportCode}' {$label} (aviationwx_api) missing 'airport_id'";
+                        } elseif (!preg_match('/^[a-zA-Z0-9-]+$/D', $ws['airport_id'])) {
+                            $errors[] = "Airport '{$airportCode}' {$label} (aviationwx_api) invalid 'airport_id' format (alphanumeric and hyphen only)";
+                        }
                     } elseif ($wsType === 'awosnet') {
                         if (!isset($ws['station_id']) || $ws['station_id'] === '') {
                             $errors[] = "Airport '{$airportCode}' {$label} (awosnet) missing 'station_id'";
