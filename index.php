@@ -288,40 +288,10 @@ if (isset($_GET['embed'])) {
 
 // Check for airport subdomain
 if (!$isAirportRequest) {
-    $host = isset($_SERVER['HTTP_HOST']) ? strtolower(trim($_SERVER['HTTP_HOST'])) : '';
-    // Remove port from host if present
-    $hostWithoutPort = preg_replace('/:\d+$/', '', $host);
-    $baseDomain = getBaseDomain();
-    
-    // In non-production environments, skip subdomain parsing for local development hosts
-    // This allows localhost, 127.0.0.1, IP addresses, and other non-DNS hosts to work
-    $isLocalDevHost = !isProduction() && (
-        $hostWithoutPort === 'localhost' ||
-        $hostWithoutPort === '127.0.0.1' ||
-        preg_match('/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/', $hostWithoutPort) || // Any IPv4
-        preg_match('/^\[?[a-f0-9:]+\]?$/', $hostWithoutPort) || // IPv6
-        $hostWithoutPort === $baseDomain // Bare domain without subdomain
-    );
-    
-    if (!$isLocalDevHost) {
-        // Match subdomain pattern (e.g., kspb.aviationwx.org or 03s.aviationwx.org)
-        $pattern = '/^([a-z0-9-]{3,50})\.' . preg_quote($baseDomain, '/') . '$/';
-        // www is an nginx-level redirect in production, never an airport id
-        if (preg_match($pattern, $hostWithoutPort, $matches) && $matches[1] !== 'www') {
-            $isAirportRequest = true;
-            $rawAirportIdentifier = $matches[1];
-        } else {
-            // Fallback: check if host has 3+ parts (handles other TLDs and custom domains)
-            $hostParts = explode('.', $hostWithoutPort);
-            if (count($hostParts) >= 3) {
-                $potentialId = $hostParts[0];
-                // Exclude known non-airport subdomains
-                if (!in_array($potentialId, ['www', 'status', 'aviationwx', 'guides', 'api', 'terms', 'embed', 'airports', 'discover'])) {
-                    $isAirportRequest = true;
-                    $rawAirportIdentifier = $potentialId;
-                }
-            }
-        }
+    $resolvedAirportIdentifier = resolveAirportIdentifierFromHost($_SERVER['HTTP_HOST'] ?? '', getBaseDomain(), isProduction());
+    if ($resolvedAirportIdentifier !== null) {
+        $isAirportRequest = true;
+        $rawAirportIdentifier = $resolvedAirportIdentifier;
     }
 }
 

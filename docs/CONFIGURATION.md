@@ -413,8 +413,8 @@ Upload endpoints (IPv4 and IPv6) are resolved into `/var/lib/aviationwx/upload-e
 ```json
 {
   "config": {
-    "base_domain": "weather.myairport.org",
-    "upload_hostname": "upload.weather.myairport.org",
+    "base_domain": "myairport.org",
+    "upload_hostname": "upload.myairport.org",
     "dynamic_dns_refresh_seconds": 3600,
     "dynamic_dns_accelerated_refresh_seconds": 60
   }
@@ -443,8 +443,8 @@ When `plain_ftp` is `false` and `ftps` is `true`, ProFTPD sets `TLSRequired on` 
 ```json
 {
   "config": {
-    "base_domain": "weather.myairport.org",
-    "upload_hostname": "upload.weather.myairport.org"
+    "base_domain": "myairport.org",
+    "upload_hostname": "upload.myairport.org"
   }
 }
 ```

@@ -13,17 +13,24 @@ use PHPUnit\Framework\TestCase;
  * itself instead of $host, which made it an empty string and dropped every
  * feature subdomain into the airport 404. These assertions keep the
  * derivation and the port-stripped subdomain matches wired together.
+ *
+ * The airport subdomain decision now lives in
+ * resolveAirportIdentifierFromHost() (lib/config.php), so the pattern-match
+ * assertion guards its new home and that index.php still delegates to it.
  */
 final class RouterHostDerivationTest extends TestCase
 {
     private string $router;
 
+    private string $config;
+
     /**
-     * Load the router source once per test.
+     * Load the router and config source once per test.
      */
     protected function setUp(): void
     {
         $this->router = (string) file_get_contents(dirname(__DIR__, 2) . '/index.php');
+        $this->config = (string) file_get_contents(dirname(__DIR__, 2) . '/lib/config.php');
     }
 
     /**
@@ -61,11 +68,21 @@ final class RouterHostDerivationTest extends TestCase
 
     /**
      * The airport subdomain pattern matches the port-stripped host.
+     *
+     * index.php delegates the whole decision to
+     * resolveAirportIdentifierFromHost(); the helper must keep matching the
+     * pattern against the port-stripped host, the wiring this guard has
+     * always protected.
      */
     public function testAirportSubdomainMatchesThePortStrippedHost(): void
     {
-        $line = $this->lineContaining('preg_match($pattern,');
-        $this->assertNotNull($line, 'No airport subdomain pattern match found');
+        $this->assertStringContainsString(
+            'resolveAirportIdentifierFromHost(',
+            $this->router,
+            'index.php must delegate the airport subdomain decision to resolveAirportIdentifierFromHost()'
+        );
+        $line = $this->lineContaining('preg_match($pattern,', $this->config);
+        $this->assertNotNull($line, 'No airport subdomain pattern match found in lib/config.php');
         $this->assertStringContainsString(
             '$hostWithoutPort',
             $line,
@@ -74,11 +91,11 @@ final class RouterHostDerivationTest extends TestCase
     }
 
     /**
-     * Return the first router line containing the needle, or null.
+     * Return the first line containing the needle, or null.
      */
-    private function lineContaining(string $needle): ?string
+    private function lineContaining(string $needle, ?string $source = null): ?string
     {
-        foreach (explode("\n", $this->router) as $line) {
+        foreach (explode("\n", $source ?? $this->router) as $line) {
             if (str_contains($line, $needle)) {
                 return $line;
             }
