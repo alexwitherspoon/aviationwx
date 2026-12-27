@@ -193,9 +193,7 @@ if (!defined('WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS')) {
  * 
  * Returns the manifest for the most recent image. Three lookups, cheapest
  * first: the APCu "latest" pointer, a short-lived scan cache, then a full
- * directory scan. A scan that comes up empty also stores the frame
- * timestamps on the cache entry, so the social card fallback reuses them
- * instead of scanning again (see getLatestVariantScanTimestamps()).
+ * directory scan.
  * 
  * @param string $airportId Airport identifier
  * @param int $camIndex Camera index (0-based)
@@ -225,10 +223,8 @@ function getLatestVariantManifest(string $airportId, int $camIndex): ?array {
         }
     }
 
-    // Fall back to finding latest timestamp from disk. One scan serves
-    // both the manifest lookup and, when the manifest comes up empty,
-    // the social card fallback: a null entry also carries the frame
-    // timestamps so that path does not scan the directory twice.
+    // Fall back to finding the latest timestamp from disk and reading its
+    // manifest.
     $timestamps = collectWebcamFrameTimestampsFromFiles($airportId, $camIndex);
     $manifest = null;
     if (!empty($timestamps)) {
@@ -236,38 +232,10 @@ function getLatestVariantManifest(string $airportId, int $camIndex): ?array {
     }
 
     if (function_exists('apcu_store')) {
-        $scanPayload = ['manifest' => $manifest];
-        if ($manifest === null) {
-            $scanPayload['timestamps'] = $timestamps;
-        }
-        @apcu_store($scanKey, $scanPayload, WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS);
+        @apcu_store($scanKey, ['manifest' => $manifest], WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS);
     }
 
     return $manifest;
-}
-
-/**
- * Frame timestamps captured by the latest-manifest scan cache
- * 
- * The scan path stores the timestamp list alongside a null manifest, so
- * the social card fallback can reuse it instead of running a second
- * directory scan in the same request.
- * 
- * @param string $airportId Airport identifier
- * @param int $camIndex Camera index (0-based)
- * @return array|null Descending timestamp list, or null when the cache is
- * cold, APCu is unavailable, or the entry carries no timestamps
- */
-function getLatestVariantScanTimestamps(string $airportId, int $camIndex): ?array {
-    if (!function_exists('apcu_fetch')) {
-        return null;
-    }
-    $scanKey = "webcam_variant_manifest_scan:{$airportId}:{$camIndex}";
-    $cached = @apcu_fetch($scanKey, $success);
-    if ($success && is_array($cached) && isset($cached['timestamps']) && is_array($cached['timestamps'])) {
-        return $cached['timestamps'];
-    }
-    return null;
 }
 
 /**

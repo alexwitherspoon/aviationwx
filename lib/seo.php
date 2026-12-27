@@ -900,88 +900,14 @@ function generatorVariantHeightAsWritten(int $height, ?int $sourceWidth, ?int $s
 }
 
 /**
- * Source dimensions for the no-manifest fallback.
- *
- * Reads the second-newest frame instead of the newest one. During variant
- * generation the newest original is already on disk while its variants are
- * still being written, and the image endpoint serves the last promoted
- * frame through the original.jpg symlink. The second-newest frame is the
- * frame the endpoint is serving during that window, and a social card only
- * needs to be recent, not real time. A single frame leaves no older
- * candidate, so the newest is used. Returns null dimensions when no frame
- * has a readable original; buildSocialCardImageUrl() treats that as
- * nothing to point at and falls back to the brand image.
- *
- * Depends on collectWebcamFrameTimestampsFromFiles (webcam-metadata.php),
- * getImageDimensions (webcam-format-generation.php), and the scan-cache
- * TTL constant; buildSocialCardImageUrl's lazy require of
- * webcam-variant-manifest.php pulls in all of them.
- *
- * @param string $airportId Airport identifier
- * @param int $camIndex Camera index (0-based)
- * @param array|null $knownTimestamps Descending frame timestamps already
- * collected by the manifest scan (getLatestVariantScanTimestamps()), or
- * null to scan the camera directory here
- * @return array Pair of [width, height]; entries are null when unknown
- */
-function getFallbackSourceDimensions(string $airportId, int $camIndex, ?array $knownTimestamps = null): array
-{
-    // This runs on request paths whenever the manifest lookup comes up
-    // empty, so cache the scan briefly with the same TTL as the manifest
-    // scan: dimensions only change when a frame is promoted, and a social
-    // card only needs to be recent, not real time.
-    $dimsKey = "webcam_fallback_dims:{$airportId}:{$camIndex}";
-    if (function_exists('apcu_fetch')) {
-        $cached = @apcu_fetch($dimsKey, $success);
-        if ($success && is_array($cached) && count($cached) === 2) {
-            return $cached;
-        }
-    }
-
-    $dimensions = [null, null];
-    $timestamps = $knownTimestamps ?? collectWebcamFrameTimestampsFromFiles($airportId, $camIndex);
-
-    // Second-newest first: it is the last fully promoted frame while the
-    // newest frame's variants are still generating. The newest is the
-    // fallback for a one-frame camera or an unreadable older original.
-    $candidates = [];
-    if (isset($timestamps[1])) {
-        $candidates[] = $timestamps[1];
-    }
-    if (isset($timestamps[0])) {
-        $candidates[] = $timestamps[0];
-    }
-
-    foreach ($candidates as $timestamp) {
-        $framesDir = getWebcamFramesDir($airportId, $camIndex, $timestamp);
-        $originals = @glob($framesDir . '/' . $timestamp . '_original.*');
-        if ($originals === false) {
-            continue;
-        }
-        foreach ($originals as $original) {
-            $dims = getImageDimensions($original);
-            if ($dims !== null) {
-                $dimensions = [(int)$dims['width'], (int)$dims['height']];
-                break 2;
-            }
-        }
-    }
-
-    if (function_exists('apcu_store')) {
-        @apcu_store($dimsKey, $dimensions, WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS);
-    }
-
-    return $dimensions;
-}
-
-/**
  * Build the Open Graph / social card image URL for a webcam.
  *
  * Points at the largest precomputed variant whose long edge stays under the
  * cap, so social crawlers get a bounded image without triggering an
- * on-the-fly transform. Candidates come from the latest variant manifest
- * when one exists, otherwise the configured variant heights the generator
- * could produce for this source. When no candidate stays under the cap,
+ * on-the-fly transform. Resolves the frame the image endpoint actually
+ * serves first, then asks what variants exist for it: that frame's manifest
+ * when it has one, otherwise the configured variant heights predicted from
+ * the served frame's own dimensions. When no candidate stays under the cap,
  * the smallest one wins: an oversized card still renders, a dead URL does
  * not. Returns null when nothing usable is found, including a manifest
  * that lists no variants; callers fall back to the brand image.
@@ -997,11 +923,26 @@ function buildSocialCardImageUrl(string $airportId, int $camIndex, int $maxEdge 
     // touch webcam storage.
     require_once __DIR__ . '/webcam-variant-manifest.php';
 
+    // Resolve the served frame before asking what variants exist. The
+    // "latest" manifest is a different question: during promotion its scan
+    // cache can still describe the previous frame, and a size= URL built
+    // from that manifest 400s against the frame the endpoint now serves.
+    // getCurrentServableWebcamOriginal() is the endpoint's own ground
+    // truth (api/v1/webcam-image.php).
+    $served = getCurrentServableWebcamOriginal($airportId, $camIndex);
+    if ($served === null) {
+        // Nothing the endpoint would serve: every size= URL is a dead end.
+        return null;
+    }
+
     $candidateHeights = [];
     $sourceWidth = null;
     $sourceHeight = null;
 
-    $manifest = getLatestVariantManifest($airportId, $camIndex);
+    // The served frame's own manifest, bypassing the latest pointer and
+    // the scan cache. When it exists it is authoritative for the files the
+    // pipeline wrote for this frame.
+    $manifest = getVariantManifest($airportId, $camIndex, $served['timestamp']);
     if ($manifest !== null) {
         $sourceDimensions = $manifest['source_dimensions'] ?? [];
         if (isset($sourceDimensions['width']) && is_numeric($sourceDimensions['width'])
@@ -1032,21 +973,21 @@ function buildSocialCardImageUrl(string $airportId, int $camIndex, int $maxEdge 
             return null;
         }
     } else {
-        $candidateHeights = getVariantHeights($airportId, $camIndex);
-        // Second-newest frame: the one the image endpoint serves while
-        // the newest frame's variants are still generating. The frame
-        // list usually comes from the manifest scan above, which stored
-        // it on the cache entry when the manifest came up empty; the
-        // fallback scans on its own when APCu is unavailable.
-        $scanTimestamps = getLatestVariantScanTimestamps($airportId, $camIndex);
-        [$sourceWidth, $sourceHeight] = getFallbackSourceDimensions($airportId, $camIndex, $scanTimestamps);
-        // No readable original anywhere: the endpoint has nothing to derive
-        // a variant from, so every size= URL would dead-end. Return null
-        // and let the caller fall back to the brand image instead of
-        // guessing a configured height.
-        if ($sourceWidth === null && $sourceHeight === null) {
+        // No manifest for the served frame yet: promotion writes it last.
+        // Predict from the served frame's own dimensions. The pipeline
+        // renames variants before it points the symlink, so a frame the
+        // endpoint serves already has its under-source-height variants on
+        // disk, and heights above the source are never written.
+        $dimensions = getImageDimensions($served['path']);
+        if ($dimensions === null) {
+            // Unreadable original: nothing to predict from, and a guess
+            // would produce a size= URL the endpoint 400s.
             return null;
         }
+        $sourceWidth = (int)$dimensions['width'];
+        $sourceHeight = (int)$dimensions['height'];
+
+        $candidateHeights = getVariantHeights($airportId, $camIndex);
         // Mirror the generator's write rules so a size= URL always names a
         // file the pipeline produces: heights above the source are never
         // written, and ultrawide outputs are renamed under the 3840px
