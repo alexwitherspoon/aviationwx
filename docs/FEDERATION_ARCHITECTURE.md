@@ -130,7 +130,12 @@ The fetcher joins `base_url` with that path, trimming any trailing slash. A
 missing `base_url` fails closed as `missing_base_url` instead of building a
 URL that matches no route on the peer. The airport identifier is the local
 airport's own key: federation assumes the peer hosts the same airport ID.
-The camera index is the camera's position in the airport's webcam list.
+
+**Camera index.** The unified webcam worker walks the airport's `webcams`
+list and passes each entry's array position as the camera index, so the index
+is implicit: the first entry is camera 0, the second is camera 1. The camera
+index is not a config field; an entry that carries `camera_index` fails
+validation as an unknown field.
 
 **Request contract.** The fetcher sends `Accept: image/jpeg`. A configured
 `api_key` is sent as `X-API-Key` and moves the request to the peer's partner
@@ -147,13 +152,26 @@ response ETag is persisted so future requests can use 304.
 complete EXIF payload: the UTC GPS time and the local `DateTimeOriginal`.
 The fetcher adopts the GPS UTC time as the capture time. A missing,
 unreasonable, or partial timestamp payload fails closed rather than falling
-back to the fetch time. A frame that fails validation is never promoted; the
-last known-good frame stands until it passes the stale threshold.
+back to the fetch time, and the staged file is deleted so a partial or stale
+payload is never served as fresh data. A frame that fails validation is never
+promoted; the last known-good frame stands until it passes the stale
+threshold.
 
 **Failure handling.** HTTP errors and validation failures are recorded
 against the camera's circuit breaker, and an open breaker skips the fetch.
 A 304 or an unchanged checksum counts as success, so a quiet peer never
 trips the breaker.
+
+**Source configuration.**
+
+```json
+{
+  "name": "Runway 26",
+  "type": "aviationwx_api",
+  "base_url": "https://weather.k0s9.org",
+  "api_key": "ak_live_federated_k0s9_12345"
+}
+```
 
 ### 3. Configuration Examples
 
@@ -186,15 +204,13 @@ trips the breaker.
           "name": "Runway 26",
           "type": "aviationwx_api",
           "base_url": "https://weather.k0s9.org",
-          "api_key": "ak_live_federated_k0s9_12345",
-          "camera_index": 0
+          "api_key": "ak_live_federated_k0s9_12345"
         },
         {
           "name": "Runway 08",
           "type": "aviationwx_api",
           "base_url": "https://weather.k0s9.org",
-          "api_key": "ak_live_federated_k0s9_12345",
-          "camera_index": 1
+          "api_key": "ak_live_federated_k0s9_12345"
         }
       ]
     }

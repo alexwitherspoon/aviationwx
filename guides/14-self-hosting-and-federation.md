@@ -738,8 +738,7 @@ After review, the main platform will add your airport as a federated source:
         "name": "Runway 27",
         "type": "aviationwx_api",
         "base_url": "https://myairport.com",
-        "api_key": "ak_live_federated_k0s9_UNIQUE123",
-        "camera_index": 0
+        "api_key": "ak_live_federated_k0s9_UNIQUE123"
       }]
     }
   }
