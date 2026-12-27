@@ -1,0 +1,75 @@
+#syntax=docker/dockerfile:1.4
+# AviationWX - layered test image
+#
+# A thin layer on top of the local production build: same PHP, same
+# extensions (gd, zip, pcntl, apcu), same tools (jq, ffmpeg). Tests run
+# against exactly what ships, so a tool that is missing or extra in the
+# test image cannot hide a production failure or invent one. The test image
+# stays exif-free like production: the pipeline uses the native reader in
+# lib/exif-utils.php, and tests should exercise that implementation.
+#
+# What this layer adds on top of production:
+#   - dev vendor (phpunit), baked in so neither host-side composer nor a
+#     host vendor/ directory is needed
+#   - ENTRYPOINT/CMD/HEALTHCHECK reset: `docker run` executes the given
+#     command directly instead of starting Apache, cron, ProFTPD, etc.
+#
+# The image has no server, so it runs the Unit suite. Server-backed tests
+# run against the isolated compose stack instead (make test-docker-http).
+#
+# Build (in order; see also `make build-test-image`):
+#   docker build -f docker/Dockerfile -t aviationwx-prod:local .
+#   docker build -f docker/Dockerfile.test \
+#     --build-arg COMPOSER_LOCK_SHA256=$(sha256sum composer.lock | cut -d' ' -f1) \
+#     -t aviationwx-test:layered .
+#
+# Run the suite (see also `make test-docker`):
+#   docker run --rm -v "$PWD":/var/www/html -v /var/www/html/vendor \
+#     -u "$(id -u):$(id -g)" -e APP_ENV=testing -e HOME=/tmp aviationwx-test:layered \
+#     php vendor/bin/phpunit --testsuite Unit --no-coverage
+#
+# Why the second -v: the repo bind mount hides the image's vendor/ (a fresh
+# worktree has none, and the prod vendor is --no-dev). The anonymous volume
+# at /var/www/html/vendor is initialized from this image on every run, so
+# the baked dev vendor is what tests see, and `docker run --rm` discards it
+# afterwards. Nothing accumulates, and the vendor always matches the image
+# the suite ran against.
+
+# Base is the local production build by default. To layer on a different
+# base (e.g. a published edge tag), build with --build-arg BASE_IMAGE=<tag>.
+ARG BASE_IMAGE=aviationwx-prod:local
+FROM ${BASE_IMAGE}
+
+# Add dev dependencies (phpunit) on top of production's --no-dev vendor.
+# composer.json and composer.lock are already in /var/www/html from the
+# production build. The cache mount keeps rebuilds fast; composer install
+# runs as root and the resulting files are world-readable, so the suite can
+# run as a non-root user (-u on the docker run line). Composer's cache dir
+# is /root/.cache/composer (check with `composer config --list`); mounting
+# a different path silently bakes the cache into the image layer instead.
+RUN --mount=type=cache,target=/root/.cache/composer,sharing=locked \
+    composer install --no-interaction --prefer-dist --optimize-autoloader --no-progress
+
+# Stamp the composer.lock hash the baked vendor was installed from so
+# `make test-docker` can detect drift and fail instead of silently testing a
+# stale dependency set. build-test-image passes the real hash; a manual build
+# without the build-arg stamps "unknown" and fails the check.
+ARG COMPOSER_LOCK_SHA256=unknown
+LABEL aviationwx.composer-lock-sha256="${COMPOSER_LOCK_SHA256}"
+
+# ssh-keygen refuses to run for a uid with no passwd entry ("No user exists
+# for uid NNNN", exit 255). The suite runs as the host user (-u), which the
+# image has never heard of. A static entry for the common first-user uid
+# keeps the SSH key tests running instead of skipping; hosts on other uids
+# still skip, with no regression.
+RUN echo 'tester:x:1000:1000::/tmp:/usr/sbin/nologin' >> /etc/passwd
+
+# Do not inherit the production entrypoint (tini + docker-entrypoint.sh:
+# Apache, cron, ProFTPD, fail2ban). Tests invoke phpunit directly. The
+# production image defines no CMD, so a bare `docker run` here would rely on
+# daemon quirks; an explicit empty CMD makes it fail loudly everywhere.
+ENTRYPOINT []
+CMD []
+
+# The production healthcheck probes Apache over HTTP; nothing is serving here.
+HEALTHCHECK NONE

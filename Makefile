@@ -14,7 +14,7 @@
 # docker/docker-compose.override.yml.example to it to customize.
 COMPOSE_OVERRIDE := $(if $(wildcard docker/docker-compose.override.yml),-f docker/docker-compose.override.yml,)
 
-.PHONY: help init build build-force up down down-prod restart logs shell test test-unit test-integration test-external-apis test-browser test-local test-error-detector metrics-test smoke clean config config-check config-example dev update-leaflet test-up test-down test-shell test-logs test-e2e test-clean smoke-test station-power-fetch check-builtin-aviation-links verify-wmm-coefficients update-wmm-coefficients
+.PHONY: help init build build-force build-test-image up down down-prod restart logs shell test test-unit test-integration test-external-apis test-browser test-local test-error-detector metrics-test smoke clean config config-check config-example dev update-leaflet test-up test-down test-shell test-logs test-e2e test-clean test-docker test-docker-http test-docker-shell smoke-test station-power-fetch check-builtin-aviation-links verify-wmm-coefficients update-wmm-coefficients
 
 help: ## Show this help message
 	@echo ''
@@ -25,7 +25,7 @@ help: ## Show this help message
 	@grep -E '^(dev|up|down|down-prod|restart|logs|shell|station-power-fetch):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
 	@echo ''
 	@echo '\033[1;33mTesting:\033[0m'
-	@grep -E '^(test|test-ci|test-unit|test-integration|test-external-apis|test-e2e|test-browser|test-local|metrics-test|smoke|smoke-test|check-builtin-aviation-links|verify-wmm-coefficients|update-wmm-coefficients):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^(test|test-ci|test-unit|test-integration|test-external-apis|test-e2e|test-browser|test-local|test-docker|test-docker-http|test-docker-shell|metrics-test|smoke|smoke-test|check-builtin-aviation-links|verify-wmm-coefficients|update-wmm-coefficients):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 	@echo ''
 	@echo '\033[1;33mTest Environment (Isolated):\033[0m'
 	@grep -E '^(test-up|test-down|test-shell|test-logs|test-clean):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -34,7 +34,7 @@ help: ## Show this help message
 	@grep -E '^(init|config|config-check|config-example|runways-cache-reset):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 	@echo ''
 	@echo '\033[1;33mBuild & Cleanup:\033[0m'
-	@grep -E '^(build|build-force|clean|update-leaflet):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^(build|build-force|build-test-image|clean|update-leaflet):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 	@echo ''
 	@echo 'See docs/LOCAL_SETUP.md for complete setup guide'
 	@echo ''
@@ -396,8 +396,24 @@ update-leaflet: ## Update Leaflet and MarkerCluster (install npm packages and co
 
 test-up: ## Start isolated test container (port 9080, test fixtures)
 	@echo "Starting isolated test environment..."
+	# Stop any running stack first. Wiping the cache under a live container
+	# orphans its bind mount: the container keeps the deleted inode while the
+	# host gets a fresh, disconnected directory, and up -d no-ops on an
+	# unchanged config instead of re-binding.
+	@docker compose -f docker/docker-compose.test.yml down
 	@echo "Cleaning test cache for fresh state..."
-	@rm -rf /tmp/aviationwx-cache-test
+	# The container entrypoint chowns this bind mount to www-data (uid 33),
+	# so after the first run the host user cannot rm it. Fall back to a root
+	# container; if even that fails, print the manual fix instead of reusing
+	# a stale cache. Mount /tmp, not the cache dir itself: rm on a bind mount
+	# exits 1 (the mount point can't be removed), which trips this chain's own
+	# error path. Mount the parent, rm the subdir.
+	@rm -rf /tmp/aviationwx-cache-test 2>/dev/null || \
+		docker run --rm -v /tmp:/host-tmp alpine:3.25.1 rm -rf /host-tmp/aviationwx-cache-test || \
+		{ echo "❌ Cannot clean /tmp/aviationwx-cache-test (www-data-owned from a previous container run)."; \
+		  echo "   Fix: sudo rm -rf /tmp/aviationwx-cache-test" >&2; \
+		  echo "   Rootless docker? Container root maps to your host user, which cannot delete these files; retry the fallback with -u 33:33." >&2; \
+		  exit 1; }
 	@mkdir -p /tmp/aviationwx-cache-test
 	@test -f vendor/bin/phpunit || (echo "❌ vendor/bin/phpunit missing; run 'composer install' first" >&2; exit 1)
 	@docker compose -f docker/docker-compose.test.yml build
@@ -447,8 +463,102 @@ test-logs: ## View test container logs
 test-clean: ## Remove test containers, volumes, and cache
 	@echo "Cleaning up test environment..."
 	@docker compose -f docker/docker-compose.test.yml down -v
-	@rm -rf /tmp/aviationwx-cache-test
+	# Same www-data-owned cache problem test-up handles: the entrypoint
+	# chowns it to uid 33, so the host rm can fail. Same fallback chain.
+	@rm -rf /tmp/aviationwx-cache-test 2>/dev/null || \
+		docker run --rm -v /tmp:/host-tmp alpine:3.25.1 rm -rf /host-tmp/aviationwx-cache-test || \
+		{ echo "❌ Cannot clean /tmp/aviationwx-cache-test (www-data-owned from a previous container run)."; \
+		  echo "   Fix: sudo rm -rf /tmp/aviationwx-cache-test" >&2; \
+		  echo "   Rootless docker? Container root maps to your host user, which cannot delete these files; retry the fallback with -u 33:33." >&2; \
+		  exit 1; }
 	@echo "✓ Test environment cleaned"
+
+# Layered test image: a thin layer on the local production build (same PHP,
+# same extensions, same tools) plus phpunit baked in. No host-side composer
+# or vendor/ needed. See docker/Dockerfile.test for the full rationale.
+PROD_BASE_IMAGE := aviationwx-prod:local
+TEST_IMAGE := aviationwx-test:layered
+
+build-test-image: ## Build local prod base + layered test image (docker/Dockerfile.test)
+	docker build -f docker/Dockerfile -t $(PROD_BASE_IMAGE) .
+	@h=$$(sha256sum composer.lock 2>/dev/null | cut -d' ' -f1); \
+	if [ -z "$$h" ]; then \
+		echo "❌ cannot hash composer.lock; the test image would get an empty" >&2; \
+		echo "   label and fail test-docker. Check that composer.lock exists." >&2; \
+		exit 1; \
+	fi; \
+	docker build -f docker/Dockerfile.test \
+		--build-arg BASE_IMAGE=$(PROD_BASE_IMAGE) \
+		--build-arg COMPOSER_LOCK_SHA256=$$h \
+		-t $(TEST_IMAGE) .
+
+# test-docker runs the Unit suite only: the image has no server, so the
+# server-backed tests would skip by design. They run against the isolated
+# compose stack instead (test-docker-http), the same pattern CI uses.
+test-docker: ## Run the Unit suite in the layered test image (no server; HTTP tests: test-docker-http)
+	@docker image inspect $(TEST_IMAGE) >/dev/null 2>&1 || { \
+		echo "❌ $(TEST_IMAGE) not built; run 'make build-test-image' first" >&2; \
+		exit 1; \
+	}
+	# The image bakes vendor/ from composer.lock at build time. If the lock
+	# changed since, the baked vendor is stale and the suite would test the
+	# wrong dependency set. Fail instead of silently running against it.
+	@host_lock=$$(sha256sum composer.lock 2>/dev/null | cut -d' ' -f1); \
+	if [ -z "$$host_lock" ]; then \
+		echo "❌ composer.lock missing or unreadable; cannot verify the baked vendor." >&2; \
+		exit 1; \
+	fi; \
+	image_lock=$$(docker image inspect $(TEST_IMAGE) \
+		--format '{{index .Config.Labels "aviationwx.composer-lock-sha256"}}' 2>/dev/null); \
+	if [ "$$host_lock" != "$$image_lock" ]; then \
+		echo "❌ The vendor baked into $(TEST_IMAGE) does not match composer.lock." >&2; \
+		echo "   The lock changed since the image was built (or the image predates" >&2; \
+		echo "   this check). Run 'make build-test-image' to refresh it." >&2; \
+		exit 1; \
+	fi
+	docker run --rm \
+		-v "$(CURDIR)":/var/www/html \
+		-v /var/www/html/vendor \
+		-u $(shell id -u):$(shell id -g) \
+		-e APP_ENV=testing \
+		-e HOME=/tmp \
+		$(TEST_IMAGE) \
+		php vendor/bin/phpunit --testsuite Unit --no-coverage $(PHPUNIT_ARGS)
+
+test-docker-shell: ## Open a shell in the layered test image with the repo mounted
+	@docker image inspect $(TEST_IMAGE) >/dev/null 2>&1 || { \
+		echo "❌ $(TEST_IMAGE) not built; run 'make build-test-image' first" >&2; \
+		exit 1; \
+	}
+	docker run --rm -it \
+		-v "$(CURDIR)":/var/www/html \
+		-v /var/www/html/vendor \
+		-u $(shell id -u):$(shell id -g) \
+		-e APP_ENV=testing \
+		-e HOME=/tmp \
+		$(TEST_IMAGE) \
+		bash
+
+# Server-backed tests: the layered image has no HTTP server, so these run
+# against the isolated compose stack, in-container as www-data. That is the
+# same pattern CI's native-HTTP step uses: www-data owns the cache,
+# 127.0.0.1 passes the internal-endpoint local-access checks, and the cache
+# path ends in /cache as the path assertions expect. The file set mirrors
+# CI's step exactly; widening it (rate-limit budget under full-suite load,
+# fixture-dependent page assertions) is tracked in #556. Like the
+# other stack targets, this needs the host vendor/ (test-up checks for it).
+test-docker-http: test-up ## Run CI's server-backed tests in the stack (in-container www-data, like CI)
+	@echo "Running server-backed tests in the isolated stack..."
+	@docker compose -f docker/docker-compose.test.yml exec -u www-data -T web \
+		env TEST_CACHE_DIR=/var/www/html/cache TEST_API_URL=http://127.0.0.1 APP_ENV=testing \
+		php vendor/bin/phpunit \
+		tests/Integration/PublicApiWebcamTest.php \
+		tests/Integration/PublicApiWifiLoggerUploadTest.php \
+		tests/Integration/SubdomainRoutingTest.php \
+		tests/Integration/NotamApiServeStateTest.php \
+		--testdox --no-coverage $(PHPUNIT_ARGS) \
+		|| (echo ""; echo "⚠️  Some server-backed tests failed. Check output above."; $(MAKE) test-down; exit 1)
+	@$(MAKE) test-down
 
 test-e2e: ## Run E2E tests with ephemeral test container (starts, tests, stops)
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
