@@ -543,21 +543,19 @@ test-docker-shell: ## Open a shell in the layered test image with the repo mount
 # against the isolated compose stack, in-container as www-data. That is the
 # same pattern CI's native-HTTP step uses: www-data owns the cache,
 # 127.0.0.1 passes the internal-endpoint local-access checks, and the cache
-# path ends in /cache as the path assertions expect. The file set mirrors
-# CI's step exactly; widening it (rate-limit budget under full-suite load,
-# fixture-dependent page assertions) is tracked in #556. Like the
-# other stack targets, this needs the host vendor/ (test-up checks for it).
-test-docker-http: test-up ## Run CI's server-backed tests in the stack (in-container www-data, like CI)
-	@echo "Running server-backed tests in the isolated stack..."
+# path ends in /cache as the path assertions expect. CI's step runs a
+# four-file subset; this target runs the whole Integration suite. The
+# rate-limit budget and fixture-dependent page assertions that used to
+# block a full-suite run here are fixed (#556). Like the other stack
+# targets, this needs the host vendor/ (test-up checks for it).
+test-docker-http: test-up ## Run the full Integration suite in the stack (in-container www-data, like CI)
+	@echo "Running the full Integration suite in the isolated stack..."
 	@docker compose -f docker/docker-compose.test.yml exec -u www-data -T web \
 		env TEST_CACHE_DIR=/var/www/html/cache TEST_API_URL=http://127.0.0.1 APP_ENV=testing \
 		php vendor/bin/phpunit \
-		tests/Integration/PublicApiWebcamTest.php \
-		tests/Integration/PublicApiWifiLoggerUploadTest.php \
-		tests/Integration/SubdomainRoutingTest.php \
-		tests/Integration/NotamApiServeStateTest.php \
+		--testsuite Integration \
 		--testdox --no-coverage $(PHPUNIT_ARGS) \
-		|| (echo ""; echo "⚠️  Some server-backed tests failed. Check output above."; $(MAKE) test-down; exit 1)
+		|| (echo ""; echo "⚠️  Some Integration tests failed. Check output above."; $(MAKE) test-down; exit 1)
 	@$(MAKE) test-down
 
 test-e2e: ## Run E2E tests with ephemeral test container (starts, tests, stops)
