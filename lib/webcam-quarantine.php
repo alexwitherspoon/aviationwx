@@ -78,11 +78,9 @@ function quarantineImage(string $sourceFile, string $airportId, int $camIndex, s
 
     if ($encodeFailed || $writeOk === false) {
         // Sanitize the fields that can carry invalid UTF-8 so this entry
-        // always encodes. A dirty basename (invalid UTF-8 in the quarantined
-        // filename) would otherwise make json_encode fail inside
-        // aviationwx_log and degrade the whole line to a bare newline: the
-        // loud error going silent in exactly the case this branch exists to
-        // catch.
+        // always encodes. The logger substitutes invalid bytes as U+FFFD
+        // (#552); this keeps the guarantee local to the quarantine path,
+        // so the loud error never depends on the logger's encode flags.
         $errorContext = [
             'airport' => quarantineLogSafeString($airportId),
             'cam' => $camIndex,
@@ -113,9 +111,10 @@ function quarantineImage(string $sourceFile, string $airportId, int $camIndex, s
  * Return a version of $value that json_encode() will always accept.
  *
  * A quarantined filename can carry invalid UTF-8, and that basename lands
- * in the error entry's file/log_path fields. aviationwx_log() json_encodes
- * the whole entry, so one bad byte would turn the line into a bare newline
- * and lose the error. Invalid bytes become U+FFFD: visible, not silent.
+ * in the error entry's file/log_path fields. The logger substitutes
+ * invalid bytes as U+FFFD (#552), so this sanitizer is defense in depth:
+ * the error entry stays encodable even if the logger's encode flags ever
+ * change. Invalid bytes become U+FFFD here too: visible, not silent.
  *
  * @param string $value Raw string; may carry invalid UTF-8
  * @return string Encodable string. Invalid bytes become U+FFFD, or '' if

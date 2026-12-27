@@ -193,9 +193,9 @@ class WebcamQuarantineTest extends TestCase
     /**
      * The invalid UTF-8 can be in the filename itself, not just $context.
      * The basename then lands in the metadata payload and in the error
-     * entry's file/log_path. Without sanitizing, the error entry would
-     * fail to encode inside aviationwx_log and degrade to a bare newline:
-     * the loud error going silent in exactly the case it exists to catch.
+     * entry's file/log_path. The sanitizer keeps the entry encodable on
+     * its own terms: the logger substitutes invalid bytes as U+FFFD
+     * (#552), but the loud error must not depend on that flag.
      */
     public function testQuarantineImage_UnencodableFilename_StillQuarantinesAndLogsError(): void
     {
@@ -234,11 +234,11 @@ class WebcamQuarantineTest extends TestCase
 
     /**
      * A dirty $airportId is the one string field the error context did not
-     * sanitize, so an invalid byte there would fail aviationwx_log's own
-     * json_encode and silence the error the same way a dirty filename did.
-     * Airport ids come from operator-controlled config, not remote input, but
-     * the contract is that the error entry always encodes, so it is sanitized
-     * like the rest.
+     * sanitize. An invalid byte there used to fail aviationwx_log's own
+     * json_encode; the logger substitutes invalid bytes as U+FFFD (#552),
+     * but the contract here stays local: the error entry always encodes on
+     * its own terms. Airport ids come from operator-controlled config, not
+     * remote input, but the sanitizer covers the field like the rest.
      */
     public function testQuarantineImage_UnencodableAirport_StillQuarantinesAndLogsError(): void
     {

@@ -121,7 +121,12 @@ if (!function_exists('aviationwx_log')) {
  * 
  * Writes JSONL (JSON Lines) formatted log entries to log files.
  * Log rotation is handled by logrotate (with PHP fallback).
- * 
+ * Invalid UTF-8 in any field is substituted as U+FFFD rather than
+ * dropping the entry; an entry that still cannot encode (NAN/INF
+ * floats, recursive structures) is written as a minimal fallback
+ * naming the encode error. An entry never vanishes at encode time;
+ * the file write itself stays best-effort, as it always was.
+ *
  * Log levels: 'debug', 'info', 'warning', 'error', 'critical', 'alert', 'emergency'
  * Automatically records error events for rate monitoring when level is warning or above.
  * 
@@ -164,9 +169,36 @@ function aviationwx_log(string $level, string $message, array $context = [], str
         aviationwx_record_error_event($isInternal);
     }
     
-    // Format as JSONL (one JSON object per line)
-    $jsonLine = json_encode($entry, JSON_UNESCAPED_SLASHES) . "\n";
-    
+    // Format as JSONL (one JSON object per line). Invalid UTF-8 in any
+    // string becomes U+FFFD instead of failing the whole encode, so a
+    // dirty byte in a path or a camera-supplied string costs that byte,
+    // not the entry.
+    $jsonLine = json_encode($entry, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($jsonLine === false) {
+        // NAN/INF floats or recursive structures still fail the encode.
+        // Record a minimal entry naming the encode error so the loss is
+        // visible instead of vanishing. The unencodable context is
+        // dropped; every other field here is a plain string.
+        $encodeError = json_last_error_msg();
+        $fallback = [
+            'ts' => $now,
+            'level' => $entry['level'],
+            'request_id' => $entry['request_id'],
+            'message' => $message,
+            'log_type' => $logType,
+            'source' => $source,
+            'encode_error' => $encodeError,
+        ];
+        // Every fallback field is a string, and the substitute flag makes
+        // any string encodable, so this cannot fail. The check stays to
+        // keep the bare-newline path unreachable regardless.
+        $jsonLine = json_encode($fallback, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        if ($jsonLine === false) {
+            $jsonLine = '{"message":"log entry dropped: encoding failed"}';
+        }
+    }
+    $jsonLine .= "\n";
+
     // File-based logging
     aviationwx_init_log_dir();
     $logFile = aviationwx_get_log_file_path($logType);
