@@ -2467,11 +2467,22 @@ function validateRuntimeConfigSchema(array $config): array {
                         $errors = array_merge($errors, $pushValidation['errors']);
                     }
                 } else {
-                    if (!isset($cam['name']) || !isset($cam['url'])) {
+                    // Federated cameras carry base_url, not name+url. The
+                    // offline validator and hasWebcamAcquisitionConfigured()
+                    // gate on base_url, so the runtime load gate has to agree
+                    // or a well-formed federated config never loads. The full
+                    // per-type field and URL contract stays offline; this
+                    // branch is the minimum existence check.
+                    if (isset($cam['type']) && $cam['type'] === 'aviationwx_api') {
+                        if (!isset($cam['base_url']) || !is_string($cam['base_url']) || trim($cam['base_url']) === '') {
+                            $errors[] = "Airport '{$aid}' webcam index {$idx} missing required field (base_url)";
+                            continue;
+                        }
+                    } elseif (!isset($cam['name']) || !isset($cam['url'])) {
                         $errors[] = "Airport '{$aid}' webcam index {$idx} missing required fields (name,url)";
                         continue;
                     }
-                    if (isset($cam['type']) && !in_array($cam['type'], ['rtsp', 'mjpeg', 'static_jpeg', 'static_png', 'push'])) {
+                    if (isset($cam['type']) && !in_array($cam['type'], ['rtsp', 'mjpeg', 'static_jpeg', 'static_png', 'push', 'aviationwx_api'])) {
                         $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid type '{$cam['type']}'";
                     }
                     if (isset($cam['rtsp_transport']) && !in_array(strtolower($cam['rtsp_transport']), ['tcp', 'udp'])) {

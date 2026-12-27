@@ -6,6 +6,7 @@
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../../lib/config.php';
+require_once __DIR__ . '/../../lib/webcam-source-validation.php';
 
 class ConfigValidationTest extends TestCase
 {
@@ -5992,6 +5993,127 @@ class ConfigValidationTest extends TestCase
         $this->assertFalse($offline['valid']);
         $this->assertFalse($runtime['valid']);
         $this->assertSame($offline['errors'], $runtime['errors']);
+    }
+
+    // Runtime schema webcam branch (issue #565): the load-time gate must agree
+    // with the offline validator and the acquisition gate on aviationwx_api
+    // entries. Federated cameras carry base_url, not name+url, and the type
+    // belongs on the allow-list. The runtime branch used to reject every one
+    // of them, so a well-formed federated config failed to load.
+
+    public function testRuntimeSchemaAcceptsFederatedWebcamWithoutNameOrUrl(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'type' => 'aviationwx_api',
+                'base_url' => 'https://weather.example.com',
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertTrue(
+            $result['valid'],
+            'A well-formed aviationwx_api webcam must pass the runtime schema: ' . implode('; ', $result['errors'])
+        );
+        $this->assertSame([], $result['errors']);
+    }
+
+    public function testRuntimeSchemaRejectsFederatedWebcamWithMissingBaseUrl(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'type' => 'aviationwx_api',
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api without base_url must fail the load');
+        $this->assertStringContainsString(
+            'webcam index 0 missing required field (base_url)',
+            implode('; ', $result['errors'])
+        );
+    }
+
+    public function testRuntimeSchemaRejectsFederatedWebcamWithBlankOrNonStringBaseUrl(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            ['type' => 'aviationwx_api', 'base_url' => '   '],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Blank base_url must fail the load');
+        $this->assertStringContainsString('base_url', implode('; ', $result['errors']));
+
+        $config['airports']['kspb']['webcams'] = [
+            ['type' => 'aviationwx_api', 'base_url' => 12345],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Non-string base_url must fail the load');
+        $this->assertStringContainsString('base_url', implode('; ', $result['errors']));
+    }
+
+    public function testRuntimeSchemaPullWebcamContractUnchanged(): void
+    {
+        // Pull cameras still require name+url, and an unknown type is still
+        // rejected. The aviationwx_api branch must not disturb either.
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            ['type' => 'mjpeg', 'name' => 'Runway cam'],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'A pull camera without url must still fail');
+        $this->assertStringContainsString('missing required fields (name,url)', implode('; ', $result['errors']));
+
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Runway cam', 'type' => 'foobar', 'url' => 'https://example.com/cam.jpg'],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'An unknown webcam type must still fail');
+        $this->assertStringContainsString("invalid type 'foobar'", implode('; ', $result['errors']));
+    }
+
+    public function testAllWebcamGatesAgreeOnFederatedWebcamVerdict(): void
+    {
+        // Drift guard: the runtime schema, the offline validator, and the
+        // acquisition gate must reach the same verdict on the same
+        // aviationwx_api entry. Issue #565 lived in exactly this agreement
+        // gap: the offline validator and the gate accepted federated
+        // entries while the runtime load gate rejected every one of them.
+        $webcam = [
+            'name' => 'Federated runway cam',
+            'type' => 'aviationwx_api',
+            'base_url' => 'https://weather.example.com',
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'Runtime schema must accept a well-formed federated entry: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'Offline validator must accept a well-formed federated entry: ' . implode('; ', $offline['errors'])
+        );
+        $this->assertTrue(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate must see a well-formed federated entry as configured'
+        );
+
+        // The same three gates must reject the same malformed entry.
+        $config['airports']['kspb']['webcams'] = [['type' => 'aviationwx_api']];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'Runtime schema must reject a federated entry without base_url');
+        $this->assertFalse($offline['valid'], 'Offline validator must reject a federated entry without base_url');
+        $this->assertFalse(
+            hasWebcamAcquisitionConfigured(['type' => 'aviationwx_api']),
+            'Acquisition gate must not see a base_url-less entry as configured'
+        );
     }
 
     /**
