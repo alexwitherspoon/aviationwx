@@ -86,6 +86,32 @@ class WebcamVariantManifestTest extends TestCase
     }
 
     /**
+     * A manifest file that decodes to valid JSON but is not an array must
+     * resolve to null, not fatal on the ?array return type. The pipeline
+     * only writes arrays; a scalar means hand-edited or externally
+     * corrupted content. A non-array APCu entry must not be returned
+     * either: it falls through to the disk read instead.
+     */
+    public function testGetVariantManifest_NonArrayManifest_ReturnsNull(): void
+    {
+        $camIndex = 0;
+        $ts = 1704326400;
+        $framesDir = getWebcamFramesDir($this->airportId, $camIndex, $ts);
+        ensureCacheDir($framesDir);
+        file_put_contents($framesDir . '/' . $ts . '_manifest.json', '123');
+
+        $this->assertNull(getVariantManifest($this->airportId, $camIndex, $ts));
+
+        if (function_exists('apcu_store')) {
+            $frameKey = 'webcam_variant_manifest:' . $this->airportId . ':' . $camIndex . ':' . $ts;
+            @apcu_delete($frameKey);
+            apcu_store($frameKey, 'not-an-array');
+            $this->assertNull(getVariantManifest($this->airportId, $camIndex, $ts));
+            @apcu_delete($frameKey);
+        }
+    }
+
+    /**
      * Missing variants key is valid (treated as no height variants); only original/expected totals apply.
      */
     public function testGetVariantAvailabilityCounts_MissingVariantsKey_ReturnsCounts(): void

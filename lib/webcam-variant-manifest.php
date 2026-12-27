@@ -148,14 +148,15 @@ function cleanupOrphanedManifestTempFiles(string $hourDir, int $maxAgeSeconds = 
  * @param string $airportId Airport identifier
  * @param int $camIndex Camera index (0-based)
  * @param int $timestamp Image timestamp
- * @return array|null Manifest array or null if not found
+ * @return array|null Manifest array, or null if not found or corrupted
  */
 function getVariantManifest(string $airportId, int $camIndex, int $timestamp): ?array {
-    // Try APCu first
+    // Try APCu first. A non-array entry is corrupted content, not a
+    // manifest: fall through to the disk read instead of returning it.
     $cacheKey = "webcam_variant_manifest:{$airportId}:{$camIndex}:{$timestamp}";
     if (function_exists('apcu_fetch')) {
         $manifest = apcu_fetch($cacheKey, $success);
-        if ($success) {
+        if ($success && is_array($manifest)) {
             return $manifest;
         }
     }
@@ -171,7 +172,10 @@ function getVariantManifest(string $airportId, int $camIndex, int $timestamp): ?
     }
     
     $manifest = json_decode($jsonData, true);
-    if ($manifest === null) {
+    // Invalid JSON decodes to null and valid non-array JSON to a scalar.
+    // The pipeline only writes arrays, so anything else is corrupted
+    // content: fail closed rather than trip the ?array return type.
+    if (!is_array($manifest)) {
         return null;
     }
     
