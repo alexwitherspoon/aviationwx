@@ -16,6 +16,7 @@ class HtmlOutputValidationTest extends TestCase
     private $baseUrl;
     private $cachedHtml = null;
     private $cachedHtmlAirport = null;
+    private $scriptCache = [];
     
     protected function setUp(): void
     {
@@ -48,8 +49,47 @@ class HtmlOutputValidationTest extends TestCase
         
         $this->cachedHtml = $response['body'];
         $this->cachedHtmlAirport = $airport;
-        
+
         return $this->cachedHtml;
+    }
+
+    /**
+     * Find the <script src="..."> for a named JS asset in the page HTML, fetch
+     * it over HTTP, and return its contents. Cached per asset name.
+     *
+     * A missing <script src> reference is a regression in what the page ships,
+     * so it fails here instead of returning null. Only a present-but-unreachable
+     * fetch returns null, which callers treat as a transient skip.
+     *
+     * The dashboard JavaScript was moved out of inline <script> tags into
+     * versioned external files (public/js/airport-dashboard.js and friends),
+     * so assertions about endpoint URLs and weather functions have to run
+     * against the referenced asset, not the page HTML.
+     */
+    private function getExternalScriptContent(string $html, string $fileName): ?string
+    {
+        if (array_key_exists($fileName, $this->scriptCache)) {
+            return $this->scriptCache[$fileName];
+        }
+
+        $pattern = '/<script[^>]+src=["\'][^"\']*' . preg_quote($fileName, '/') . '[^"\']*["\']/i';
+        if (!preg_match($pattern, $html, $tagMatch)) {
+            $this->fail("Airport page no longer references {$fileName} via a <script src> tag");
+        }
+        if (!preg_match('/src=["\']([^"\']+)["\']/', $tagMatch[0], $srcMatch)) {
+            $this->fail("Could not extract a src attribute from the {$fileName} <script> tag");
+        }
+
+        // src is root-relative (e.g. /public/js/airport-dashboard.js?v=...);
+        // makeRequest prepends the base URL.
+        $response = $this->makeRequest($srcMatch[1]);
+        $content = null;
+        if ($response['http_code'] == 200 && $response['body'] !== '') {
+            $content = $response['body'];
+        }
+
+        $this->scriptCache[$fileName] = $content;
+        return $content;
     }
     
     /**
@@ -488,6 +528,22 @@ class HtmlOutputValidationTest extends TestCase
             return;
         }
         
+        // The weather fetch lives in the external dashboard JS, not inline in
+        // the page. Fetch it so the endpoint assertions run against the code
+        // that actually issues the request.
+        $dashboardJs = $this->getExternalScriptContent($html, 'airport-dashboard.js');
+        if ($dashboardJs === null) {
+            $this->markTestSkipped('airport-dashboard.js referenced by the page is not reachable');
+            return;
+        }
+        
+        // Verify the correct endpoint is used by the dashboard JS
+        $this->assertStringContainsString(
+            '/api/weather.php',
+            $dashboardJs,
+            "Dashboard JavaScript should call the /api/weather.php endpoint"
+        );
+        
         // Check for incorrect weather.php calls (should be /api/weather.php)
         // Look for patterns like: "/weather.php?" or "weather.php?" but not "/api/weather.php"
         $incorrectPatterns = [
@@ -496,17 +552,19 @@ class HtmlOutputValidationTest extends TestCase
         ];
         
         $errors = [];
-        foreach ($incorrectPatterns as $pattern) {
-            if (preg_match_all($pattern, $html, $matches)) {
-                foreach ($matches[0] as $match) {
-                    // Get context around the match
-                    $matchIndex = strpos($html, $match);
-                    $context = substr($html, max(0, $matchIndex - 50), 150);
-                    
-                    // If context doesn't contain /api/weather.php, it's an error
-                    if (strpos($context, '/api/weather.php') === false && 
-                        strpos($context, 'api/weather.php') === false) {
-                        $errors[] = "Found incorrect weather API call: {$match}";
+        foreach (['page' => $html, 'dashboard JS' => $dashboardJs] as $label => $subject) {
+            foreach ($incorrectPatterns as $pattern) {
+                if (preg_match_all($pattern, $subject, $matches)) {
+                    foreach ($matches[0] as $match) {
+                        // Get context around the match
+                        $matchIndex = strpos($subject, $match);
+                        $context = substr($subject, max(0, $matchIndex - 50), 150);
+                        
+                        // If context doesn't contain /api/weather.php, it's an error
+                        if (strpos($context, '/api/weather.php') === false && 
+                            strpos($context, 'api/weather.php') === false) {
+                            $errors[] = "[{$label}] Found incorrect weather API call: {$match}";
+                        }
                     }
                 }
             }
@@ -518,17 +576,10 @@ class HtmlOutputValidationTest extends TestCase
                 "Errors found:\n" . implode("\n", $errors)
             );
         }
-        
-        // Verify correct endpoint is used
-        $this->assertStringContainsString(
-            '/api/weather.php',
-            $html,
-            "JavaScript should call /api/weather.php endpoint"
-        );
     }
     
     /**
-     * Test that required JavaScript functions are defined in HTML
+     * Test that required JavaScript functions are defined in the dashboard JS
      * This ensures critical functions like fetchWeather, displayWeather, updateWeatherTimestamp exist
      */
     public function testAirportPage_RequiredJavaScriptFunctionsDefined()
@@ -540,8 +591,15 @@ class HtmlOutputValidationTest extends TestCase
             return;
         }
         
+        // The weather functions live in the external dashboard JS now, not in
+        // inline script tags. Fetch the referenced asset and assert there.
+        $dashboardJs = $this->getExternalScriptContent($html, 'airport-dashboard.js');
+        if ($dashboardJs === null) {
+            $this->markTestSkipped('airport-dashboard.js referenced by the page is not reachable');
+            return;
+        }
+        
         // Required functions that should be defined
-        // Search directly in HTML (functions are in inline script tags)
         $requiredFunctions = [
             'fetchWeather',
             'displayWeather',
@@ -551,8 +609,7 @@ class HtmlOutputValidationTest extends TestCase
         $missingFunctions = [];
         
         foreach ($requiredFunctions as $funcName) {
-            // Check if function is defined in HTML (various patterns)
-            // Search the entire HTML, not just extracted JavaScript
+            // Check if function is defined in the dashboard JS (various patterns)
             $patterns = [
                 "/async\s+function\s+{$funcName}\s*\(/",   // async function fetchWeather(
                 "/function\s+{$funcName}\s*\(/",           // function fetchWeather(
@@ -566,12 +623,7 @@ class HtmlOutputValidationTest extends TestCase
             
             $found = false;
             foreach ($patterns as $pattern) {
-                // Remove PHP code blocks before matching (PHP code within script tags)
-                $htmlForMatching = preg_replace('/<\?php[\s\S]*?\?>/', '', $html);
-                $htmlForMatching = preg_replace('/<\?=[\s\S]*?\?>/', '', $htmlForMatching);
-                $htmlForMatching = preg_replace('/<\?[\s\S]*?\?>/', '', $htmlForMatching);
-                
-                if (preg_match($pattern, $htmlForMatching)) {
+                if (preg_match($pattern, $dashboardJs)) {
                     $found = true;
                     break;
                 }
@@ -584,7 +636,7 @@ class HtmlOutputValidationTest extends TestCase
         
         if (!empty($missingFunctions)) {
             $this->fail(
-                "Required JavaScript functions not found in HTML: " . implode(', ', $missingFunctions) . "\n" .
+                "Required JavaScript functions not found in airport-dashboard.js: " . implode(', ', $missingFunctions) . "\n" .
                 "These functions are critical for weather data display and updates."
             );
         }

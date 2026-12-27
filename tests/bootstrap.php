@@ -487,6 +487,104 @@ function seedMockWebcamData(array $airports = ['kspb'], int $webcamsPerAirport =
     }
 }
 
+/**
+ * Seed mock weather cache data for integration tests
+ *
+ * cleanTestCache() removes weather cache files at startup, and the scheduler
+ * that normally repopulates them runs on its own refresh interval. Tests that
+ * fetch the airport dashboard over HTTP in that window render an empty
+ * "Weather data at this airport from" section, because the page reads the
+ * cache directly. This mirrors the app's mock path: generateMockWeatherData()
+ * derives _field_source_map / _field_station_map from the airport's
+ * weather_sources, and we write the result where the dashboard reads it so
+ * attribution renders deterministically.
+ *
+ * @param array $airportIds List of airport IDs to seed (default: ['kspb'])
+ */
+function seedMockWeatherData(array $airportIds = ['kspb']): void {
+    foreach ($airportIds as $airportId) {
+        $result = findAirportByIdentifier($airportId);
+        if ($result === null || !isset($result['airport']) || !isset($result['airportId'])) {
+            continue;
+        }
+
+        $airport = $result['airport'];
+        $resolvedAirportId = $result['airportId'];
+
+        $weather = generateMockWeatherData($resolvedAirportId, $airport);
+        // Both staleness layers read this key. Server-side, an empty per-field map
+        // falls back to source-level timestamps, keeping the mock's fresh fields
+        // intact in rendered HTML. The frontend treats a missing entry as stale
+        // (browser-only; these tests assert server HTML). Seed the key so the
+        // shape is present.
+        $weather['_field_obs_time_map'] = [];
+
+        ensureCacheDir(CACHE_WEATHER_DIR);
+        @file_put_contents(getWeatherCachePath($resolvedAirportId), json_encode($weather));
+    }
+}
+
+/**
+ * Pre-warm the derived system-health cache for integration tests
+ *
+ * The status page reads CACHE_SYSTEM_HEALTH_FILE through
+ * getCachedDataBackgroundFirst(). In the web process (apache2handler) synchronous
+ * compute is disabled, so a cold cache, or the zero-count envelope the scheduler
+ * snapshots from an empty cache at container start, renders an empty component list
+ * and the status-page assertions fail. The scheduler re-warms the file on a 120s
+ * cycle, but that is a race against test start. Recompute here, after the
+ * webcam/weather seeding, so the envelope reflects the seeded cache state from the
+ * first ?status=1 request. Mirrors the system-health write path of
+ * scripts/fetch-status-health.php, the scheduler's pre-warm worker (that worker
+ * also seeds the public API and airport health caches; out of scope here).
+ */
+function seedStatusHealthCache(): void {
+    require_once __DIR__ . '/../lib/status-checks.php';
+    require_once __DIR__ . '/../lib/cached-data-loader.php';
+
+    $systemHealth = checkSystemHealth();
+    persistCachedDataEnvelope('status_system_health', CACHE_SYSTEM_HEALTH_FILE, $systemHealth, STATUS_HEALTH_CACHE_TTL);
+}
+
+/**
+ * Seed the OurAirports identity cache for integration tests
+ *
+ * The airport 404 page renders the "real airport, not in network" section, with
+ * its email CTAs, only when isValidRealAirport() recognizes the code. XXXX (North
+ * Pole Santa Airport) is recognized solely through the OurAirports identity JSON,
+ * which scripts/fetch-ourairports-bulk.php builds from airports.csv. The scheduler
+ * runs that bulk fetch asynchronously after container start, so on a cold stack the
+ * identity JSON is not there yet. Without it, neither the legacy ICAO list fallback
+ * nor the METAR fallback (consulted only when the ICAO list is unavailable)
+ * recognizes XXXX, so the first ?airport=xxxx request renders "Did You Mean"
+ * with no mailto. Seed a minimal CSV carrying the real XXXX row and run the
+ * production ingest so identity data is present from the first request. Skipped when
+ * the identity JSON already exists, so a warm stack keeps the scheduler's data.
+ * The seeded row is copied verbatim from the upstream airports.csv. The scheduler's
+ * bulk fetch may replace the seeded file mid-suite; because the row is a real
+ * upstream row, the re-ingest keeps recognizing XXXX either way.
+ */
+function seedOurAirportsIdentityCache(): void {
+    require_once __DIR__ . '/../lib/ourairports/ingest-airports.php';
+
+    if (is_readable(CACHE_OURAIRPORTS_FILE)) {
+        return;
+    }
+
+    if (!is_readable(CACHE_OURAIRPORTS_AIRPORTS_CSV)) {
+        ensureCacheDir(CACHE_OURAIRPORTS_DIR);
+        $csv = 'id,ident,type,name,latitude_deg,longitude_deg,elevation_ft,continent,iso_country,iso_region,municipality,scheduled_service,icao_code,iata_code,gps_code,local_code' . "\n"
+            . '613725,"GL-0021","large_airport","North Pole Santa Airport",90,0,,"NA","GL","GL-U-A","North Pole","yes","XXXX","XXX",,' . "\n";
+        if (@file_put_contents(CACHE_OURAIRPORTS_AIRPORTS_CSV, $csv) === false) {
+            fwrite(STDERR, "seedOurAirportsIdentityCache: could not write the seeded airports.csv; the XXXX 404 tests will not recognize the code\n");
+        }
+    }
+
+    if (!ingestOurAirportsIdentityFromDisk()) {
+        fwrite(STDERR, "seedOurAirportsIdentityCache: identity ingest failed; the XXXX 404 tests will not recognize the code\n");
+    }
+}
+
 // Clean before tests start (ensures clean, repeatable test state)
 if (getenv('APP_ENV') === 'testing') {
     cleanTestCache();
@@ -496,6 +594,22 @@ if (getenv('APP_ENV') === 'testing') {
     // Seed mock webcam data for integration tests
     // This ensures push webcam airports have data available
     seedMockWebcamData(['kspb'], 2);
+    
+    // Seed mock weather cache so the dashboard's data-source attribution
+    // renders for tests that fetch the airport page over HTTP
+    seedMockWeatherData(['kspb']);
+
+    // Seed the OurAirports identity JSON so the airport 404 page recognizes XXXX
+    // (North Pole Santa Airport) as a real airport from the first request, instead
+    // of racing the scheduler's async bulk fetch that normally populates it
+    seedOurAirportsIdentityCache();
+
+    // Recompute the derived system-health cache against the seeded webcam/weather
+    // data. The scheduler pre-warms this file on a 120s cycle, but the web process
+    // never computes synchronously, so a cold or zero-count envelope renders an
+    // empty component list. Warming here makes ?status=1 deterministic from the
+    // first request instead of waiting on the scheduler.
+    seedStatusHealthCache();
 }
 
 // Register cleanup after tests (allows normal operation to resume)

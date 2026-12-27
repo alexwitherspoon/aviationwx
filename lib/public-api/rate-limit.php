@@ -31,30 +31,15 @@ function checkPublicApiRateLimit(string $identifier, string $tier = 'anonymous',
 {
     // Health checks bypass rate limiting
     if ($isHealthCheck) {
-        $limits = getPublicApiRateLimits($tier);
-        $now = time();
-        // Same nested shape as the normal return path so getPublicApiRateLimitHeaders()
-        // receives minute/hour/day keys (not requests_per_* from getPublicApiRateLimits).
-        return [
-            'allowed' => true,
-            'tier' => $tier,
-            'limits' => [
-                'minute' => $limits['requests_per_minute'],
-                'hour' => $limits['requests_per_hour'],
-                'day' => $limits['requests_per_day'],
-            ],
-            'remaining' => [
-                'minute' => $limits['requests_per_minute'],
-                'hour' => $limits['requests_per_hour'],
-                'day' => $limits['requests_per_day'],
-            ],
-            'reset' => [
-                'minute' => $now + 60,
-                'hour' => $now + 3600,
-                'day' => $now + 86400,
-            ],
-            'retry_after' => null,
-        ];
+        return publicApiRateLimitAllowedResponse($tier);
+    }
+
+    // Test-mode bypass: the Integration suite's request volume would otherwise
+    // exhaust the anonymous budget, so tests expecting 200/400/401/404/503 would
+    // get 429s instead. PHPUnit tests that exercise enforcement set the force
+    // global.
+    if (!publicApiRateLimitShouldEnforce()) {
+        return publicApiRateLimitAllowedResponse($tier);
     }
     
     $limits = getPublicApiRateLimits($tier);
@@ -113,6 +98,76 @@ function checkPublicApiRateLimit(string $identifier, string $tier = 'anonymous',
         'reset' => $reset,
         'retry_after' => $retryAfter,
     ];
+}
+
+/**
+ * Build the "allow everything" rate-limit result (health checks and the
+ * test-mode bypass). Same nested shape as the normal return path so
+ * getPublicApiRateLimitHeaders() receives minute/hour/day keys (not
+ * requests_per_* from getPublicApiRateLimits).
+ *
+ * @param string $tier 'anonymous' or 'partner'
+ * @return array
+ */
+function publicApiRateLimitAllowedResponse(string $tier): array
+{
+    $limits = getPublicApiRateLimits($tier);
+    $now = time();
+
+    return [
+        'allowed' => true,
+        'tier' => $tier,
+        'limits' => [
+            'minute' => $limits['requests_per_minute'],
+            'hour' => $limits['requests_per_hour'],
+            'day' => $limits['requests_per_day'],
+        ],
+        'remaining' => [
+            'minute' => $limits['requests_per_minute'],
+            'hour' => $limits['requests_per_hour'],
+            'day' => $limits['requests_per_day'],
+        ],
+        'reset' => [
+            'minute' => $now + 60,
+            'hour' => $now + 3600,
+            'day' => $now + 86400,
+        ],
+        'retry_after' => null,
+    ];
+}
+
+/**
+ * Whether the public API budget should be enforced in the current environment.
+ *
+ * Test mode (APP_ENV=testing/test) and mock mode bypass enforcement, so the
+ * Integration suite's request volume does not exhaust the budget; tests
+ * expecting 200/400/401/404/503 would otherwise get 429s. Mirrors the NOTAM
+ * and upstream throttlers. PHPUnit tests that exercise enforcement set the
+ * force global.
+ */
+function publicApiRateLimitShouldEnforce(): bool
+{
+    if (!empty($GLOBALS['publicApiRateLimitTestForceEnforcement'])) {
+        return true;
+    }
+
+    return !isTestMode() && !shouldMockExternalServices();
+}
+
+/**
+ * PHPUnit only: enforce the public API budget while APP_ENV=testing.
+ */
+function publicApiRateLimitTestForceEnforcement(): void
+{
+    $GLOBALS['publicApiRateLimitTestForceEnforcement'] = true;
+}
+
+/**
+ * PHPUnit only: restore the default test-mode bypass for the public API budget.
+ */
+function publicApiRateLimitTestClearForceEnforcement(): void
+{
+    unset($GLOBALS['publicApiRateLimitTestForceEnforcement']);
 }
 
 /**

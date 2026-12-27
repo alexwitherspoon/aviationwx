@@ -86,7 +86,7 @@ class UploadSshHostKeysEndpointTest extends TestCase
         $this->assertSame(getSftpPort(), $response['json']['port']);
         $this->assertNotEmpty($response['json']['sha256']);
         foreach ($response['json']['sha256'] as $fp) {
-            $this->assertMatchesRegularExpression('/^SHA256:[A-Za-z0-9+/]+$/', $fp);
+            $this->assertMatchesRegularExpression('/^SHA256:[A-Za-z0-9+\/]+$/', $fp);
         }
     }
 

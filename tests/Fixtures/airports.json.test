@@ -360,6 +360,12 @@
           "url": "https://example.com/webcam-api.jpg",
           "approximate_heading": 180,
           "refresh_seconds": 60
+        },
+        {
+          "name": "Webcam API Fixture Cam 1",
+          "url": "https://example.com/webcam-api-cam1.jpg",
+          "approximate_heading": 90,
+          "refresh_seconds": 60
         }
       ]
     },
