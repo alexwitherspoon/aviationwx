@@ -122,10 +122,12 @@ if (!function_exists('aviationwx_log')) {
  * Writes JSONL (JSON Lines) formatted log entries to log files.
  * Log rotation is handled by logrotate (with PHP fallback).
  * Invalid UTF-8 in any field is substituted as U+FFFD rather than
- * dropping the entry; an entry that still cannot encode (NAN/INF
- * floats, recursive structures) is written as a minimal fallback
- * naming the encode error. An entry never vanishes at encode time;
- * the file write itself stays best-effort, as it always was.
+ * dropping the entry. An encode that returns false (NAN/INF floats,
+ * recursive structures, depth limits) is written as a minimal
+ * fallback naming the encode error. An encode that throws, such as a
+ * JsonSerializable whose jsonSerialize() throws, escapes uncaught;
+ * no JsonSerializable value exists in the repo today. The file write
+ * itself stays best-effort, as it always was.
  *
  * Log levels: 'debug', 'info', 'warning', 'error', 'critical', 'alert', 'emergency'
  * Automatically records error events for rate monitoring when level is warning or above.
