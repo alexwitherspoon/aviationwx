@@ -12,10 +12,10 @@ require_once dirname(__DIR__, 2) . '/lib/config.php';
  * Unit tests for resolveAirportIdentifierFromHost() (lib/config.php).
  *
  * Issue #500: with a three-label base_domain on a production TLD host the
- * apex and www hosts fell into the 3+ part fallback and resolved to the
- * first label as an airport id, 404ing the site. The configured
- * base_domain and its www alias must never resolve to an airport, while
- * real airport subdomains and the two-label production path stay intact.
+ * apex fell into the 3+ part fallback and resolved to the first label as
+ * an airport id, 404ing the site. The configured base_domain and its www
+ * alias must never resolve to an airport, while real airport subdomains
+ * and the two-label production path stay intact.
  */
 final class AirportHostResolutionTest extends TestCase
 {
