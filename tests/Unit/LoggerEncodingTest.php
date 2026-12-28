@@ -108,6 +108,23 @@ final class LoggerEncodingTest extends TestCase
     }
 
     /**
+     * The hardcoded last-resort line is unreachable in practice: the
+     * fallback encode is a flat string array and cannot fail. If it ever
+     * fires anyway, the line must still carry encode_error so the jq
+     * selector documented in OPERATIONS.md catches every dropped-entry
+     * shape.
+     */
+    public function testLastResortLineCarriesEncodeError(): void
+    {
+        $source = (string) file_get_contents(dirname(__DIR__, 2) . '/lib/logger.php');
+        self::assertStringContainsString(
+            "\$jsonLine = '{\"encode_error\":\"encoding failed\"",
+            $source,
+            'the last-resort line must match the documented encode_error selector'
+        );
+    }
+
+    /**
      * Run $action and return the app-log lines it appended, split into
      * decoded entries and blank lines. The offset capture plus a unique
      * message marker per test keeps each test's lines to itself, the

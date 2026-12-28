@@ -193,10 +193,12 @@ function aviationwx_log(string $level, string $message, array $context = [], str
         ];
         // Every fallback field is a string, and the substitute flag makes
         // any string encodable, so this cannot fail. The check stays to
-        // keep the bare-newline path unreachable regardless.
+        // keep the bare-newline path unreachable regardless. The last-resort
+        // line carries encode_error too, so the selector documented in
+        // OPERATIONS.md catches every dropped entry.
         $jsonLine = json_encode($fallback, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
         if ($jsonLine === false) {
-            $jsonLine = '{"message":"log entry dropped: encoding failed"}';
+            $jsonLine = '{"encode_error":"encoding failed","message":"log entry dropped: encoding failed"}';
         }
     }
     $jsonLine .= "\n";
