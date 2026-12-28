@@ -2796,6 +2796,58 @@ class ConfigValidationTest extends TestCase
         $this->assertStringContainsString("missing 'base_url'", implode(' ', $result['errors']));
     }
 
+    // Pins the whitespace guard: a whitespace-only base_url passes the
+    // empty check but buildUrl() finds no host, and a base_url with an
+    // embedded space builds a URL that fails or misbehaves at fetch time.
+    // Both must fail validation instead of reaching the fetch path.
+    public function testWeatherSource_AviationwxApiWhitespaceOnlyBaseUrl()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => '   ',
+                        'airport_id' => 'K0S9'
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api with a whitespace-only base_url should fail validation');
+        $this->assertStringContainsString("missing 'base_url'", implode(' ', $result['errors']));
+    }
+
+    public function testWeatherSource_AviationwxApiBaseUrlWithEmbeddedWhitespace()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => 'https://peer.example.com /api/v1',
+                        'airport_id' => 'K0S9'
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api with whitespace inside base_url should fail validation');
+        $this->assertStringContainsString("invalid 'base_url'", implode(' ', $result['errors']));
+    }
+
     public function testWeatherSource_AviationwxApiMissingAirportId()
     {
         $config = [
