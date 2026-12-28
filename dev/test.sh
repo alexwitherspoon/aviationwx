@@ -22,7 +22,7 @@ echo "1. Test webcam fetching"
 echo "   php scripts/unified-webcam-worker.php --all"
 echo ""
 echo "2. Check weather API"
-echo "   curl -s 'http://localhost:8080/weather.php?airport=kspb' | python3 -m json.tool"
+echo "   curl -s 'http://localhost:8080/api/weather.php?airport=kspb' | python3 -m json.tool"
 echo ""
 echo "3. View KSPB page"
 echo "   open http://localhost:8080/?airport=kspb"
@@ -43,7 +43,7 @@ case $choice in
         ;;
     2)
         echo "Testing weather API..."
-        curl -s 'http://localhost:8080/weather.php?airport=kspb' | python3 -m json.tool
+        curl -s 'http://localhost:8080/api/weather.php?airport=kspb' | python3 -m json.tool
         ;;
     3)
         echo "Opening KSPB page..."
