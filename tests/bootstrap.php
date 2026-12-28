@@ -560,9 +560,11 @@ function seedStatusHealthCache(): void {
  * with no mailto. Seed a minimal CSV carrying the real XXXX row and run the
  * production ingest so identity data is present from the first request. Skipped when
  * the identity JSON already exists, so a warm stack keeps the scheduler's data.
- * The seeded row is copied verbatim from the upstream airports.csv. The scheduler's
- * bulk fetch may replace the seeded file mid-suite; because the row is a real
- * upstream row, the re-ingest keeps recognizing XXXX either way.
+ * The seeded row is the upstream airports.csv row for 613725, trimmed to the
+ * columns the identity parser reads; it resolves fields by header name, so
+ * the dropped tail does not matter. The scheduler's bulk fetch may replace
+ * the seeded file mid-suite; because the row is a real upstream row, the
+ * re-ingest keeps recognizing XXXX either way.
  */
 function seedOurAirportsIdentityCache(): void {
     require_once __DIR__ . '/../lib/ourairports/ingest-airports.php';

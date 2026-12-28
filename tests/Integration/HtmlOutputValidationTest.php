@@ -58,8 +58,12 @@ class HtmlOutputValidationTest extends TestCase
      * it over HTTP, and return its contents. Cached per asset name.
      *
      * A missing <script src> reference is a regression in what the page ships,
-     * so it fails here instead of returning null. Only a present-but-unreachable
-     * fetch returns null, which callers treat as a transient skip.
+     * so it fails here instead of returning null. A referenced asset that
+     * comes back non-200 or empty is a regression too (renamed, deleted, or
+     * stopped being served while the tag stayed), so it fails with the status
+     * code. Only a fully unreachable server (HTTP 0) returns null, which
+     * callers treat as a transient skip; when the server is down, every other
+     * HTTP test skips anyway.
      *
      * The dashboard JavaScript was moved out of inline <script> tags into
      * versioned external files (public/js/airport-dashboard.js and friends),
@@ -83,13 +87,22 @@ class HtmlOutputValidationTest extends TestCase
         // src is root-relative (e.g. /public/js/airport-dashboard.js?v=...);
         // makeRequest prepends the base URL.
         $response = $this->makeRequest($srcMatch[1]);
-        $content = null;
-        if ($response['http_code'] == 200 && $response['body'] !== '') {
-            $content = $response['body'];
+        if ($response['http_code'] == 0) {
+            // Unreachable server is transient; callers skip on null.
+            $this->scriptCache[$fileName] = null;
+            return null;
+        }
+        if ($response['http_code'] != 200 || $response['body'] === '') {
+            $this->fail(sprintf(
+                'Referenced asset %s came back HTTP %d%s',
+                $srcMatch[1],
+                $response['http_code'],
+                $response['http_code'] == 200 ? ' with an empty body' : ''
+            ));
         }
 
-        $this->scriptCache[$fileName] = $content;
-        return $content;
+        $this->scriptCache[$fileName] = $response['body'];
+        return $response['body'];
     }
     
     /**
