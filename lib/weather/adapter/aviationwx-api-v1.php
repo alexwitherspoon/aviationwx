@@ -17,7 +17,7 @@
  * Configuration example:
  * {
  *   "type": "aviationwx_api",
- *   "base_url": "https://weather.myairport.com",
+ *   "base_url": "https://myairport.com",
  *   "airport_id": "KSPB"
  * }
  *

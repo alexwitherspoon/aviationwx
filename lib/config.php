@@ -260,11 +260,12 @@ function isPrimarySiteHost(string $hostWithoutPort, string $baseDomain): bool {
  */
 function resolveAirportIdentifierFromHost(string $host, string $baseDomain, bool $isProduction): ?string {
     $host = strtolower(trim($host));
-    // A Host written as a FQDN with a trailing dot (some resolvers and
-    // proxies pass it through) must compare the same as the dot-less form.
-    $host = rtrim($host, '.');
     // Remove port from host if present
     $hostWithoutPort = preg_replace('/:\d+$/', '', $host);
+    // A Host written as a FQDN with a trailing dot (some resolvers and
+    // proxies pass it through) must compare the same as the dot-less form.
+    // Strip it after the port so "kspb.aviationwx.org.:8080" normalizes too.
+    $hostWithoutPort = rtrim($hostWithoutPort, '.');
     
     // In non-production environments, skip subdomain parsing for local development hosts
     // This allows localhost, 127.0.0.1, IP addresses, and other non-DNS hosts to work

@@ -49,6 +49,9 @@ if ($requestPath === 'api/docs' || strpos($requestPath, 'api/docs/') === 0) {
 }
 
 $host = isset($_SERVER['HTTP_HOST']) ? strtolower(trim($_SERVER['HTTP_HOST'])) : '';
+// Drop a trailing FQDN dot so the feature-subdomain matches below behave
+// like the resolver, which normalizes the same way.
+$host = rtrim($host, '.');
 if (strpos($host, 'status') !== false || (isset($_GET['status']) && $_GET['status'] === '1')) {
     // Route to status page
     include 'pages/status.php';

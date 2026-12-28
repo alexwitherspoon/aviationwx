@@ -51,6 +51,18 @@ final class RouterHostDerivationTest extends TestCase
     }
 
     /**
+     * The router host drops a trailing FQDN dot, like the resolver does.
+     */
+    public function testRouterHostDropsTrailingDot(): void
+    {
+        $this->assertStringContainsString(
+            "rtrim(\$host, '.')",
+            $this->router,
+            'index.php must drop a trailing FQDN dot so feature subdomains match'
+        );
+    }
+
+    /**
      * Each feature subdomain must match the port-stripped host.
      */
     public function testFeatureSubdomainsMatchThePortStrippedHost(): void

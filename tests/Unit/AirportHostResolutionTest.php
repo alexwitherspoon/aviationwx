@@ -68,6 +68,8 @@ final class AirportHostResolutionTest extends TestCase
             'surrounding_whitespace_is_ignored' => [' kspb.aviationwx.org ', 'aviationwx.org', true, 'kspb'],
             'trailing_dot_subdomain_resolves' => ['kspb.aviationwx.org.', 'aviationwx.org', true, 'kspb'],
             'trailing_dot_apex_is_the_site_not_an_airport' => ['weather.myairport.com.', 'weather.myairport.com', true, null],
+            'trailing_dot_and_port_subdomain_resolves' => ['kspb.aviationwx.org.:8080', 'aviationwx.org', true, 'kspb'],
+            'trailing_dot_and_port_apex_is_the_site_not_an_airport' => ['weather.myairport.com.:8080', 'weather.myairport.com', true, null],
 
             // Local development hosts only skip parsing outside production.
             'localhost_is_not_an_airport_outside_production' => ['localhost', 'aviationwx.org', false, null],

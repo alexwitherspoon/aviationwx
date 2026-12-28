@@ -104,7 +104,7 @@ older than ten minutes is rejected instead of served as fresh federated data.
 ```json
 {
   "type": "aviationwx_api",
-  "base_url": "https://weather.myairport.com",
+  "base_url": "https://myairport.com",
   "airport_id": "KSPB"
 }
 ```
