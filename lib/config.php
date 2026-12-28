@@ -5184,7 +5184,7 @@ function validateAirportsJsonStructure(array $config): array {
                         }
                         // airport_id picks the peer route (/api/v1/airports/{id}/weather).
                         // AviationWXAPIAdapter::buildUrl() fails closed when it is missing or
-                        // malformed, so the source would silently never fetch. The config
+                        // malformed, so the source would never fetch. The config
                         // validation pass (scripts/validate-airports-json.php) catches this
                         // before the config reaches production. Validate the raw value,
                         // untrimmed, with the same charset the adapter and the peer router accept.
