@@ -2769,6 +2769,33 @@ class ConfigValidationTest extends TestCase
         $this->assertTrue($result['valid'], 'Valid aviationwx_api weather source should pass validation');
     }
 
+    // Pins the sibling is_string guard: a non-string base_url (0, an array)
+    // must report missing at validation time, not slip through to fetch time
+    // where the adapter fails closed and the source never fetches.
+    public function testWeatherSource_AviationwxApiNonStringBaseUrl()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => 0,
+                        'airport_id' => 'K0S9'
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api with a non-string base_url should fail validation');
+        $this->assertStringContainsString("missing 'base_url'", implode(' ', $result['errors']));
+    }
+
     public function testWeatherSource_AviationwxApiMissingAirportId()
     {
         $config = [

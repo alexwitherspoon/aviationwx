@@ -5179,7 +5179,7 @@ function validateAirportsJsonStructure(array $config): array {
                             $errors[] = "Airport '{$airportCode}' {$label} (nws) invalid 'station_id' format (3-4 char ICAO)";
                         }
                     } elseif ($wsType === 'aviationwx_api') {
-                        if (!isset($ws['base_url']) || $ws['base_url'] === '') {
+                        if (!isset($ws['base_url']) || !is_string($ws['base_url']) || $ws['base_url'] === '') {
                             $errors[] = "Airport '{$airportCode}' {$label} (aviationwx_api) missing 'base_url'";
                         }
                         // airport_id picks the peer route (/api/v1/airports/{id}/weather).
