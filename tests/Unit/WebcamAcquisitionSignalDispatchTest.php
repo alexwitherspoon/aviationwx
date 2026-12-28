@@ -6,10 +6,11 @@
  * riding out the response or the grace-period SIGKILL.
  *
  * The exec helper's own contract (body, http code, error) is pinned in
- * CurlExecSignalDispatchTest. This test pins that the acquisition
- * strategies actually route their transfers through the helper: the
- * child runs a real acquire() against a holding server, so the wiring
- * is under test, not just the wrapper.
+ * CurlExecSignalDispatchTest. This test pins that the static_jpeg fetch
+ * path routes its transfer through the helper: the child runs a real
+ * acquire() against a holding server, so the wiring is under test, not
+ * just the wrapper. The federated and MJPEG sites share the same call
+ * shape but are not separately wired-tested here.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -159,8 +160,10 @@ exit(1);
             $this->assertStringContainsString('ready', $startup, 'worker should install its handlers before the transfer starts');
 
             // The marker only appears once the holding endpoint accepts the
-            // request, which proves acquire() reached the network through
-            // the helper: the mock gate stayed off and the URL went out.
+            // request, which proves acquire() reached the network: the mock
+            // gate stayed off and the URL went out. Egress alone does not
+            // prove the helper, since a bare curl_exec writes the same
+            // marker; the exit-time assertion below is what pins it.
             $acceptedBy = microtime(true) + 10;
             while (!file_exists($marker) && microtime(true) < $acceptedBy) {
                 usleep(20000);

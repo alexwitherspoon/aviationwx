@@ -4,12 +4,13 @@
  * Unit tests for the generic curl exec helper in lib/curl-exec.php,
  * including mid-transfer signal dispatch for pool workers (issue #454).
  *
- * Every outbound HTTP request a pool worker makes runs through this
- * helper, so a cancel signal lands mid-transfer instead of after the
- * response. The weather refresh caller (scripts/fetch-weather.php) and
- * the webcam acquisition paths (lib/webcam-acquisition.php) both use it;
- * the acquisition-side wiring has its own test in
- * WebcamAcquisitionSignalDispatchTest.
+ * A pool worker that routes its transfer through this helper gets the
+ * cancel signal mid-transfer instead of after the response. The weather
+ * refresh caller (scripts/fetch-weather.php) and the webcam acquisition
+ * paths (lib/webcam-acquisition.php) both use it; the acquisition-side
+ * wiring has its own test in WebcamAcquisitionSignalDispatchTest. NOTAM
+ * and station-power workers still call curl_exec directly and are
+ * tracked in #573.
  */
 
 use PHPUnit\Framework\TestCase;
