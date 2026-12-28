@@ -62,10 +62,12 @@ final class AirportHostResolutionTest extends TestCase
             // helper is ever called with them.
             'feature_label_on_base_domain_resolves' => ['guides.aviationwx.org', 'aviationwx.org', true, 'guides'],
 
-            // Host normalization: case, port, whitespace.
+            // Host normalization: case, port, whitespace, trailing dot.
             'host_is_case_insensitive' => ['KSPB.AviationWx.ORG', 'aviationwx.org', true, 'kspb'],
             'port_is_stripped_before_parsing' => ['kspb.aviationwx.org:8080', 'aviationwx.org', true, 'kspb'],
             'surrounding_whitespace_is_ignored' => [' kspb.aviationwx.org ', 'aviationwx.org', true, 'kspb'],
+            'trailing_dot_subdomain_resolves' => ['kspb.aviationwx.org.', 'aviationwx.org', true, 'kspb'],
+            'trailing_dot_apex_is_the_site_not_an_airport' => ['weather.myairport.com.', 'weather.myairport.com', true, null],
 
             // Local development hosts only skip parsing outside production.
             'localhost_is_not_an_airport_outside_production' => ['localhost', 'aviationwx.org', false, null],

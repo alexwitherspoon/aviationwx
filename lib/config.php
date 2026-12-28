@@ -250,7 +250,8 @@ function isPrimarySiteHost(string $hostWithoutPort, string $baseDomain): bool {
  * production TLD the local-dev short-circuit below does not run, and without
  * this guard the apex would fall into the fallback and 404.
  *
- * @param string $host Raw HTTP_HOST; case and surrounding whitespace ignored
+ * @param string $host Raw HTTP_HOST; case, surrounding whitespace, and a
+ * trailing FQDN dot ignored
  * @param string $baseDomain Value from getBaseDomain()
  * @param bool $isProduction Value from isProduction(); local development
  * hosts only skip parsing outside production
@@ -259,6 +260,9 @@ function isPrimarySiteHost(string $hostWithoutPort, string $baseDomain): bool {
  */
 function resolveAirportIdentifierFromHost(string $host, string $baseDomain, bool $isProduction): ?string {
     $host = strtolower(trim($host));
+    // A Host written as a FQDN with a trailing dot (some resolvers and
+    // proxies pass it through) must compare the same as the dot-less form.
+    $host = rtrim($host, '.');
     // Remove port from host if present
     $hostWithoutPort = preg_replace('/:\d+$/', '', $host);
     
@@ -2845,23 +2849,11 @@ function getAirportIdFromRequest(): string {
     if (isset($_GET['airport']) && !empty($_GET['airport'])) {
         $identifier = trim($_GET['airport']);
     } else {
-        // Try extracting from subdomain
-        $host = isset($_SERVER['HTTP_HOST']) ? strtolower(trim($_SERVER['HTTP_HOST'])) : '';
-        $baseDomain = getBaseDomain();
-        
-        // Match subdomain pattern (e.g., kspb.aviationwx.org or 03s.aviationwx.org)
-        // Uses base domain from config to support custom domains
-        // Support 3-4 alphanumeric (ICAO/FAA) and custom identifiers (with hyphens)
-        $pattern = '/^([a-z0-9-]{3,50})\.' . preg_quote($baseDomain, '/') . '$/';
-        if (preg_match($pattern, $host, $matches)) {
-            $identifier = $matches[1];
-        } else {
-            // Fallback: check if host has 3+ parts (handles other TLDs and custom domains)
-            $hostParts = explode('.', $host);
-            if (count($hostParts) >= 3) {
-                $identifier = $hostParts[0];
-            }
-        }
+        // Try extracting from subdomain. Delegate to the shared host resolver
+        // so this path carries the same apex, www, and known-label guards as
+        // the router instead of a drifted copy (issue #500).
+        $host = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : '';
+        $identifier = resolveAirportIdentifierFromHost($host, getBaseDomain(), isProduction()) ?? '';
     }
     
     if (empty($identifier)) {
