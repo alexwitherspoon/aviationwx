@@ -6117,6 +6117,44 @@ class ConfigValidationTest extends TestCase
     }
 
     /**
+     * Reserved UI slots (enabled:false) must pass the runtime load gate.
+     *
+     * CONFIGURATION.md documents that acquisition fields (url, push_config,
+     * base_url) are not required when enabled is false, and the offline
+     * validator and scheduler already honor that. The runtime load gate used
+     * to reject the placeholder, so loadConfig() returned null and one
+     * reserved slot took down the config for every airport (the #565 blast
+     * radius). All three gates must agree: the slot is valid config and the
+     * scheduler correctly skips it.
+     */
+    public function testRuntimeSchemaAcceptsDisabledFederatedWebcamPlaceholder(): void
+    {
+        $webcam = [
+            'name' => 'Reserved camera slot',
+            'type' => 'aviationwx_api',
+            'enabled' => false,
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A disabled placeholder must pass the runtime load gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'Offline validator must accept a disabled placeholder: ' . implode('; ', $offline['errors'])
+        );
+        $this->assertFalse(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate must not schedule a disabled placeholder'
+        );
+    }
+
+    /**
      * Test station_power_worker_pool_size validation (global config)
      */
     public function testStationPowerWorkerPoolSize_Valid(): void

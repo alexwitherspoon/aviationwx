@@ -2467,20 +2467,32 @@ function validateRuntimeConfigSchema(array $config): array {
                         $errors = array_merge($errors, $pushValidation['errors']);
                     }
                 } else {
+                    // Reserved UI slots: enabled:false means the slot is
+                    // intentionally not acquiring, so acquisition fields
+                    // (base_url / name+url) are not required. Mirrors the
+                    // offline validator's skipAcquisitionValidation and the
+                    // scheduler's hasWebcamAcquisitionConfigured() skip, so a
+                    // documented placeholder cannot take the whole site down.
+                    // CONFIGURATION.md: acquisition fields are not required
+                    // when enabled is false.
+                    $skipAcquisitionValidation = isset($cam['enabled']) && $cam['enabled'] === false;
+
                     // Federated cameras carry base_url, not name+url. The
                     // offline validator and hasWebcamAcquisitionConfigured()
                     // gate on base_url, so the runtime load gate has to agree
                     // or a well-formed federated config never loads. The full
                     // per-type field and URL contract stays offline; this
                     // branch is the minimum existence check.
-                    if (isset($cam['type']) && $cam['type'] === 'aviationwx_api') {
-                        if (!isset($cam['base_url']) || !is_string($cam['base_url']) || trim($cam['base_url']) === '') {
-                            $errors[] = "Airport '{$aid}' webcam index {$idx} missing required field (base_url)";
+                    if (!$skipAcquisitionValidation) {
+                        if (isset($cam['type']) && $cam['type'] === 'aviationwx_api') {
+                            if (!isset($cam['base_url']) || !is_string($cam['base_url']) || trim($cam['base_url']) === '') {
+                                $errors[] = "Airport '{$aid}' webcam index {$idx} missing required field (base_url)";
+                                continue;
+                            }
+                        } elseif (!isset($cam['name']) || !isset($cam['url'])) {
+                            $errors[] = "Airport '{$aid}' webcam index {$idx} missing required fields (name,url)";
                             continue;
                         }
-                    } elseif (!isset($cam['name']) || !isset($cam['url'])) {
-                        $errors[] = "Airport '{$aid}' webcam index {$idx} missing required fields (name,url)";
-                        continue;
                     }
                     if (isset($cam['type']) && !in_array($cam['type'], ['rtsp', 'mjpeg', 'static_jpeg', 'static_png', 'push', 'aviationwx_api'])) {
                         $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid type '{$cam['type']}'";
