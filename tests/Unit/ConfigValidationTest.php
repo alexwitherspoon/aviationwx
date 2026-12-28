@@ -6075,10 +6075,13 @@ class ConfigValidationTest extends TestCase
     public function testAllWebcamGatesAgreeOnFederatedWebcamVerdict(): void
     {
         // Drift guard: the runtime schema, the offline validator, and the
-        // acquisition gate must reach the same verdict on the same
-        // aviationwx_api entry. Issue #565 lived in exactly this agreement
-        // gap: the offline validator and the gate accepted federated
-        // entries while the runtime load gate rejected every one of them.
+        // acquisition gate must agree on whether a federated camera is
+        // configured (has a non-empty base_url). Issue #565 lived in exactly
+        // this agreement gap: the offline validator and the gate accepted
+        // federated entries while the runtime load gate rejected every one of
+        // them. They deliberately differ on URL validity, which is the
+        // offline validator's job alone; see
+        // testRuntimeSchemaAllowsSchemelessBaseUrl.
         $webcam = [
             'name' => 'Federated runway cam',
             'type' => 'aviationwx_api',
@@ -6113,6 +6116,80 @@ class ConfigValidationTest extends TestCase
         $this->assertFalse(
             hasWebcamAcquisitionConfigured(['type' => 'aviationwx_api']),
             'Acquisition gate must not see a base_url-less entry as configured'
+        );
+    }
+
+    /**
+     * A scheme-less base_url is runtime-valid but offline-invalid by design.
+     *
+     * The runtime load gate is a minimum existence check: it confirms base_url
+     * is set, a string, and non-empty. The offline validator enforces the full
+     * URL contract and rejects a value without a scheme. The asymmetry is
+     * intentional: a typo'd base_url loads, fails loudly at acquisition, and
+     * degrades that one camera instead of taking the site down. Deploy-time
+     * validation catches the typo before it ships.
+     */
+    public function testRuntimeSchemaAllowsSchemelessBaseUrl(): void
+    {
+        $webcam = [
+            'name' => 'Federated runway cam',
+            'type' => 'aviationwx_api',
+            'base_url' => 'weather.example.com',
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'Runtime load gate is a minimum existence check and must accept a scheme-less base_url: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertFalse(
+            $offline['valid'],
+            'Offline validator enforces the full URL contract and must reject a scheme-less base_url'
+        );
+        $this->assertTrue(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate only checks base_url is present, so it sees this as configured'
+        );
+    }
+
+    /**
+     * Config gates are case-sensitive on type; the acquisition gate normalizes.
+     *
+     * The runtime schema and offline validator match type exactly, so a
+     * mistyped " AviationWX_API " fails loudly instead of being silently
+     * corrected. The acquisition gate normalizes with strtolower(trim()) as a
+     * dispatch safety net, but it never runs for a config that failed to load,
+     * so the leniency is unreachable in production. The split is intentional
+     * and pinned here so neither gate gets "fixed" the other way.
+     */
+    public function testConfigGatesRejectCaseVariantWebcamType(): void
+    {
+        $webcam = [
+            'name' => 'Federated runway cam',
+            'type' => ' AviationWX_API ',
+            'base_url' => 'https://weather.example.com',
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse(
+            $runtime['valid'],
+            'Runtime schema matches type exactly and must reject a case-variant type'
+        );
+        $this->assertFalse(
+            $offline['valid'],
+            'Offline validator matches type exactly and must reject a case-variant type'
+        );
+        $this->assertTrue(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate normalizes type and still sees it as configured'
         );
     }
 
