@@ -2452,31 +2452,35 @@ function validateRuntimeConfigSchema(array $config): array {
                 continue;
             }
             foreach ($ap['webcams'] as $idx => $cam) {
+                // Reserved UI slots: enabled:false means the slot is
+                // intentionally not acquiring, so acquisition fields
+                // (base_url / name+url / push_config) are not required and
+                // the type allow-list does not run. Mirrors the offline
+                // validator's skipAcquisitionValidation and the scheduler's
+                // hasWebcamAcquisitionConfigured() skip, so a documented
+                // placeholder cannot take the whole site down.
+                // CONFIGURATION.md: acquisition fields are not required when
+                // enabled is false. Re-enabling the slot re-validates on the
+                // next loadConfig.
+                $skipAcquisitionValidation = isset($cam['enabled']) && $cam['enabled'] === false;
+
                 $isPush = (isset($cam['type']) && $cam['type'] === 'push')
                     || isset($cam['push_config']);
 
                 if ($isPush) {
-                    require_once __DIR__ . '/push-webcam-validator.php';
-                    $pushValidation = validatePushWebcamConfig(
-                        $cam,
-                        $aid,
-                        $idx,
-                        getCacheFileMaxSizeMbFromRootConfig($config)
-                    );
-                    if (!$pushValidation['valid']) {
-                        $errors = array_merge($errors, $pushValidation['errors']);
+                    if (!$skipAcquisitionValidation) {
+                        require_once __DIR__ . '/push-webcam-validator.php';
+                        $pushValidation = validatePushWebcamConfig(
+                            $cam,
+                            $aid,
+                            $idx,
+                            getCacheFileMaxSizeMbFromRootConfig($config)
+                        );
+                        if (!$pushValidation['valid']) {
+                            $errors = array_merge($errors, $pushValidation['errors']);
+                        }
                     }
                 } else {
-                    // Reserved UI slots: enabled:false means the slot is
-                    // intentionally not acquiring, so acquisition fields
-                    // (base_url / name+url) are not required. Mirrors the
-                    // offline validator's skipAcquisitionValidation and the
-                    // scheduler's hasWebcamAcquisitionConfigured() skip, so a
-                    // documented placeholder cannot take the whole site down.
-                    // CONFIGURATION.md: acquisition fields are not required
-                    // when enabled is false.
-                    $skipAcquisitionValidation = isset($cam['enabled']) && $cam['enabled'] === false;
-
                     // Federated cameras carry base_url, not name+url. The
                     // offline validator and hasWebcamAcquisitionConfigured()
                     // gate on base_url, so the runtime load gate has to agree
@@ -2493,12 +2497,13 @@ function validateRuntimeConfigSchema(array $config): array {
                             $errors[] = "Airport '{$aid}' webcam index {$idx} missing required fields (name,url)";
                             continue;
                         }
-                    }
-                    if (isset($cam['type']) && !in_array($cam['type'], ['rtsp', 'mjpeg', 'static_jpeg', 'static_png', 'push', 'aviationwx_api'])) {
-                        $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid type '{$cam['type']}'";
-                    }
-                    if (isset($cam['rtsp_transport']) && !in_array(strtolower($cam['rtsp_transport']), ['tcp', 'udp'])) {
-                        $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid rtsp_transport";
+
+                        if (isset($cam['type']) && !in_array($cam['type'], ['rtsp', 'mjpeg', 'static_jpeg', 'static_png', 'push', 'aviationwx_api'])) {
+                            $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid type '{$cam['type']}'";
+                        }
+                        if (isset($cam['rtsp_transport']) && !in_array(strtolower($cam['rtsp_transport']), ['tcp', 'udp'])) {
+                            $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid rtsp_transport";
+                        }
                     }
                 }
             }

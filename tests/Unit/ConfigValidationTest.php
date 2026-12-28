@@ -6157,14 +6157,19 @@ class ConfigValidationTest extends TestCase
     }
 
     /**
-     * Config gates are case-sensitive on type; the acquisition gate normalizes.
+     * Config gates do not normalize type; the acquisition gate does.
      *
      * The runtime schema and offline validator match type exactly, so a
-     * mistyped " AviationWX_API " fails loudly instead of being silently
-     * corrected. The acquisition gate normalizes with strtolower(trim()) as a
-     * dispatch safety net, but it never runs for a config that failed to load,
-     * so the leniency is unreachable in production. The split is intentional
-     * and pinned here so neither gate gets "fixed" the other way.
+     * mistyped " AviationWX_API " is never silently corrected into a working
+     * federated camera. Both gates reject the case-variant fixture, each
+     * through its own unrecognized-type path: the runtime load gate falls
+     * through to the pull contract (name+url required, and this fixture has
+     * no url), while the offline validator routes it to the pull branch,
+     * which does not know base_url. The acquisition gate normalizes with
+     * strtolower(trim()) as a dispatch safety net, but it never runs for a
+     * config that failed to load, so the leniency is unreachable in
+     * production. The split is intentional and pinned here so neither gate
+     * gets "fixed" the other way.
      */
     public function testConfigGatesRejectCaseVariantWebcamType(): void
     {
@@ -6181,11 +6186,11 @@ class ConfigValidationTest extends TestCase
         $offline = validateAirportsJsonStructure($config);
         $this->assertFalse(
             $runtime['valid'],
-            'Runtime schema matches type exactly and must reject a case-variant type'
+            'Runtime schema does not normalize type: the case-variant fixture misroutes to the pull contract (no url) and must be rejected'
         );
         $this->assertFalse(
             $offline['valid'],
-            'Offline validator matches type exactly and must reject a case-variant type'
+            'Offline validator does not normalize type and must reject a case-variant type'
         );
         $this->assertTrue(
             hasWebcamAcquisitionConfigured($webcam),
@@ -6229,6 +6234,98 @@ class ConfigValidationTest extends TestCase
             hasWebcamAcquisitionConfigured($webcam),
             'Acquisition gate must not schedule a disabled placeholder'
         );
+    }
+
+    /**
+     * A disabled push placeholder must pass the runtime load gate.
+     *
+     * CONFIGURATION.md documents that push_config is not required when
+     * enabled is false. The runtime load gate used to run
+     * validatePushWebcamConfig() before honoring the enabled:false skip, so
+     * a reserved push slot with no push_config failed the load and took down
+     * config for every airport (the #565 blast radius, push variant). All
+     * three gates must agree: the slot is valid config and the scheduler
+     * correctly skips it.
+     */
+    public function testRuntimeSchemaAcceptsDisabledPushWebcamPlaceholder(): void
+    {
+        $webcam = [
+            'name' => 'Reserved push slot',
+            'type' => 'push',
+            'enabled' => false,
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A disabled push placeholder must pass the runtime load gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'Offline validator must accept a disabled push placeholder: ' . implode('; ', $offline['errors'])
+        );
+        $this->assertFalse(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate must not schedule a disabled push placeholder'
+        );
+    }
+
+    /**
+     * A disabled slot with an unrecognized type must pass the runtime load gate.
+     *
+     * enabled:false exempts the slot from acquisition validation, which
+     * includes the type allow-list and the rtsp_transport check, not just the
+     * base_url / name+url existence check. The offline validator's disabled
+     * branch checks field vocabulary only and never runs the type allow-list,
+     * so the runtime gate has to match or a reserved slot with a placeholder
+     * type fails the load. The skip is keyed on enabled === false, so
+     * re-enabling the slot re-validates on the next loadConfig.
+     */
+    public function testRuntimeSchemaAcceptsDisabledWebcamWithUnknownType(): void
+    {
+        $webcam = [
+            'name' => 'Reserved camera slot',
+            'type' => 'foobar',
+            'enabled' => false,
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A disabled slot with an unknown type must pass the runtime load gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'Offline validator must accept a disabled slot with an unknown type: ' . implode('; ', $offline['errors'])
+        );
+        $this->assertFalse(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate must not schedule a disabled slot'
+        );
+
+        // Safety net: re-enabling the slot re-validates. A pull-shaped entry
+        // with the same unknown type fails on the type allow-list once
+        // enabled, so the skip never outlives the placeholder.
+        $config['airports']['kspb']['webcams'] = [[
+            'name' => 'Runway cam',
+            'type' => 'foobar',
+            'url' => 'https://example.com/cam.jpg',
+            'enabled' => true,
+        ]];
+        $runtime = validateRuntimeConfigSchema($config);
+        $this->assertFalse(
+            $runtime['valid'],
+            'Re-enabling a slot with an unknown type must fail the type allow-list again'
+        );
+        $this->assertStringContainsString("invalid type 'foobar'", implode('; ', $runtime['errors']));
     }
 
     /**
