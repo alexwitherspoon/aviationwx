@@ -77,6 +77,14 @@ Application logs use JSONL format:
 {"ts":"2024-01-01T12:00:00+00:00","level":"info","request_id":"abc123","message":"Weather data fetched","context":{"airport":"KSPB"},"source":"web"}
 ```
 
+When an entry cannot be encoded (a NAN/INF float, a recursive structure, a depth limit), the logger writes a minimal fallback line instead of dropping the entry. The unencodable context is gone and there is no `context` key; the line names the encode error:
+
+```json
+{"ts":"2024-01-01T12:00:00+00:00","level":"info","request_id":"abc123","message":"Weather data fetched","log_type":"app","source":"web","encode_error":"Recursion detected"}
+```
+
+Spot them with `jq 'select(.encode_error != null)'`.
+
 ---
 
 ## Monitoring
