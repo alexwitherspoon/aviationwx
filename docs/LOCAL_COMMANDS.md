@@ -29,7 +29,7 @@ make shell
 
 # Inside container, you can run PHP scripts:
 cd /var/www/html
-php scripts/fetch-webcam.php --worker kspb 0
+php scripts/unified-webcam-worker.php --worker kspb 0
 ```
 
 ### 3. Check Weather API
@@ -68,7 +68,7 @@ The scheduler daemon runs automatically inside the Docker container and handles 
 docker compose -f docker/docker-compose.yml exec web cat /tmp/scheduler.lock | jq
 
 # Manually trigger webcam update for specific airport/camera
-docker compose -f docker/docker-compose.yml exec -T web php scripts/fetch-webcam.php --worker kspb 0
+docker compose -f docker/docker-compose.yml exec -T web php scripts/unified-webcam-worker.php --worker kspb 0
 ```
 
 ## 📁 Directory Structure
@@ -104,7 +104,7 @@ docker compose -f docker/docker-compose.yml exec web ps aux | grep scheduler
 docker compose -f docker/docker-compose.yml exec web cat /tmp/scheduler.lock
 
 # Manually trigger webcam fetch
-docker compose -f docker/docker-compose.yml exec -T web php scripts/fetch-webcam.php --worker kspb 0
+docker compose -f docker/docker-compose.yml exec -T web php scripts/unified-webcam-worker.php --worker kspb 0
 ```
 
 **Weather data not loading?**

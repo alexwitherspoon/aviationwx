@@ -652,7 +652,7 @@ curl -I https://aviationwx.org
 docker compose -f docker/docker-compose.prod.yml exec web ps aux | grep cron
 
 # Manually test webcam fetcher
-docker compose -f docker/docker-compose.prod.yml exec -T web php scripts/fetch-webcam.php
+docker compose -f docker/docker-compose.prod.yml exec -T web php scripts/unified-webcam-worker.php --all
 
 # Check webcam images exist
 # Cache structure: webcams/{airport}/{cam}/{YYYY-MM-DD}/{HH}/*.jpg

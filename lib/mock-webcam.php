@@ -18,7 +18,7 @@
  * ## Related Files
  * - lib/config.php: shouldMockExternalServices() determines when to use mocks
  * - lib/test-mocks.php: HTTP response mocking for weather APIs
- * - scripts/fetch-webcam.php: Calls generateMockWebcamImage() when mocking
+ * - lib/webcam-acquisition.php: Calls generateMockWebcamImage() when mocking
  */
 
 require_once __DIR__ . '/config.php';

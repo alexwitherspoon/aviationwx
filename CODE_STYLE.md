@@ -773,24 +773,20 @@ Breaking change: Requires airports.json update for v2 users.
 
 ## Worker Scripts Organization
 
-### Domain-Based Workers
+### Worker Layout
 
-Organize workers by airport, then by data source:
+Workers live flat under `scripts/`, one worker per function:
 
 ```
 scripts/
-  workers/
-    weather/
-      fetch-weather.php        # Main weather fetcher (handles all sources)
-    webcam/
-      fetch-webcam.php         # Main webcam fetcher (handles all types)
-  utilities/
-    sync-push-config.php       # Utility scripts
+  fetch-weather.php          # Main weather fetcher (handles all sources)
+  unified-webcam-worker.php  # Main webcam worker (handles all types)
+  sync-push-config.php       # Push config sync utility
 ```
 
 Workers should:
 - Process one airport at a time
-- Handle all data sources for that domain (weather sources, webcam types)
+- Handle all data sources for that airport (weather sources, webcam types)
 - Use process pool for parallel execution
 - Log recovery events in internal system operational logs
 
