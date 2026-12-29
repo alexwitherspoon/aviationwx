@@ -13,6 +13,7 @@ require_once __DIR__ . '/airport-ourairports.php';
 require_once __DIR__ . '/config-runway.php';
 require_once __DIR__ . '/country-resolution.php';
 require_once __DIR__ . '/aviation-region-links.php';
+require_once __DIR__ . '/webcam-schema.php';
 
 /**
  * Shared Configuration Utilities
@@ -2523,30 +2524,73 @@ function validateRuntimeConfigSchema(array $config): array {
                 continue;
             }
             foreach ($ap['webcams'] as $idx => $cam) {
-                $isPush = (isset($cam['type']) && $cam['type'] === 'push')
-                    || isset($cam['push_config']);
+                // A string, int, null, bool, or float entry is valid JSON
+                // but not a camera. The shared predicates below require an
+                // array; report the shape instead of throwing.
+                if (!is_array($cam)) {
+                    $errors[] = "Airport '{$aid}' webcam index {$idx} must be an object";
+                    continue;
+                }
+
+                // Reserved UI slots: enabled:false means the slot is
+                // intentionally not acquiring, so acquisition fields
+                // (base_url / name+url / push_config) are not required and
+                // the type allow-list does not run. Mirrors the offline
+                // validator's skipAcquisitionValidation and the scheduler's
+                // hasWebcamAcquisitionConfigured() skip, so a documented
+                // placeholder cannot take the whole site down.
+                // CONFIGURATION.md: acquisition fields are not required when
+                // enabled is false. Re-enabling the slot re-validates on the
+                // next loadConfig.
+                $skipAcquisitionValidation = webcamIsDisabledPlaceholder($cam);
+
+                $isPush = webcamIsPush($cam);
 
                 if ($isPush) {
-                    require_once __DIR__ . '/push-webcam-validator.php';
-                    $pushValidation = validatePushWebcamConfig(
-                        $cam,
-                        $aid,
-                        $idx,
-                        getCacheFileMaxSizeMbFromRootConfig($config)
-                    );
-                    if (!$pushValidation['valid']) {
-                        $errors = array_merge($errors, $pushValidation['errors']);
+                    if (!$skipAcquisitionValidation) {
+                        require_once __DIR__ . '/push-webcam-validator.php';
+                        $pushValidation = validatePushWebcamConfig(
+                            $cam,
+                            $aid,
+                            $idx,
+                            getCacheFileMaxSizeMbFromRootConfig($config)
+                        );
+                        if (!$pushValidation['valid']) {
+                            $errors = array_merge($errors, $pushValidation['errors']);
+                        }
                     }
                 } else {
-                    if (!isset($cam['name']) || !isset($cam['url'])) {
-                        $errors[] = "Airport '{$aid}' webcam index {$idx} missing required fields (name,url)";
-                        continue;
-                    }
-                    if (isset($cam['type']) && !in_array($cam['type'], ['rtsp', 'mjpeg', 'static_jpeg', 'static_png', 'push'])) {
-                        $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid type '{$cam['type']}'";
-                    }
-                    if (isset($cam['rtsp_transport']) && !in_array(strtolower($cam['rtsp_transport']), ['tcp', 'udp'])) {
-                        $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid rtsp_transport";
+                    // Federated cameras carry base_url, not name+url. The
+                    // offline validator and hasWebcamAcquisitionConfigured()
+                    // gate on base_url, so the runtime load gate has to agree
+                    // or a well-formed federated config never loads. The full
+                    // per-type field and URL contract stays offline; this
+                    // branch is the minimum existence check.
+                    if (!$skipAcquisitionValidation) {
+                        if (isset($cam['type']) && $cam['type'] === 'aviationwx_api') {
+                            // Reading B (#565): an enabled federated camera must
+                            // carry a name alongside base_url. The airport page
+                            // renders $cam['name'] for every webcam, so a
+                            // name-less enabled entry renders as a blank heading.
+                            if (!webcamHasName($cam)) {
+                                $errors[] = "Airport '{$aid}' webcam index {$idx} missing required field (name)";
+                                continue;
+                            }
+                            if (!isset($cam['base_url']) || !is_string($cam['base_url']) || trim($cam['base_url']) === '') {
+                                $errors[] = "Airport '{$aid}' webcam index {$idx} missing required field (base_url)";
+                                continue;
+                            }
+                        } elseif (!isset($cam['name']) || !isset($cam['url'])) {
+                            $errors[] = "Airport '{$aid}' webcam index {$idx} missing required fields (name,url)";
+                            continue;
+                        }
+
+                        if (!webcamTypeIsAllowed($cam)) {
+                            $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid type '{$cam['type']}'";
+                        }
+                        if (!webcamIsRtspTransportValid($cam)) {
+                            $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid rtsp_transport";
+                        }
                     }
                 }
             }
@@ -5329,7 +5373,7 @@ function validateAirportsJsonStructure(array $config): array {
                         }
 
                         // Reserved UI slots: no pull URL / push_config required (matches scheduler skip)
-                        $skipAcquisitionValidation = isset($webcam['enabled']) && $webcam['enabled'] === false;
+                        $skipAcquisitionValidation = webcamIsDisabledPlaceholder($webcam);
 
                         // Still reject unknown top-level keys so typos cannot slip through (e.g. refesh_seconds)
                         if ($skipAcquisitionValidation) {
@@ -5350,8 +5394,22 @@ function validateAirportsJsonStructure(array $config): array {
 
                         if (!$skipAcquisitionValidation) {
                             $webcamType = $webcam['type'] ?? 'http';
-                        
-                        if ($webcamType === 'push') {
+
+                            // Drift parity with the runtime gate (#565): an
+                            // explicit type outside the production allow-list
+                            // is a typo, and rtsp_transport is optional but
+                            // value-checked when present. Push cameras route
+                            // on push_config and skip both, matching runtime.
+                            if (!webcamIsPush($webcam)) {
+                                if (!webcamTypeIsAllowed($webcam)) {
+                                    $errors[] = "Airport '{$airportCode}' webcam[{$idx}] has invalid type '{$webcam['type']}'";
+                                }
+                                if (!webcamIsRtspTransportValid($webcam)) {
+                                    $errors[] = "Airport '{$airportCode}' webcam[{$idx}] has invalid rtsp_transport: must be tcp or udp";
+                                }
+                            }
+
+                        if (webcamIsPush($webcam)) {
                             // Define allowed fields for push cameras
                             $allowedPushWebcamFields = [
                                 'name', 'type', 'push_config', 'refresh_seconds', 'variant_heights',
@@ -5374,7 +5432,10 @@ function validateAirportsJsonStructure(array $config): array {
                                     $errors[] = "Airport '{$airportCode}' webcam[{$idx}] push_config must be an object";
                                 } else {
                                     // Note: 'protocol' is deprecated (both FTP and SFTP always enabled)
-                                    $requiredPushFields = ['username', 'password', 'allowed_extensions'];
+                                    // allowed_extensions is optional: omit it to inherit the master
+                                    // image list (push_upload_master_image_extensions()), matching
+                                    // the shared push validator the runtime gate uses.
+                                    $requiredPushFields = ['username', 'password'];
                                     foreach ($requiredPushFields as $field) {
                                         if (!isset($pushConfig[$field])) {
                                             $errors[] = "Airport '{$airportCode}' webcam[{$idx}] push_config missing '{$field}'";
@@ -5430,9 +5491,11 @@ function validateAirportsJsonStructure(array $config): array {
                                 }
                             }
                             
-                            if (!isset($webcam['rtsp_transport'])) {
-                                $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (rtsp type) missing 'rtsp_transport' field";
-                            }
+                            // rtsp_transport is optional here: production
+                            // defaults it to tcp, and the shared value check
+                            // (webcamIsRtspTransportValid) runs before the
+                            // branch split for every non-push camera, matching
+                            // the runtime gate.
                             if (!isset($webcam['url'])) {
                                 $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (rtsp type) missing 'url' field";
                             }
@@ -5447,6 +5510,15 @@ function validateAirportsJsonStructure(array $config): array {
                                 if (!in_array($key, $allowedFederatedWebcamFields, true)) {
                                     $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (aviationwx_api) has unknown field '{$key}'. Allowed fields: " . implode(', ', $allowedFederatedWebcamFields);
                                 }
+                            }
+                            // Reading B (#565): an enabled federated camera
+                            // must carry a name alongside base_url. Both gates
+                            // enforce it through the shared predicate, so the
+                            // verdicts cannot drift on what "has a name"
+                            // means. Disabled placeholders never reach this
+                            // branch: the skip guard above filters them out.
+                            if (!webcamHasName($webcam)) {
+                                $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (aviationwx_api) missing 'name'";
                             }
                             if (!isset($webcam['base_url']) || trim((string) $webcam['base_url']) === '') {
                                 $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (aviationwx_api) missing 'base_url'";

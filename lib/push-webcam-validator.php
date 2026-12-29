@@ -6,6 +6,7 @@
 
 require_once __DIR__ . '/logger.php';
 require_once __DIR__ . '/constants.php';
+require_once __DIR__ . '/webcam-schema.php';
 
 /**
  * Validate a push FTP/SFTP username (same rules as push_config.username).
@@ -171,8 +172,10 @@ function validateUniquePushUsernames($config) {
         }
         
         foreach ($airport['webcams'] as $camIndex => $cam) {
-            $isPush = (isset($cam['type']) && $cam['type'] === 'push') 
-                   || isset($cam['push_config']);
+            if (!is_array($cam)) {
+                continue;
+            }
+            $isPush = webcamIsPush($cam);
             
             if ($isPush && isset($cam['push_config']['username'])) {
                 $username = $cam['push_config']['username'];

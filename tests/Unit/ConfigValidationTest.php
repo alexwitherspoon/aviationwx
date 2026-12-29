@@ -6,6 +6,8 @@
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../../lib/config.php';
+require_once __DIR__ . '/../../lib/webcam-source-validation.php';
+require_once __DIR__ . '/../../lib/push-webcam-validator.php';
 
 class ConfigValidationTest extends TestCase
 {
@@ -1505,7 +1507,12 @@ class ConfigValidationTest extends TestCase
         $this->assertStringContainsString('refresh_seconds must be positive integer', implode(' ', $result['errors']));
     }
 
-    public function testWebcam_RtspMissingTransport()
+    // Drift D (#565): rtsp_transport is optional. Production never required
+    // the key: webcam-acquisition.php defaults it to tcp when absent, and the
+    // runtime load gate treats it as optional. The offline validator agrees:
+    // missing transport passes, and a value outside tcp/udp fails when
+    // present (see testRtspTransportOptionalAndValueCheckedParity).
+    public function testWebcam_RtspTransportOptionalOffline()
     {
         $config = [
             'airports' => [
@@ -1525,10 +1532,12 @@ class ConfigValidationTest extends TestCase
                 ]
             ]
         ];
-        
+
         $result = validateAirportsJsonStructure($config);
-        $this->assertFalse($result['valid'], 'RTSP camera missing rtsp_transport should fail validation');
-        $this->assertStringContainsString("missing 'rtsp_transport' field", implode(' ', $result['errors']));
+        $this->assertTrue(
+            $result['valid'],
+            'rtsp_transport is optional offline too: ' . implode(' ', $result['errors'])
+        );
     }
 
     public function testWebcam_RtspMissingUrl()
@@ -6226,6 +6235,805 @@ class ConfigValidationTest extends TestCase
         $this->assertFalse($offline['valid']);
         $this->assertFalse($runtime['valid']);
         $this->assertSame($offline['errors'], $runtime['errors']);
+    }
+
+    // Runtime schema webcam branch (issue #565): the load-time gate must agree
+    // with the offline validator and the acquisition gate on aviationwx_api
+    // entries. Federated cameras carry base_url, not name+url, and the type
+    // belongs on the allow-list. The runtime branch used to reject every one
+    // of them, so a well-formed federated config failed to load.
+    //
+    // Reading B (#565): an enabled federated camera must also carry a name,
+    // because the airport page renders $cam['name'] for every webcam. A
+    // name-less enabled entry fails both gates; a disabled placeholder stays
+    // exempt.
+
+    public function testRuntimeSchemaRejectsFederatedWebcamWithoutName(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'type' => 'aviationwx_api',
+                'base_url' => 'https://weather.example.com',
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse(
+            $result['valid'],
+            'An enabled aviationwx_api webcam without a name must fail the load'
+        );
+        $this->assertStringContainsString('name', implode('; ', $result['errors']));
+    }
+
+    public function testRuntimeSchemaRejectsFederatedWebcamWithMissingBaseUrl(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Federated runway cam',
+                'type' => 'aviationwx_api',
+            ],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api without base_url must fail the load');
+        $this->assertStringContainsString(
+            'webcam index 0 missing required field (base_url)',
+            implode('; ', $result['errors'])
+        );
+    }
+
+    public function testRuntimeSchemaRejectsFederatedWebcamWithBlankOrNonStringBaseUrl(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Federated runway cam', 'type' => 'aviationwx_api', 'base_url' => '   '],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Blank base_url must fail the load');
+        $this->assertStringContainsString('base_url', implode('; ', $result['errors']));
+
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Federated runway cam', 'type' => 'aviationwx_api', 'base_url' => 12345],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Non-string base_url must fail the load');
+        $this->assertStringContainsString('base_url', implode('; ', $result['errors']));
+    }
+
+    public function testRuntimeSchemaPullWebcamContractUnchanged(): void
+    {
+        // Pull cameras still require name+url, and an unknown type is still
+        // rejected. The aviationwx_api branch must not disturb either.
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            ['type' => 'mjpeg', 'name' => 'Runway cam'],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'A pull camera without url must still fail');
+        $this->assertStringContainsString('missing required fields (name,url)', implode('; ', $result['errors']));
+
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Runway cam', 'type' => 'foobar', 'url' => 'https://example.com/cam.jpg'],
+        ];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'An unknown webcam type must still fail');
+        $this->assertStringContainsString("invalid type 'foobar'", implode('; ', $result['errors']));
+    }
+
+    public function testAllWebcamGatesAgreeOnFederatedWebcamVerdict(): void
+    {
+        // Drift guard: the runtime schema, the offline validator, and the
+        // acquisition gate must agree on whether a federated camera is
+        // configured (has a non-empty base_url). Issue #565 lived in exactly
+        // this agreement gap: the offline validator and the gate accepted
+        // federated entries while the runtime load gate rejected every one of
+        // them. They deliberately differ on URL validity, which is the
+        // offline validator's job alone; see
+        // testRuntimeSchemaAllowsSchemelessBaseUrl.
+        $webcam = [
+            'name' => 'Federated runway cam',
+            'type' => 'aviationwx_api',
+            'base_url' => 'https://weather.example.com',
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'Runtime schema must accept a well-formed federated entry: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'Offline validator must accept a well-formed federated entry: ' . implode('; ', $offline['errors'])
+        );
+        $this->assertTrue(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate must see a well-formed federated entry as configured'
+        );
+
+        // The same three gates must reject the same malformed entry.
+        $config['airports']['kspb']['webcams'] = [['type' => 'aviationwx_api']];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'Runtime schema must reject a federated entry without base_url');
+        $this->assertFalse($offline['valid'], 'Offline validator must reject a federated entry without base_url');
+        $this->assertFalse(
+            hasWebcamAcquisitionConfigured(['type' => 'aviationwx_api']),
+            'Acquisition gate must not see a base_url-less entry as configured'
+        );
+    }
+
+    /**
+     * A scheme-less base_url is runtime-valid but offline-invalid by design.
+     *
+     * The runtime load gate is a minimum existence check: it confirms base_url
+     * is set, a string, and non-empty. The offline validator enforces the full
+     * URL contract and rejects a value without a scheme. The asymmetry is
+     * intentional: a typo'd base_url loads, fails loudly at acquisition, and
+     * degrades that one camera instead of taking the site down. Deploy-time
+     * validation catches the typo before it ships.
+     */
+    public function testRuntimeSchemaAllowsSchemelessBaseUrl(): void
+    {
+        $webcam = [
+            'name' => 'Federated runway cam',
+            'type' => 'aviationwx_api',
+            'base_url' => 'weather.example.com',
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'Runtime load gate is a minimum existence check and must accept a scheme-less base_url: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertFalse(
+            $offline['valid'],
+            'Offline validator enforces the full URL contract and must reject a scheme-less base_url'
+        );
+        $this->assertTrue(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate only checks base_url is present, so it sees this as configured'
+        );
+    }
+
+    /**
+     * Config gates do not normalize type; the acquisition gate does.
+     *
+     * The runtime schema and offline validator match type exactly, so a
+     * mistyped " AviationWX_API " is never silently corrected into a working
+     * federated camera. Both gates reject the case-variant fixture, each
+     * through its own unrecognized-type path: the runtime load gate falls
+     * through to the pull contract (name+url required, and this fixture has
+     * no url), while the offline validator routes it to the pull branch,
+     * which does not know base_url. The acquisition gate normalizes with
+     * strtolower(trim()) as a dispatch safety net, but it never runs for a
+     * config that failed to load, so the leniency is unreachable in
+     * production. The split is intentional and pinned here so neither gate
+     * gets "fixed" the other way.
+     */
+    public function testConfigGatesRejectCaseVariantWebcamType(): void
+    {
+        $webcam = [
+            'name' => 'Federated runway cam',
+            'type' => ' AviationWX_API ',
+            'base_url' => 'https://weather.example.com',
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse(
+            $runtime['valid'],
+            'Runtime schema does not normalize type: the case-variant fixture misroutes to the pull contract (no url) and must be rejected'
+        );
+        $this->assertFalse(
+            $offline['valid'],
+            'Offline validator does not normalize type and must reject a case-variant type'
+        );
+        $this->assertTrue(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate normalizes type and still sees it as configured'
+        );
+    }
+
+    /**
+     * Reserved UI slots (enabled:false) must pass the runtime load gate.
+     *
+     * CONFIGURATION.md documents that acquisition fields (url, push_config,
+     * base_url) are not required when enabled is false, and the offline
+     * validator and scheduler already honor that. The runtime load gate used
+     * to reject the placeholder, so loadConfig() returned null and one
+     * reserved slot took down the config for every airport (the #565 blast
+     * radius). All three gates must agree: the slot is valid config and the
+     * scheduler correctly skips it.
+     */
+    public function testRuntimeSchemaAcceptsDisabledFederatedWebcamPlaceholder(): void
+    {
+        $webcam = [
+            'name' => 'Reserved camera slot',
+            'type' => 'aviationwx_api',
+            'enabled' => false,
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A disabled placeholder must pass the runtime load gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'Offline validator must accept a disabled placeholder: ' . implode('; ', $offline['errors'])
+        );
+        $this->assertFalse(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate must not schedule a disabled placeholder'
+        );
+    }
+
+    /**
+     * A disabled push placeholder must pass the runtime load gate.
+     *
+     * CONFIGURATION.md documents that push_config is not required when
+     * enabled is false. The runtime load gate used to run
+     * validatePushWebcamConfig() before honoring the enabled:false skip, so
+     * a reserved push slot with no push_config failed the load and took down
+     * config for every airport (the #565 blast radius, push variant). All
+     * three gates must agree: the slot is valid config and the scheduler
+     * correctly skips it.
+     */
+    public function testRuntimeSchemaAcceptsDisabledPushWebcamPlaceholder(): void
+    {
+        $webcam = [
+            'name' => 'Reserved push slot',
+            'type' => 'push',
+            'enabled' => false,
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A disabled push placeholder must pass the runtime load gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'Offline validator must accept a disabled push placeholder: ' . implode('; ', $offline['errors'])
+        );
+        $this->assertFalse(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate must not schedule a disabled push placeholder'
+        );
+    }
+
+    /**
+     * A disabled slot with an unrecognized type must pass the runtime load gate.
+     *
+     * enabled:false exempts the slot from acquisition validation, which
+     * includes the type allow-list and the rtsp_transport check, not just the
+     * base_url / name+url existence check. The offline validator's disabled
+     * branch checks field vocabulary only and never runs the type allow-list,
+     * so the runtime gate has to match or a reserved slot with a placeholder
+     * type fails the load. The skip is keyed on enabled === false, so
+     * re-enabling the slot re-validates on the next loadConfig.
+     */
+    public function testRuntimeSchemaAcceptsDisabledWebcamWithUnknownType(): void
+    {
+        $webcam = [
+            'name' => 'Reserved camera slot',
+            'type' => 'foobar',
+            'enabled' => false,
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A disabled slot with an unknown type must pass the runtime load gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'Offline validator must accept a disabled slot with an unknown type: ' . implode('; ', $offline['errors'])
+        );
+        $this->assertFalse(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate must not schedule a disabled slot'
+        );
+
+        // Safety net: re-enabling the slot re-validates. A pull-shaped entry
+        // with the same unknown type fails on the type allow-list once
+        // enabled, so the skip never outlives the placeholder.
+        $config['airports']['kspb']['webcams'] = [[
+            'name' => 'Runway cam',
+            'type' => 'foobar',
+            'url' => 'https://example.com/cam.jpg',
+            'enabled' => true,
+        ]];
+        $runtime = validateRuntimeConfigSchema($config);
+        $this->assertFalse(
+            $runtime['valid'],
+            'Re-enabling a slot with an unknown type must fail the type allow-list again'
+        );
+        $this->assertStringContainsString("invalid type 'foobar'", implode('; ', $runtime['errors']));
+    }
+
+    /**
+     * Both gates must route a push_config entry to the push pipeline even
+     * when type is omitted. Drift A: the offline validator keyed routing on
+     * type === 'push', so a push camera without a type fell into the pull
+     * branch and failed on a missing url. The runtime gate already treats
+     * push_config as the routing signal, and production agrees: push cameras
+     * are driven by push_config, not by the type string.
+     */
+    public function testPushRoutingParityWhenTypeOmitted(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Ramp push cam',
+                'push_config' => [
+                    'username' => 'aB3xK9mP2qR7vN',
+                    'password' => 'mK8pL3nQ6rT9vW',
+                ],
+            ],
+        ];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A push_config entry without type must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'A push_config entry without type must route to the push branch offline: ' . implode(' ', $offline['errors'])
+        );
+    }
+
+    /**
+     * allowed_extensions is optional in push_config. Drift B: the offline
+     * validator listed it among the required push_config fields, so a push
+     * camera that inherited the master extension list still failed offline.
+     * The shared push validator treats it as optional and production fills in
+     * the default, so both gates must agree it is optional.
+     */
+    public function testPushAllowedExtensionsOptionalParity(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Ramp push cam',
+                'type' => 'push',
+                'push_config' => [
+                    'username' => 'aB3xK9mP2qR7vN',
+                    'password' => 'mK8pL3nQ6rT9vW',
+                ],
+            ],
+        ];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A push_config without allowed_extensions must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'allowed_extensions must be optional offline too: ' . implode(' ', $offline['errors'])
+        );
+    }
+
+    /**
+     * Both gates must reject an unknown webcam type. Drift C: the runtime
+     * gate enforces the six-value allow-list, but the offline validator had
+     * none, so a typo'd type that still carried a url passed offline and only
+     * failed at acquisition. Production auto-detects only a missing type; an
+     * explicit wrong type is a config error. Both gates reject it.
+     */
+    public function testUnknownWebcamTypeRejectedByBothGates(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Runway cam',
+                'type' => 'foobar',
+                'url' => 'https://example.com/cam.jpg',
+            ],
+        ];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'An unknown type must fail the runtime gate');
+        $this->assertStringContainsString("invalid type 'foobar'", implode('; ', $runtime['errors']));
+        $this->assertFalse($offline['valid'], 'An unknown type must fail the offline gate too');
+        $this->assertStringContainsString('foobar', implode(' ', $offline['errors']));
+    }
+
+    /**
+     * rtsp_transport is optional in production and value-checked when
+     * present. Drift D: the offline validator required the key, but
+     * webcam-acquisition.php defaults it to tcp when absent and the runtime
+     * gate treats it as optional. A missing transport must pass both gates; a
+     * value outside tcp/udp must fail both.
+     */
+    public function testRtspTransportOptionalAndValueCheckedParity(): void
+    {
+        $config = $this->createMinimalConfig();
+
+        // Missing transport: production defaults to tcp, so this is valid.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'RTSP cam',
+                'type' => 'rtsp',
+                'url' => 'rtsp://camera.example.com:554/stream',
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'An rtsp camera without rtsp_transport must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'rtsp_transport must be optional offline too: ' . implode(' ', $offline['errors'])
+        );
+
+        // Present but not tcp/udp: both gates reject it.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'RTSP cam',
+                'type' => 'rtsp',
+                'url' => 'rtsp://camera.example.com:554/stream',
+                'rtsp_transport' => 'sctp',
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'An invalid rtsp_transport must fail the runtime gate');
+        $this->assertFalse($offline['valid'], 'An invalid rtsp_transport must fail the offline gate too');
+
+        // Case-insensitive: TCP is accepted, matching the lowercase value.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'RTSP cam',
+                'type' => 'rtsp',
+                'url' => 'rtsp://camera.example.com:554/stream',
+                'rtsp_transport' => 'TCP',
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'An uppercase rtsp_transport must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'An uppercase rtsp_transport must pass the offline gate too: ' . implode(' ', $offline['errors'])
+        );
+
+        // Non-string transport: rejected cleanly by both gates, never a fatal.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'RTSP cam',
+                'type' => 'rtsp',
+                'url' => 'rtsp://camera.example.com:554/stream',
+                'rtsp_transport' => ['tcp'],
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'A non-string rtsp_transport must fail the runtime gate');
+        $this->assertFalse($offline['valid'], 'A non-string rtsp_transport must fail the offline gate too');
+    }
+
+    /**
+     * Reading B (#565): an enabled federated camera must carry a name
+     * alongside base_url. The airport page renders $cam['name'] for every
+     * webcam, so a name-less entry renders as a blank heading. Both gates
+     * enforce it through the shared helper.
+     */
+    public function testEnabledFederatedWebcamRequiresNameBothGates(): void
+    {
+        $config = $this->createMinimalConfig();
+
+        // Enabled, base_url present, no name: both gates reject.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'type' => 'aviationwx_api',
+                'base_url' => 'https://weather.example.com',
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse(
+            $runtime['valid'],
+            'An enabled federated camera without a name must fail the runtime gate'
+        );
+        $this->assertFalse(
+            $offline['valid'],
+            'An enabled federated camera without a name must fail the offline gate too'
+        );
+
+        // With a name: both gates accept.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Federated runway cam',
+                'type' => 'aviationwx_api',
+                'base_url' => 'https://weather.example.com',
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A named federated camera must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'A named federated camera must pass the offline gate: ' . implode(' ', $offline['errors'])
+        );
+    }
+
+    /**
+     * A disabled federated placeholder is exempt from the Reading B name
+     * requirement. It carries neither name nor base_url and still passes both
+     * gates, because enabled:false means the slot is not acquiring.
+     */
+    public function testDisabledFederatedPlaceholderExemptFromNameRequirement(): void
+    {
+        $webcam = [
+            'type' => 'aviationwx_api',
+            'enabled' => false,
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A disabled placeholder without a name must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'A disabled placeholder without a name must pass the offline gate: ' . implode(' ', $offline['errors'])
+        );
+        $this->assertFalse(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate must not schedule a disabled placeholder'
+        );
+    }
+
+    /**
+     * E11 pin: a federated camera with a stray url is runtime-valid but
+     * offline-invalid, by design. The runtime load gate is a minimum
+     * existence check and ignores unknown fields; the offline validator
+     * enforces the full field vocabulary and rejects url on an
+     * aviationwx_api entry. The asymmetry is intentional: a stray field loads
+     * and degrades that one camera, and deploy-time validation catches it
+     * before it ships.
+     */
+    public function testFederatedWebcamWithStrayUrlIsRuntimeValidOfflineInvalid(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Federated runway cam',
+                'type' => 'aviationwx_api',
+                'base_url' => 'https://weather.example.com',
+                'url' => 'https://example.com/cam.jpg',
+            ],
+        ];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'The runtime load gate ignores unknown fields: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertFalse(
+            $offline['valid'],
+            'The offline validator enforces the field vocabulary and must reject a stray url'
+        );
+        $this->assertStringContainsString('url', implode(' ', $offline['errors']));
+    }
+
+    /**
+     * The reserved-slot skip must not outlive the placeholder. A disabled
+     * push slot passes both gates, but re-enabling it re-runs push_config
+     * validation, so a slot missing a password fails again on both gates.
+     */
+    public function testDisabledPushPlaceholderReenablesToPushValidation(): void
+    {
+        $config = $this->createMinimalConfig();
+
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Reserved push slot', 'type' => 'push', 'enabled' => false],
+        ];
+        $this->assertTrue(
+            validateRuntimeConfigSchema($config)['valid'],
+            'A disabled push placeholder must pass the runtime gate'
+        );
+        $this->assertTrue(
+            validateAirportsJsonStructure($config)['valid'],
+            'A disabled push placeholder must pass the offline gate'
+        );
+
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Ramp push cam',
+                'type' => 'push',
+                'enabled' => true,
+                'push_config' => [
+                    'username' => 'aB3xK9mP2qR7vN',
+                    'password' => 'mK8pL3nQ6rT9vW',
+                    'allowed_extensions' => ['jpg', 'jpeg'],
+                ],
+            ],
+        ];
+        $this->assertTrue(
+            validateRuntimeConfigSchema($config)['valid'],
+            'A re-enabled push slot with valid credentials must pass the runtime gate'
+        );
+        $this->assertTrue(
+            validateAirportsJsonStructure($config)['valid'],
+            'A re-enabled push slot with valid credentials must pass the offline gate'
+        );
+
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Ramp push cam',
+                'type' => 'push',
+                'enabled' => true,
+                'push_config' => ['username' => 'aB3xK9mP2qR7vN'],
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'Re-enabling a push slot must re-validate push_config');
+        $this->assertStringContainsString('password', implode('; ', $runtime['errors']));
+        $this->assertFalse($offline['valid'], 'Re-enabling a push slot must re-validate offline');
+        $this->assertStringContainsString('password', implode(' ', $offline['errors']));
+    }
+
+    /**
+     * The reserved-slot skip must not outlive the placeholder. A disabled
+     * federated slot passes both gates even with neither name nor base_url,
+     * but re-enabling it re-runs the federated contract, so a slot missing
+     * base_url or a name fails again on both gates.
+     */
+    public function testDisabledFederatedPlaceholderReenablesToFedValidation(): void
+    {
+        $config = $this->createMinimalConfig();
+
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Reserved camera slot', 'type' => 'aviationwx_api', 'enabled' => false],
+        ];
+        $this->assertTrue(
+            validateRuntimeConfigSchema($config)['valid'],
+            'A disabled federated placeholder must pass the runtime gate'
+        );
+        $this->assertTrue(
+            validateAirportsJsonStructure($config)['valid'],
+            'A disabled federated placeholder must pass the offline gate'
+        );
+
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Federated runway cam',
+                'type' => 'aviationwx_api',
+                'enabled' => true,
+                'base_url' => 'https://weather.example.com',
+            ],
+        ];
+        $this->assertTrue(
+            validateRuntimeConfigSchema($config)['valid'],
+            'A re-enabled federated slot with name and base_url must pass the runtime gate'
+        );
+        $this->assertTrue(
+            validateAirportsJsonStructure($config)['valid'],
+            'A re-enabled federated slot with name and base_url must pass the offline gate'
+        );
+
+        // Missing base_url fails both gates again.
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Federated cam', 'type' => 'aviationwx_api', 'enabled' => true],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'Re-enabling a federated slot must re-validate base_url');
+        $this->assertStringContainsString('base_url', implode('; ', $runtime['errors']));
+        $this->assertFalse($offline['valid'], 'Re-enabling a federated slot must re-validate offline');
+        $this->assertStringContainsString('base_url', implode(' ', $offline['errors']));
+
+        // Reading B: base_url present but no name fails both gates.
+        $config['airports']['kspb']['webcams'] = [
+            ['type' => 'aviationwx_api', 'enabled' => true, 'base_url' => 'https://weather.example.com'],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'Re-enabling a federated slot must require a name');
+        $this->assertStringContainsString('name', implode('; ', $runtime['errors']));
+        $this->assertFalse($offline['valid'], 'Re-enabling a federated slot must require a name offline');
+        $this->assertStringContainsString('name', implode(' ', $offline['errors']));
+    }
+
+    /**
+     * A webcams entry that is a string, int, float, bool, or null is valid
+     * JSON but a malformed camera. Both gates must report it as a validation
+     * error, never fatal: the shared predicates type their argument as
+     * array, so an unguarded entry throws a TypeError inside loadConfig().
+     * The username pass runs unconditionally and must skip what it cannot
+     * scan.
+     */
+    public function testNonArrayWebcamEntryFailsBothGatesWithoutFatal(): void
+    {
+        $shapes = [
+            'string' => 'just-a-string',
+            'int' => 42,
+            'float' => 1.5,
+            'bool' => true,
+            'null' => null,
+        ];
+
+        foreach ($shapes as $label => $entry) {
+            $config = $this->createMinimalConfig();
+            $config['airports']['kspb']['webcams'] = [$entry];
+
+            $runtime = validateRuntimeConfigSchema($config);
+            $this->assertFalse($runtime['valid'], "A {$label} webcam entry must fail the runtime gate");
+            $this->assertStringContainsString('must be an object', implode('; ', $runtime['errors']));
+
+            $offline = validateAirportsJsonStructure($config);
+            $this->assertFalse($offline['valid'], "A {$label} webcam entry must fail the offline gate");
+            $this->assertStringContainsString('must be an object', implode(' ', $offline['errors']));
+
+            $usernames = validateUniquePushUsernames($config);
+            $this->assertTrue($usernames['valid'], "A {$label} webcam entry must not crash the username pass");
+        }
+    }
+
+    /**
+     * The type allow-list compares strictly. Loose in_array() let
+     * true == 'mjpeg' pass in PHP 8, so a boolean type sailed through both
+     * gates with no error.
+     */
+    public function testBooleanWebcamTypeFailsBothGates(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Bad type cam', 'url' => 'https://example.com/cam.jpg', 'type' => true],
+        ];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $this->assertFalse($runtime['valid'], 'A boolean webcam type must fail the runtime gate');
+        $this->assertStringContainsString('invalid type', implode('; ', $runtime['errors']));
+
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($offline['valid'], 'A boolean webcam type must fail the offline gate');
+        $this->assertStringContainsString('invalid type', implode(' ', $offline['errors']));
     }
 
     /**
