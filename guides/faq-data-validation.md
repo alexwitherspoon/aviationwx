@@ -102,7 +102,7 @@ The same inference pass validates data fitness for pilots AND diagnoses equipmen
 
 Important boundary: We document methodology transparently but retain implementation details internally. The ML model's existence and purpose are public knowledge; specific algorithms/training data remain proprietary. This balances openness with practical competitive considerations.
 
-### Why cross-brand compatibility matters?
+### Why does cross-brand compatibility matter?
 
 Cross-brand support isn't about feature parity - it's about **reach**. Many airports arrive with nothing. Some have existing gear (single camera, weather station) requiring assessment before acceptance. Municipal airports may have AWOS/ASOS where AviationWX adds secondary sensors for higher refresh rates.
 
@@ -115,7 +115,7 @@ Without cross-brand capability, deployment would be limited to airports willing/
 
 It also future-proofs installations. Airports aren't locked into single vendors. Equipment can be replaced/upgraded over time without rebuilding entire validation architecture.
 
-### How camera validation differs from sensor validation?
+### How does camera validation differ from sensor validation?
 
 Same philosophy, different mechanics:
 
@@ -352,7 +352,7 @@ Complement, not compete. FAA Weather Camera Program (WCPO) provides official avi
 
 Where FAA programs exist but have coverage gaps, AviationWX fills unserved airports rather than replacing existing infrastructure. Participating cameras reach pilots through official FAA channels at no additional cost.
 
-Positioning carefully avoids implying FAA certification/compliance goals. Uses VWOS-equivalent terms semantically without claiming regulatory alignment. Own standards of operation maintained independently; complementary relationship leverages federal program reach while extending coverage beyond federal capacity.
+Positioning carefully avoids implying FAA certification/compliance goals. Uses VWOS-equivalent terms semantically without claiming regulatory alignment. Own standards of operation maintained independently; complementary relationship builds on federal program reach while extending coverage beyond federal capacity.
 
 ### Are you trying to get FAA certification?
 
@@ -484,6 +484,4 @@ Email: **contact@aviationwx.org**
 
 ---
 
-*This guide synthesizes information from Q1-Q10 interview captures, GitHub technical documentation, installation guides, and operational experience into accessible answers for pilots, airport managers, grant reviewers, and curious evaluators.*
-
-*Content aligned with locked positioning big picture and binding philosophy statements. See Positioning & Messaging Guide for full context on messaging boundaries, content handling categories, and founder pedigree rules.*
+*This guide synthesizes information from GitHub technical documentation, installation guides, and operational experience into accessible answers for pilots, airport managers, grant reviewers, and curious evaluators.*
