@@ -114,7 +114,10 @@ Options -Indexes
 </IfModule>
 
 # Deny access to hidden files (starting with .)
-<FilesMatch "^\.">
+# .well-known is exempt: the upload SSH host key roster is served from
+# /.well-known/ via the rewrite rule above (production nginx has an explicit
+# location block for it; this keeps Apache-in-image behavior in sync).
+<FilesMatch "^\.(?!well-known$)">
     Order allow,deny
     Deny from all
 </FilesMatch>

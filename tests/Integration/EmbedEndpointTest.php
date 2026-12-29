@@ -603,7 +603,13 @@ class EmbedEndpointTest extends TestCase
     {
         require_once __DIR__ . '/../../lib/webcam-format-generation.php';
         $airport = 'wcfx';
-        $cam = 0;
+        // The stale phase renders cam 0, which warms the scan-cache key
+        // webcam_variant_manifest_scan:wcfx:0 inside Apache. The test CLI does
+        // not share that APCu store, so it cannot clear the entry. The fresh
+        // capture therefore renders on wcfx's second camera, whose scan-cache
+        // key is guaranteed cold and forces a full rescan.
+        $staleCam = 0;
+        $freshCam = 1;
         $placeholder = __DIR__ . '/../../public/images/placeholder.jpg';
 
         // Fixture fail-closed threshold is 10800s; 20000s ago is stale,
@@ -611,8 +617,8 @@ class EmbedEndpointTest extends TestCase
         $staleTs = time() - 20000;
         $freshTs = time() - 60;
         $embedQuery = '?embed&airport=' . $airport . '&style=webcam-only&theme=light&render=1';
-        $staleDir = getWebcamFramesDir($airport, $cam, $staleTs);
-        $freshDir = getWebcamFramesDir($airport, $cam, $freshTs);
+        $staleDir = getWebcamFramesDir($airport, $staleCam, $staleTs);
+        $freshDir = getWebcamFramesDir($airport, $freshCam, $freshTs);
         $staleFile = $staleDir . "/{$staleTs}_original.jpg";
         $freshFile = $freshDir . "/{$freshTs}_original.jpg";
 
@@ -657,8 +663,21 @@ class EmbedEndpointTest extends TestCase
             @unlink($staleDir . "/{$staleTs}_manifest.json");
             $seed($freshTs, $freshDir, $freshFile);
 
-            $response = $this->makeRequest($embedQuery);
+            // The stale request above cached cam 0's directory scan in APCu
+            // for WEBCAM_MANIFEST_SCAN_APCU_TTL_SECONDS, and the test CLI
+            // cannot clear Apache's entry. Render the fresh capture on cam 1
+            // instead: its scan-cache key is cold, so the embed rescans and
+            // picks up the fresh manifest.
+            $freshQuery = $embedQuery . '&webcam=' . $freshCam;
+            $response = $this->makeRequest($freshQuery);
             $this->assertSame(200, $response['http_code']);
+            // Positive control: the selected camera actually rendered, so the
+            // absence of the stale marker below is not a vacuous pass.
+            $this->assertStringContainsString(
+                'data-cam-index="' . $freshCam . '"',
+                $response['body'],
+                "Fresh capture should render the selected camera"
+            );
             $this->assertStringNotContainsString(
                 'data-webcam-stale',
                 $response['body'],

@@ -62,13 +62,13 @@ class AirportEnabledTest extends TestCase
         );
         
         $html = $response['body'];
-        // Check for maintenance banner element, not just the CSS class definition
-        // The CSS class ".maintenance-banner {" will always be present in styles
-        // We need to check for the actual banner element: <div class="maintenance-banner">
-        $this->assertStringNotContainsString(
-            '<div class="maintenance-banner">',
+        // The maintenance banner is rendered client-side from the
+        // INITIAL_BANNER_STATE seed the page emits. Assert the seed flags
+        // this airport as not under maintenance.
+        $this->assertMatchesRegularExpression(
+            '/const INITIAL_BANNER_STATE\s*=\s*\{\s*"maintenance"\s*:\s*false/',
             $html,
-            "Enabled airport without maintenance should not show maintenance banner"
+            "Enabled airport without maintenance should emit INITIAL_BANNER_STATE with maintenance: false"
         );
     }
     
@@ -102,16 +102,13 @@ class AirportEnabledTest extends TestCase
         );
         
         $html = $response['body'];
-        $this->assertStringContainsString(
-            'maintenance-banner',
+        // The maintenance banner is rendered client-side from the
+        // INITIAL_BANNER_STATE seed the page emits. Assert the seed flags
+        // this airport as under maintenance.
+        $this->assertMatchesRegularExpression(
+            '/const INITIAL_BANNER_STATE\s*=\s*\{\s*"maintenance"\s*:\s*true/',
             $html,
-            "Airport in maintenance should show maintenance banner"
-        );
-        
-        $this->assertStringContainsString(
-            'This airport is currently under maintenance',
-            $html,
-            "Maintenance banner should contain correct message"
+            "Airport in maintenance should emit INITIAL_BANNER_STATE with maintenance: true"
         );
     }
     

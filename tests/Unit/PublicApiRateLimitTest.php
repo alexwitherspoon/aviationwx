@@ -18,7 +18,11 @@ class PublicApiRateLimitTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        
+
+        // Force budget enforcement even under APP_ENV=testing so these tests
+        // exercise the limiter itself rather than the test-mode bypass.
+        publicApiRateLimitTestForceEnforcement();
+
         // Save original config path
         $this->originalConfigPath = getenv('CONFIG_PATH');
         
@@ -81,7 +85,10 @@ class PublicApiRateLimitTest extends TestCase
         if (function_exists('apcu_clear_cache')) {
             @apcu_clear_cache();
         }
-        
+
+        // Restore the default test-mode bypass for the public API budget.
+        publicApiRateLimitTestClearForceEnforcement();
+
         parent::tearDown();
     }
     

@@ -125,7 +125,50 @@ function generateMockWeatherData($airportId, $airport) {
     $tempF = ($tempC * 9/5) + 32;
     $dewpointC = $tempC - 5 - (mt_rand() % 10); // 5-15°C below temp
     $dewpointF = ($dewpointC * 9/5) + 32;
-    
+
+    // Field attribution so the dashboard "Weather data at this airport from"
+    // section renders here the way it does in production. Credit the first
+    // known on-field source with the current-conditions fields and METAR with
+    // visibility/cloud cover. ceiling is null (VFR) in the mock, so it drops
+    // out of attribution naturally.
+    $primarySourceType = null;
+    $primaryStationId = null;
+    $metarStationId = null;
+    $hasMetarSource = false;
+    foreach (($airport['weather_sources'] ?? []) as $source) {
+        $type = $source['type'] ?? '';
+        if ($type === 'metar') {
+            $hasMetarSource = true;
+            if ($metarStationId === null) {
+                $metarStationId = $source['station_id'] ?? null;
+            }
+            continue;
+        }
+        if ($primarySourceType === null && $type !== '' && getWeatherSourceInfo($type) !== null) {
+            $primarySourceType = $type;
+            $primaryStationId = $source['station_id'] ?? null;
+        }
+    }
+
+    $fieldSourceMap = [];
+    $fieldStationMap = [];
+    if ($primarySourceType !== null) {
+        foreach (['temperature', 'dewpoint', 'humidity', 'wind_speed', 'wind_direction', 'gust_speed', 'pressure'] as $field) {
+            $fieldSourceMap[$field] = $primarySourceType;
+            if ($primaryStationId !== null) {
+                $fieldStationMap[$field] = $primaryStationId;
+            }
+        }
+    }
+    if ($hasMetarSource) {
+        foreach (['visibility', 'cloud_cover'] as $field) {
+            $fieldSourceMap[$field] = 'metar';
+            if ($metarStationId !== null) {
+                $fieldStationMap[$field] = $metarStationId;
+            }
+        }
+    }
+
     return [
         'temperature' => $tempC,
         'temperature_f' => $tempF,
@@ -149,6 +192,8 @@ function generateMockWeatherData($airportId, $airport) {
         'last_updated_primary' => $now,
         'last_updated_metar' => $now,
         'obs_time_primary' => $now,
+        '_field_source_map' => $fieldSourceMap,
+        '_field_station_map' => $fieldStationMap,
     ];
 }
 
