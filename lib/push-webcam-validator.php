@@ -172,6 +172,9 @@ function validateUniquePushUsernames($config) {
         }
         
         foreach ($airport['webcams'] as $camIndex => $cam) {
+            if (!is_array($cam)) {
+                continue;
+            }
             $isPush = webcamIsPush($cam);
             
             if ($isPush && isset($cam['push_config']['username'])) {

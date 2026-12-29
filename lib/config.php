@@ -2453,6 +2453,14 @@ function validateRuntimeConfigSchema(array $config): array {
                 continue;
             }
             foreach ($ap['webcams'] as $idx => $cam) {
+                // A string, int, null, bool, or float entry is valid JSON
+                // but not a camera. The shared predicates below require an
+                // array; report the shape instead of throwing.
+                if (!is_array($cam)) {
+                    $errors[] = "Airport '{$aid}' webcam index {$idx} must be an object";
+                    continue;
+                }
+
                 // Reserved UI slots: enabled:false means the slot is
                 // intentionally not acquiring, so acquisition fields
                 // (base_url / name+url / push_config) are not required and

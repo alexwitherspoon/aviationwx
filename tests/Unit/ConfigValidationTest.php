@@ -7,6 +7,7 @@ use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../../lib/config.php';
 require_once __DIR__ . '/../../lib/webcam-source-validation.php';
+require_once __DIR__ . '/../../lib/push-webcam-validator.php';
 
 class ConfigValidationTest extends TestCase
 {
@@ -6743,6 +6744,62 @@ class ConfigValidationTest extends TestCase
         $this->assertStringContainsString('name', implode('; ', $runtime['errors']));
         $this->assertFalse($offline['valid'], 'Re-enabling a federated slot must require a name offline');
         $this->assertStringContainsString('name', implode(' ', $offline['errors']));
+    }
+
+    /**
+     * A webcams entry that is a string, int, float, bool, or null is valid
+     * JSON but a malformed camera. Both gates must report it as a validation
+     * error, never fatal: the shared predicates type their argument as
+     * array, so an unguarded entry throws a TypeError inside loadConfig().
+     * The username pass runs unconditionally and must skip what it cannot
+     * scan.
+     */
+    public function testNonArrayWebcamEntryFailsBothGatesWithoutFatal(): void
+    {
+        $shapes = [
+            'string' => 'just-a-string',
+            'int' => 42,
+            'float' => 1.5,
+            'bool' => true,
+            'null' => null,
+        ];
+
+        foreach ($shapes as $label => $entry) {
+            $config = $this->createMinimalConfig();
+            $config['airports']['kspb']['webcams'] = [$entry];
+
+            $runtime = validateRuntimeConfigSchema($config);
+            $this->assertFalse($runtime['valid'], "A {$label} webcam entry must fail the runtime gate");
+            $this->assertStringContainsString('must be an object', implode('; ', $runtime['errors']));
+
+            $offline = validateAirportsJsonStructure($config);
+            $this->assertFalse($offline['valid'], "A {$label} webcam entry must fail the offline gate");
+            $this->assertStringContainsString('must be an object', implode(' ', $offline['errors']));
+
+            $usernames = validateUniquePushUsernames($config);
+            $this->assertTrue($usernames['valid'], "A {$label} webcam entry must not crash the username pass");
+        }
+    }
+
+    /**
+     * The type allow-list compares strictly. Loose in_array() let
+     * true == 'mjpeg' pass in PHP 8, so a boolean type sailed through both
+     * gates with no error.
+     */
+    public function testBooleanWebcamTypeFailsBothGates(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Bad type cam', 'url' => 'https://example.com/cam.jpg', 'type' => true],
+        ];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $this->assertFalse($runtime['valid'], 'A boolean webcam type must fail the runtime gate');
+        $this->assertStringContainsString('invalid type', implode('; ', $runtime['errors']));
+
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($offline['valid'], 'A boolean webcam type must fail the offline gate');
+        $this->assertStringContainsString('invalid type', implode(' ', $offline['errors']));
     }
 
     /**

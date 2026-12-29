@@ -65,7 +65,8 @@ function webcamIsDisabledPlaceholder(array $webcam): bool
 /**
  * Whether a webcam entry's type is acceptable. A missing type is valid:
  * production auto-detects the source and defaults to mjpeg. An explicit
- * type outside the allow-list is a typo and fails the gates.
+ * type outside the allow-list is a typo and fails the gates. The
+ * comparison is strict, so a boolean type cannot coerce its way in.
  *
  * @param array $webcam Single camera object from airport `webcams[]`
  */
@@ -75,7 +76,7 @@ function webcamTypeIsAllowed(array $webcam): bool
         return true;
     }
 
-    return in_array($webcam['type'], webcamKnownTypes());
+    return in_array($webcam['type'], webcamKnownTypes(), true);
 }
 
 /**
