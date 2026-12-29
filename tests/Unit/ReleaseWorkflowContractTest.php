@@ -25,8 +25,10 @@
  *   4. Nothing is rebuilt. The only registry mutation is imagetools create,
  *      which copies the manifest the build already pushed, so the released
  *      image is byte-identical to the QA-tested one.
- *   5. The job holds contents: write and packages: write, the minimum scope
- *      for pushing a git tag, cutting a Release, and re-tagging an image.
+ *   5. The job holds actions: read, contents: write, and packages: write,
+ *      the minimum scope for reading the workflow runs the CI gate
+ *      evaluates, pushing a git tag, cutting a Release, and re-tagging an
+ *      image.
  *   6. Every mutating step is idempotent, so a rerun after a partial failure
  *      finishes the release instead of stranding it or fighting the API over
  *      a duplicate. The git tag and Release are created through the API, not
@@ -37,6 +39,17 @@
  *      produces shippable notes, and an optional LLM pass polishes them. Any
  *      LLM failure ships the deterministic output, so a release never dies
  *      over notes.
+ *   8. The release cuts only from a commit whose push-to-main CI is green.
+ *      The gate step lists the workflow runs for the resolved sha and fails
+ *      unless test.yml, quality-assurance-tests.yml, and codeql.yml each
+ *      have their newest run concluded success. quality-assurance-tests is
+ *      the evidence floor: it runs on every push with no path filters, so a
+ *      sha with no QA run has no evidence and fails, while test.yml's
+ *      absence is legitimate for a markdown-only push. Any open run is not
+ *      ready and fails the release; nothing waits. Operational workflows
+ *      attach runs to commits too, and the gate selects by workflow path,
+ *      so none of them can block. build-image.yml is proven by the artifact
+ *      check, not run metadata.
  *
  * @package AviationWX\Tests\Unit
  */
@@ -83,12 +96,14 @@ class ReleaseWorkflowContractTest extends TestCase
     }
 
     /**
-     * The job pushes a git tag, cuts a Release, and re-tags an image, and it
-     * touches nothing else. contents: write covers the git tag and the
-     * Release; packages: write covers the re-tag. Any extra scope is attack
-     * surface. Comment lines in the block are not keys and do not count.
+     * The job pushes a git tag, cuts a Release, re-tags an image, and reads
+     * the workflow runs the CI gate evaluates, and it touches nothing else.
+     * contents: write covers the git tag and the Release; packages: write
+     * covers the re-tag; actions: read covers listing runs. Any extra scope
+     * is attack surface. Comment lines in the block are not keys and do not
+     * count.
      */
-    public function testWorkflow_PermissionsAreContentsAndPackagesWrite(): void
+    public function testWorkflow_PermissionsAreTheMinimumSetForReleaseAndGate(): void
     {
         $workflow = $this->readRepoFile('.github/workflows/release.yml');
 
@@ -112,7 +127,11 @@ class ReleaseWorkflowContractTest extends TestCase
                 $keys[] = $keyMatch[1];
             }
         }
-        $this->assertSame(['contents', 'packages'], $keys);
+        $this->assertSame(['actions', 'contents', 'packages'], $keys);
+        $this->assertMatchesRegularExpression(
+            '/^[ \t]+actions:[ \t]+read\b/m',
+            $block[1]
+        );
         $this->assertMatchesRegularExpression(
             '/^[ \t]+contents:[ \t]+write\b/m',
             $block[1]
@@ -204,6 +223,102 @@ class ReleaseWorkflowContractTest extends TestCase
             $workflow,
             'the source must not be github.sha, which a dispatch sets to the branch tip'
         );
+    }
+
+    /**
+     * The release cuts only from a commit whose push-to-main CI is green.
+     * The gate lists the workflow runs for the resolved sha and fails the
+     * release unless test.yml, quality-assurance-tests.yml, and codeql.yml
+     * each concluded success on their newest run. Operational workflows
+     * (prunes, link checks, dependabot) attach runs to commits too; the
+     * gate selects by workflow path, so none of them can block. Not-ready
+     * fails like red: a queued or in-progress run blocks, and nothing
+     * waits, because a release needs green CI, not CI that might turn
+     * green. A blocked week self-heals on the next schedule, or a manual
+     * dispatch cuts once CI is green; both go through this gate.
+     */
+    public function testWorkflow_GatesOnPushMainCiBeforeAnyTagMoves(): void
+    {
+        $workflow = $this->readRepoFile('.github/workflows/release.yml');
+
+        // The gate reads the runs for the resolved main sha, never
+        // GITHUB_SHA or github.sha, which a dispatch from another branch
+        // would set to that branch's tip.
+        $this->assertMatchesRegularExpression(
+            '/gh api[^\n]*actions\/runs\?head_sha=\$\{\{ steps\.plan\.outputs\.sha \}\}/',
+            $workflow,
+            'the gate must list workflow runs for the resolved main sha'
+        );
+
+        // The required set is named by workflow path. The same selection
+        // excludes the operational workflows: only these three paths can
+        // block a release.
+        foreach ([
+            '.github/workflows/test.yml',
+            '.github/workflows/quality-assurance-tests.yml',
+            '.github/workflows/codeql.yml',
+        ] as $required) {
+            $this->assertStringContainsString(
+                '"' . $required . '"',
+                $workflow,
+                "the gate must require {$required}"
+            );
+        }
+
+        // Not-ready fails the release: an open run blocks before any
+        // conclusion is read.
+        $this->assertMatchesRegularExpression(
+            '/select\(\.status != "completed"\)/',
+            $workflow,
+            'the gate must treat a queued or in-progress run as not ready'
+        );
+
+        // QA is the evidence floor: it runs on every push with no path
+        // filters, so a sha with no QA run has no evidence and fails,
+        // including the case where CI never registered. test.yml skips
+        // markdown-only pushes, so its absence must not fail the gate.
+        $this->assertMatchesRegularExpression(
+            '/\(\$qa \| length\) == 0 then/',
+            $workflow,
+            'the gate must fail when quality-assurance-tests.yml has no run'
+        );
+        $this->assertMatchesRegularExpression(
+            '/\(\$test \| length\) > 0 and/',
+            $workflow,
+            'a missing test.yml run (a markdown-only push) must not fail the gate'
+        );
+
+        // Newest run wins among completed ones: a green rerun heals a red
+        // attempt instead of blocking the sha forever.
+        $this->assertMatchesRegularExpression(
+            '/run_attempt/',
+            $workflow,
+            'the gate must order runs by attempt so a rerun heals a red attempt'
+        );
+
+        // A blocked release fails loudly: ::error:: and exit 1.
+        $this->assertMatchesRegularExpression(
+            '/::error::release gate/',
+            $workflow,
+            'the gate must annotate its failure as ::error::'
+        );
+        $this->assertMatchesRegularExpression(
+            '/exit 1/',
+            $workflow,
+            'the gate must exit nonzero when the CI is not green'
+        );
+
+        // Step order: the gate runs after the sha is resolved and before
+        // the image check, so a red commit fails before any retry waits on
+        // GHCR.
+        $planAt = strpos($workflow, 'name: Resolve main and compute the release tag');
+        $gateAt = strpos($workflow, 'name: Gate on push-to-main CI');
+        $verifyAt = strpos($workflow, 'name: Verify the sha- image exists');
+        $this->assertNotFalse($planAt, 'the plan step must exist');
+        $this->assertNotFalse($gateAt, 'the gate step must exist');
+        $this->assertNotFalse($verifyAt, 'the verify step must exist');
+        $this->assertLessThan($gateAt, $planAt, 'the gate must run after the sha is resolved');
+        $this->assertLessThan($verifyAt, $gateAt, 'the gate must run before the image check');
     }
 
     /**
