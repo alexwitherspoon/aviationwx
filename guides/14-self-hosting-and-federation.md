@@ -257,9 +257,11 @@ sudo ufw status
 One rule governs the rest of this guide: `base_domain` must be the registrable
 domain (`myairport.com`), never a subdomain of it (`weather.myairport.com`).
 The app serves each airport at `{airportId}.{base_domain}` and uses the apex as
-the homepage; in single-airport mode the apex redirects to your airport. On a
-`.com`, `.net`, or `.io` domain with a three-label `base_domain`, the apex host
-itself gets parsed as an airport request and 404s.
+the homepage; in single-airport mode the apex redirects to your airport. A
+three-label `base_domain` pushes every airport URL one level deeper, and on a
+`.com`, `.net`, or `.io` host it used to make the apex itself 404 as a
+nonexistent airport. The router excludes the site apex from airport parsing,
+but the registrable domain keeps airport URLs and wildcard DNS simple.
 
 **Option A: Use Your Airport's Existing Domain (Recommended)**
 If your airport already has a domain (e.g., myairport.com), use it as
@@ -956,7 +958,7 @@ Your local install continues working normally.
 - **Domain:** $1-2/month ($12-24/year)
   - .com domains: ~$12-15/year
   - .org domains: ~$12-15/year
-  - Subdomain from existing: Free
+  - Subdomain of an existing domain: Free, but base_domain must be a registrable domain
   
 - **Bandwidth:** 
   - Usually included in VPS (50GB-1TB+)

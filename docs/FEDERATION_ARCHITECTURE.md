@@ -40,7 +40,7 @@ See [Configuration Guide](CONFIGURATION.md#faa-profile-crop-margins) for FAA pro
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ Local Airport Installation (weather.k0s9.org)              │
+│ Local Airport Installation (k0s9.org)                      │
 │                                                             │
 │  ┌─────────────┐    ┌──────────────┐   ┌───────────────┐  │
 │  │  Cameras    │───▶│  Processing  │──▶│  Public API   │  │
@@ -104,7 +104,7 @@ older than ten minutes is rejected instead of served as fresh federated data.
 ```json
 {
   "type": "aviationwx_api",
-  "base_url": "https://weather.myairport.com",
+  "base_url": "https://myairport.com",
   "airport_id": "KSPB"
 }
 ```
@@ -168,7 +168,7 @@ trips the breaker.
 {
   "name": "Runway 26",
   "type": "aviationwx_api",
-  "base_url": "https://weather.k0s9.org",
+  "base_url": "https://k0s9.org",
   "api_key": "ak_live_federated_k0s9_12345"
 }
 ```
@@ -184,12 +184,12 @@ trips the breaker.
       "name": "Jefferson County International",
       "enabled": true,
       "federated": true,
-      "federated_source": "https://weather.k0s9.org",
+      "federated_source": "https://k0s9.org",
       
       "weather_sources": [
         {
           "type": "aviationwx_api",
-          "base_url": "https://weather.k0s9.org",
+          "base_url": "https://k0s9.org",
           "airport_id": "K0S9"
         },
         {
@@ -203,13 +203,13 @@ trips the breaker.
         {
           "name": "Runway 26",
           "type": "aviationwx_api",
-          "base_url": "https://weather.k0s9.org",
+          "base_url": "https://k0s9.org",
           "api_key": "ak_live_federated_k0s9_12345"
         },
         {
           "name": "Runway 08",
           "type": "aviationwx_api",
-          "base_url": "https://weather.k0s9.org",
+          "base_url": "https://k0s9.org",
           "api_key": "ak_live_federated_k0s9_12345"
         }
       ]
@@ -218,12 +218,12 @@ trips the breaker.
 }
 ```
 
-#### On Local Install (weather.k0s9.org)
+#### On Local Install (k0s9.org)
 
 ```json
 {
   "config": {
-    "base_domain": "weather.k0s9.org",
+    "base_domain": "k0s9.org",
     
     "public_api": {
       "enabled": true,
@@ -336,7 +336,7 @@ trips the breaker.
 
 ### Phase 2: Auto-Discovery
 - DNS TXT records for federation metadata
-- Example: `_aviationwx.k0s9.org TXT "api=https://weather.k0s9.org,version=1"`
+- Example: `_aviationwx.k0s9.org TXT "api=https://k0s9.org,version=1"`
 - Automatic detection of federated instances
 - Self-registration workflow
 
