@@ -105,6 +105,36 @@ class PruneImagesWorkflowContractTest extends TestCase
     }
 
     /**
+     * The runner does not export GITHUB_TOKEN into the step environment,
+     * and gh refuses to run in a workflow without GH_TOKEN or
+     * GITHUB_TOKEN. This workflow shipped without the wiring, and its
+     * first two scheduled runs (12-21 and 12-28) died with gh's "set the
+     * GH_TOKEN environment variable" error before listing a single
+     * version. The wiring is explicit, the shape the sibling workflows
+     * (prune-merged-branches, release) have always used.
+     *
+     * The scope side needs nothing extra: the repo is automatically
+     * admin over the packages its own workflows publish (build-image.yml
+     * pushes this one), and the job's packages: write is the scope that
+     * lets the token exercise that admin over the REST API.
+     */
+    public function testWorkflow_ExplicitlyWiresTheGhToken(): void
+    {
+        $workflow = $this->readRepoFile('.github/workflows/prune-images.yml');
+
+        // The gh call is the workflow's only API surface.
+        $this->assertMatchesRegularExpression('/gh api --paginate/', $workflow);
+
+        // Anchor on the env-line shape, not a bare token mention: the
+        // workflow's old comment named GITHUB_TOKEN while the step wired
+        // nothing, and a substring check would have passed on the comment.
+        $this->assertMatchesRegularExpression(
+            '/^[ \t]+GH_TOKEN:[ \t]+\$\{\{ secrets\.GITHUB_TOKEN \}\}[ \t]*$/m',
+            $workflow
+        );
+    }
+
+    /**
      * A prune bug must not end in a green check. The script runs under
      * set -euo pipefail, walks the whole version list with --paginate
      * (the API caps each page), reads tags from metadata.container.tags

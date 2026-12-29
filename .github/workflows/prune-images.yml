@@ -51,10 +51,15 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      # gh picks GITHUB_TOKEN up from the environment. The repo token
-      # carries Admin over packages its workflows publish, which covers
-      # listing and deleting versions.
+      # gh needs the token wired explicitly: the runner does not export
+      # GITHUB_TOKEN into the step environment, and gh exits with its
+      # "set the GH_TOKEN environment variable" error without one. The
+      # repo is automatically admin over the packages its own workflows
+      # publish, and the job's packages: write is the scope that lets
+      # the token use that admin over the REST API.
       - name: Prune old versions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
