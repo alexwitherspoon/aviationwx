@@ -1506,7 +1506,12 @@ class ConfigValidationTest extends TestCase
         $this->assertStringContainsString('refresh_seconds must be positive integer', implode(' ', $result['errors']));
     }
 
-    public function testWebcam_RtspMissingTransport()
+    // Drift D (#565): rtsp_transport is optional. Production never required
+    // the key: webcam-acquisition.php defaults it to tcp when absent, and the
+    // runtime load gate treats it as optional. The offline validator agrees:
+    // missing transport passes, and a value outside tcp/udp fails when
+    // present (see testRtspTransportOptionalAndValueCheckedParity).
+    public function testWebcam_RtspTransportOptionalOffline()
     {
         $config = [
             'airports' => [
@@ -1526,10 +1531,12 @@ class ConfigValidationTest extends TestCase
                 ]
             ]
         ];
-        
+
         $result = validateAirportsJsonStructure($config);
-        $this->assertFalse($result['valid'], 'RTSP camera missing rtsp_transport should fail validation');
-        $this->assertStringContainsString("missing 'rtsp_transport' field", implode(' ', $result['errors']));
+        $this->assertTrue(
+            $result['valid'],
+            'rtsp_transport is optional offline too: ' . implode(' ', $result['errors'])
+        );
     }
 
     public function testWebcam_RtspMissingUrl()
@@ -6326,6 +6333,177 @@ class ConfigValidationTest extends TestCase
             'Re-enabling a slot with an unknown type must fail the type allow-list again'
         );
         $this->assertStringContainsString("invalid type 'foobar'", implode('; ', $runtime['errors']));
+    }
+
+    /**
+     * Both gates must route a push_config entry to the push pipeline even
+     * when type is omitted. Drift A: the offline validator keyed routing on
+     * type === 'push', so a push camera without a type fell into the pull
+     * branch and failed on a missing url. The runtime gate already treats
+     * push_config as the routing signal, and production agrees: push cameras
+     * are driven by push_config, not by the type string.
+     */
+    public function testPushRoutingParityWhenTypeOmitted(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Ramp push cam',
+                'push_config' => [
+                    'username' => 'aB3xK9mP2qR7vN',
+                    'password' => 'mK8pL3nQ6rT9vW',
+                ],
+            ],
+        ];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A push_config entry without type must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'A push_config entry without type must route to the push branch offline: ' . implode(' ', $offline['errors'])
+        );
+    }
+
+    /**
+     * allowed_extensions is optional in push_config. Drift B: the offline
+     * validator listed it among the required push_config fields, so a push
+     * camera that inherited the master extension list still failed offline.
+     * The shared push validator treats it as optional and production fills in
+     * the default, so both gates must agree it is optional.
+     */
+    public function testPushAllowedExtensionsOptionalParity(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Ramp push cam',
+                'type' => 'push',
+                'push_config' => [
+                    'username' => 'aB3xK9mP2qR7vN',
+                    'password' => 'mK8pL3nQ6rT9vW',
+                ],
+            ],
+        ];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A push_config without allowed_extensions must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'allowed_extensions must be optional offline too: ' . implode(' ', $offline['errors'])
+        );
+    }
+
+    /**
+     * Both gates must reject an unknown webcam type. Drift C: the runtime
+     * gate enforces the six-value allow-list, but the offline validator had
+     * none, so a typo'd type that still carried a url passed offline and only
+     * failed at acquisition. Production auto-detects only a missing type; an
+     * explicit wrong type is a config error. Both gates reject it.
+     */
+    public function testUnknownWebcamTypeRejectedByBothGates(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Runway cam',
+                'type' => 'foobar',
+                'url' => 'https://example.com/cam.jpg',
+            ],
+        ];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'An unknown type must fail the runtime gate');
+        $this->assertStringContainsString("invalid type 'foobar'", implode('; ', $runtime['errors']));
+        $this->assertFalse($offline['valid'], 'An unknown type must fail the offline gate too');
+        $this->assertStringContainsString('foobar', implode(' ', $offline['errors']));
+    }
+
+    /**
+     * rtsp_transport is optional in production and value-checked when
+     * present. Drift D: the offline validator required the key, but
+     * webcam-acquisition.php defaults it to tcp when absent and the runtime
+     * gate treats it as optional. A missing transport must pass both gates; a
+     * value outside tcp/udp must fail both.
+     */
+    public function testRtspTransportOptionalAndValueCheckedParity(): void
+    {
+        $config = $this->createMinimalConfig();
+
+        // Missing transport: production defaults to tcp, so this is valid.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'RTSP cam',
+                'type' => 'rtsp',
+                'url' => 'rtsp://camera.example.com:554/stream',
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'An rtsp camera without rtsp_transport must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'rtsp_transport must be optional offline too: ' . implode(' ', $offline['errors'])
+        );
+
+        // Present but not tcp/udp: both gates reject it.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'RTSP cam',
+                'type' => 'rtsp',
+                'url' => 'rtsp://camera.example.com:554/stream',
+                'rtsp_transport' => 'sctp',
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'An invalid rtsp_transport must fail the runtime gate');
+        $this->assertFalse($offline['valid'], 'An invalid rtsp_transport must fail the offline gate too');
+
+        // Case-insensitive: TCP is accepted, matching the lowercase value.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'RTSP cam',
+                'type' => 'rtsp',
+                'url' => 'rtsp://camera.example.com:554/stream',
+                'rtsp_transport' => 'TCP',
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'An uppercase rtsp_transport must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'An uppercase rtsp_transport must pass the offline gate too: ' . implode(' ', $offline['errors'])
+        );
+
+        // Non-string transport: rejected cleanly by both gates, never a fatal.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'RTSP cam',
+                'type' => 'rtsp',
+                'url' => 'rtsp://camera.example.com:554/stream',
+                'rtsp_transport' => ['tcp'],
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'A non-string rtsp_transport must fail the runtime gate');
+        $this->assertFalse($offline['valid'], 'A non-string rtsp_transport must fail the offline gate too');
     }
 
     /**

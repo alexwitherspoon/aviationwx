@@ -6,6 +6,8 @@
  * or push credentials do not run acquisition or appear as pool failures.
  */
 
+require_once __DIR__ . '/webcam-schema.php';
+
 /**
  * Whether this webcam entry has the minimum configuration for acquisition to be attempted.
  *
@@ -20,12 +22,11 @@
  */
 function hasWebcamAcquisitionConfigured(array $webcam): bool
 {
-    if (array_key_exists('enabled', $webcam) && $webcam['enabled'] === false) {
+    if (webcamIsDisabledPlaceholder($webcam)) {
         return false;
     }
 
-    $isPush = (isset($webcam['type']) && $webcam['type'] === 'push')
-        || isset($webcam['push_config']);
+    $isPush = webcamIsPush($webcam);
 
     if ($isPush) {
         $pushConfig = $webcam['push_config'] ?? null;

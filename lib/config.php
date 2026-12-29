@@ -13,6 +13,7 @@ require_once __DIR__ . '/airport-ourairports.php';
 require_once __DIR__ . '/config-runway.php';
 require_once __DIR__ . '/country-resolution.php';
 require_once __DIR__ . '/aviation-region-links.php';
+require_once __DIR__ . '/webcam-schema.php';
 
 /**
  * Shared Configuration Utilities
@@ -2462,10 +2463,9 @@ function validateRuntimeConfigSchema(array $config): array {
                 // CONFIGURATION.md: acquisition fields are not required when
                 // enabled is false. Re-enabling the slot re-validates on the
                 // next loadConfig.
-                $skipAcquisitionValidation = isset($cam['enabled']) && $cam['enabled'] === false;
+                $skipAcquisitionValidation = webcamIsDisabledPlaceholder($cam);
 
-                $isPush = (isset($cam['type']) && $cam['type'] === 'push')
-                    || isset($cam['push_config']);
+                $isPush = webcamIsPush($cam);
 
                 if ($isPush) {
                     if (!$skipAcquisitionValidation) {
@@ -2498,10 +2498,10 @@ function validateRuntimeConfigSchema(array $config): array {
                             continue;
                         }
 
-                        if (isset($cam['type']) && !in_array($cam['type'], ['rtsp', 'mjpeg', 'static_jpeg', 'static_png', 'push', 'aviationwx_api'])) {
+                        if (!webcamTypeIsAllowed($cam)) {
                             $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid type '{$cam['type']}'";
                         }
-                        if (isset($cam['rtsp_transport']) && !in_array(strtolower($cam['rtsp_transport']), ['tcp', 'udp'])) {
+                        if (!webcamIsRtspTransportValid($cam)) {
                             $errors[] = "Airport '{$aid}' webcam index {$idx} has invalid rtsp_transport";
                         }
                     }
@@ -5280,7 +5280,7 @@ function validateAirportsJsonStructure(array $config): array {
                         }
 
                         // Reserved UI slots: no pull URL / push_config required (matches scheduler skip)
-                        $skipAcquisitionValidation = isset($webcam['enabled']) && $webcam['enabled'] === false;
+                        $skipAcquisitionValidation = webcamIsDisabledPlaceholder($webcam);
 
                         // Still reject unknown top-level keys so typos cannot slip through (e.g. refesh_seconds)
                         if ($skipAcquisitionValidation) {
@@ -5301,8 +5301,22 @@ function validateAirportsJsonStructure(array $config): array {
 
                         if (!$skipAcquisitionValidation) {
                             $webcamType = $webcam['type'] ?? 'http';
-                        
-                        if ($webcamType === 'push') {
+
+                            // Drift parity with the runtime gate (#565): an
+                            // explicit type outside the production allow-list
+                            // is a typo, and rtsp_transport is optional but
+                            // value-checked when present. Push cameras route
+                            // on push_config and skip both, matching runtime.
+                            if (!webcamIsPush($webcam)) {
+                                if (!webcamTypeIsAllowed($webcam)) {
+                                    $errors[] = "Airport '{$airportCode}' webcam[{$idx}] has invalid type '{$webcam['type']}'";
+                                }
+                                if (!webcamIsRtspTransportValid($webcam)) {
+                                    $errors[] = "Airport '{$airportCode}' webcam[{$idx}] has invalid rtsp_transport: must be tcp or udp";
+                                }
+                            }
+
+                        if (webcamIsPush($webcam)) {
                             // Define allowed fields for push cameras
                             $allowedPushWebcamFields = [
                                 'name', 'type', 'push_config', 'refresh_seconds', 'variant_heights',
@@ -5325,7 +5339,10 @@ function validateAirportsJsonStructure(array $config): array {
                                     $errors[] = "Airport '{$airportCode}' webcam[{$idx}] push_config must be an object";
                                 } else {
                                     // Note: 'protocol' is deprecated (both FTP and SFTP always enabled)
-                                    $requiredPushFields = ['username', 'password', 'allowed_extensions'];
+                                    // allowed_extensions is optional: omit it to inherit the master
+                                    // image list (push_upload_master_image_extensions()), matching
+                                    // the shared push validator the runtime gate uses.
+                                    $requiredPushFields = ['username', 'password'];
                                     foreach ($requiredPushFields as $field) {
                                         if (!isset($pushConfig[$field])) {
                                             $errors[] = "Airport '{$airportCode}' webcam[{$idx}] push_config missing '{$field}'";
@@ -5381,9 +5398,11 @@ function validateAirportsJsonStructure(array $config): array {
                                 }
                             }
                             
-                            if (!isset($webcam['rtsp_transport'])) {
-                                $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (rtsp type) missing 'rtsp_transport' field";
-                            }
+                            // rtsp_transport is optional here: production
+                            // defaults it to tcp, and the shared value check
+                            // (webcamIsRtspTransportValid) runs before the
+                            // branch split for every non-push camera, matching
+                            // the runtime gate.
                             if (!isset($webcam['url'])) {
                                 $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (rtsp type) missing 'url' field";
                             }
