@@ -4,7 +4,10 @@ run-name: "Weekly CalVer release (${{ github.event_name }})"
 # Cut a weekly CalVer release off main. Nothing here rebuilds anything:
 # build-image.yml (#389) already published sha-<full-sha> for every main
 # commit, so a release only re-points tags at that image and marks it with a
-# git tag and a GitHub Release. Tag model (locked in #370):
+# git tag and a GitHub Release. Before anything is tagged, the gate step
+# requires the push-to-main CI for the resolved sha (test, QA, CodeQL) to
+# have concluded green; operational workflows never block a release.
+# Tag model (locked in #370):
 #   sha-<full-sha>  immutable identity for one build, what deploys pin to
 #   edge            dev tip, moved by build-image.yml only
 #   stable          reserved. no workflow moves it today
@@ -32,6 +35,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read     # list the workflow runs the CI gate evaluates
   contents: write   # push the CalVer git tag and create the GitHub Release
   packages: write   # re-tag the built image on GHCR
 
@@ -73,6 +77,86 @@ jobs:
             echo "tag=${tag}"
           } >> "$GITHUB_OUTPUT"
           echo "main HEAD ${short} -> release ${tag}"
+
+      # Release gate: the push-to-main CI for the resolved sha must be green
+      # before anything is tagged or published. The required set is the
+      # workflows that run on every push to main and speak about code
+      # quality: test.yml, quality-assurance-tests.yml, and codeql.yml.
+      # Operational workflows (prune-images, prune-merged-branches,
+      # weekly-link-check, dependabot) attach runs to commits too, but they
+      # report on housekeeping or external sites, so the gate selects by
+      # workflow path and none of them can block. build-image.yml also runs
+      # on every push; its success is already proven by the image-exists
+      # step below, which checks the artifact itself.
+      #
+      # Not-ready fails the release exactly like red. A queued or in-progress
+      # run means the deadline arrived before CI finished, and a release
+      # needs green CI, not CI that might turn green. No retries here: the
+      # image step below retries because GHCR is an external registry with
+      # transient blips, while this gate reads this repo's own runs, where
+      # waiting would only postpone the decision. A blocked week self-heals
+      # on the next schedule, or a manual dispatch cuts once CI is green;
+      # both go through this same gate.
+      #
+      # test.yml skips markdown-only pushes (paths-ignore), so a docs-only
+      # commit legitimately has no test.yml run. quality-assurance-tests.yml
+      # has no path filters and runs on every push, so it is the evidence
+      # floor: a sha with no QA run has no evidence and fails, including the
+      # case where CI never registered.
+      #
+      # A rerun heals a red attempt: the newest run per workflow (by start,
+      # then attempt number) must have concluded success, so an old failed
+      # attempt superseded by a green rerun does not block.
+      - name: Gate on push-to-main CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # One page of 100 runs is plenty for a single sha: push CI, the
+          # image build, scheduled operational runs, and rerun attempts stay
+          # well under it.
+          if ! runs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${{ steps.plan.outputs.sha }}&per_page=100" 2>&1)"; then
+            echo "::error::release gate: could not list workflow runs for ${{ steps.plan.outputs.sha }}: ${runs_json}"
+            exit 1
+          fi
+
+          # The verdict is one line: "pass", or "fail:" plus the reason the
+          # step turns into an ::error:: annotation below. The jq program
+          # carries no single quotes, so the contract test can extract and
+          # run it the same way it does the previous-tag filter.
+          if ! verdict="$(jq -r '
+            def runs_for($p): [.workflow_runs[] | select(.path == $p)];
+            def newest($rs): $rs | sort_by([(.run_started_at // .created_at), .run_attempt]) | last;
+            (runs_for(".github/workflows/test.yml")) as $test
+            | (runs_for(".github/workflows/quality-assurance-tests.yml")) as $qa
+            | (runs_for(".github/workflows/codeql.yml")) as $codeql
+            | ([$test[], $qa[], $codeql[]] | map(select(.status != "completed"))) as $open
+            | if ($open | length) > 0 then
+                "fail:\($open | length) push-CI run(s) still open on this sha; the deadline arrived before CI finished"
+              elif ($qa | length) == 0 then
+                "fail:quality-assurance-tests.yml has no run on this sha; the release needs CI evidence and QA runs on every push"
+              elif (newest($qa) | .conclusion) != "success" then
+                "fail:the newest quality-assurance-tests.yml run concluded \((newest($qa) | .conclusion) // "none")"
+              elif ($test | length) > 0 and (newest($test) | .conclusion) != "success" then
+                "fail:the newest test.yml run concluded \((newest($test) | .conclusion) // "none")"
+              elif ($codeql | length) > 0 and (newest($codeql) | .conclusion) != "success" then
+                "fail:the newest codeql.yml run concluded \((newest($codeql) | .conclusion) // "none")"
+              else
+                "pass"
+              end
+          ' <<<"$runs_json" 2>&1)"; then
+            echo "::error::release gate: could not evaluate the workflow runs for ${{ steps.plan.outputs.sha }}: ${verdict}"
+            exit 1
+          fi
+
+          if [ "$verdict" != "pass" ]; then
+            echo "::error::release gate: ${verdict#fail:}"
+            exit 1
+          fi
+
+          echo "Release gate: the push-to-main CI concluded success on ${{ steps.plan.outputs.sha }}"
 
       # Existence guard. The release re-points tags at the sha-<full-sha>
       # image build-image.yml already published. If that image is missing the
