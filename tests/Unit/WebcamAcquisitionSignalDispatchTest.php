@@ -1,16 +1,21 @@
 <?php
 
 /**
- * Unit tests for the weather refresh curl helpers, including mid-transfer
- * signal dispatch for pool workers.
+ * Wiring test for issue #454: a PullAcquisitionStrategy worker that is
+ * mid-fetch when a cancel signal lands exits 143 promptly, instead of
+ * riding out the response or the grace-period SIGKILL.
+ *
+ * The exec helper's own contract (body, http code, error) is pinned in
+ * CurlExecSignalDispatchTest. This test pins that the static_jpeg fetch
+ * path routes its transfer through the helper: the child runs a real
+ * acquire() against a holding server, so the wiring is under test, not
+ * just the wrapper. The federated and MJPEG sites share the same call
+ * shape but are not separately wired-tested here.
  */
 
 use PHPUnit\Framework\TestCase;
 
-require_once __DIR__ . '/../../lib/worker-timeout.php';
-require_once __DIR__ . '/../../lib/weather/refresh-curl.php';
-
-class WeatherRefreshCurlSignalDispatchTest extends TestCase
+class WebcamAcquisitionSignalDispatchTest extends TestCase
 {
     /**
      * Start a local server whose single endpoint holds its response body
@@ -21,7 +26,7 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
      */
     private function startHoldingServer(int $holdSeconds): array
     {
-        $docRoot = sys_get_temp_dir() . '/wrefresh_' . bin2hex(random_bytes(4));
+        $docRoot = sys_get_temp_dir() . '/wcam_' . bin2hex(random_bytes(4));
         mkdir($docRoot, 0777, true);
         // The endpoint writes the ?marker= file before its sleep, so a test
         // can synchronize on request acceptance instead of on the worker's
@@ -33,7 +38,7 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
             . '}' . "\n"
             . 'sleep(' . $holdSeconds . ');' . "\n"
             . 'echo "late";';
-        file_put_contents($docRoot . '/weather.php', $serverScript);
+        file_put_contents($docRoot . '/hold.php', $serverScript);
 
         $serverPipes = [];
         $server = proc_open([PHP_BINARY, '-S', '127.0.0.1:0', '-t', $docRoot], [
@@ -64,59 +69,29 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
     }
 
     /**
-     * A completed transfer returns its body and keeps the HTTP code readable,
-     * the same contract as the curl_exec it replaces.
+     * Recursively remove a directory tree created by the test.
      */
-    public function testCompletedTransferReturnsBodyAndStatus(): void
+    private function removeTree(string $dir): void
     {
-        if (!function_exists('curl_init')) {
-            $this->markTestSkipped('curl not available');
+        if (!is_dir($dir)) {
+            return;
         }
-
-        [$server, $serverPipes, $baseUrl, $docRoot] = $this->startHoldingServer(0);
-
-        try {
-            $ch = weatherRefreshCurlHandle($baseUrl . '/weather.php?airport=KXYZ');
-            $result = weatherCurlExecWithSignalDispatch($ch);
-
-            $this->assertSame('late', $result['body']);
-            $this->assertSame(200, $result['http_code']);
-            $this->assertSame('', $result['error']);
-        } finally {
-            if (is_resource($server)) {
-                @proc_terminate($server);
-                proc_close($server);
+        foreach (scandir($dir) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
             }
-            @unlink($docRoot . '/weather.php');
-            @rmdir($docRoot);
+            $path = $dir . '/' . $entry;
+            is_dir($path) ? $this->removeTree($path) : @unlink($path);
         }
+        @rmdir($dir);
     }
 
     /**
-     * A failed transfer returns body=false with the transport error text,
-     * so the caller's failure log keeps its diagnostics.
+     * A real acquisition fetch carries the cancel signal: the strategy runs
+     * its transfer through the signal-dispatching exec helper, so SIGTERM
+     * mid-fetch exits 143 instead of waiting out the response.
      */
-    public function testFailedTransferReturnsFalseWithError(): void
-    {
-        if (!function_exists('curl_init')) {
-            $this->markTestSkipped('curl not available');
-        }
-
-        $ch = weatherRefreshCurlHandle('http://127.0.0.1:1/weather.php?airport=KXYZ');
-        $result = weatherCurlExecWithSignalDispatch($ch);
-
-        $this->assertFalse($result['body']);
-        $this->assertSame(0, $result['http_code']);
-        $this->assertIsString($result['error']);
-        $this->assertNotSame('', $result['error']);
-    }
-
-    /**
-     * A SIGTERM that lands mid-transfer is dispatched by the poll loop: the
-     * worker exits 143 before the held response would have completed, instead
-     * of waiting out the transfer.
-     */
-    public function testSigtermDuringStalledTransferExits143Promptly(): void
+    public function testSigtermDuringAcquisitionFetchExits143Promptly(): void
     {
         if (!function_exists('posix_kill') || !function_exists('pcntl_signal')) {
             $this->markTestSkipped('pcntl/posix not available');
@@ -126,25 +101,42 @@ class WeatherRefreshCurlSignalDispatchTest extends TestCase
         }
 
         [$server, $serverPipes, $baseUrl, $docRoot] = $this->startHoldingServer(5);
-        $marker = sys_get_temp_dir() . '/wrefresh_marker_' . bin2hex(random_bytes(4));
+        $marker = sys_get_temp_dir() . '/wcam_marker_' . bin2hex(random_bytes(4));
 
-        $worker = sys_get_temp_dir() . '/wrefresh_worker_' . bin2hex(random_bytes(4)) . '.php';
+        // The child must not inherit the suite's test config: APP_ENV or a
+        // CONFIG_PATH named airports.json.test flips shouldMockExternalServices()
+        // on, and acquire() would never touch the network. A config file whose
+        // name and content carry no test markers keeps the real path live.
+        $configFile = sys_get_temp_dir() . '/wcam_config_' . bin2hex(random_bytes(4)) . '.json';
+        file_put_contents($configFile, '{"airports": []}');
+
+        // CACHE_BASE_DIR is defined before the child's first require, so the
+        // strategy's staging writes land in a temp tree, not the repo's cache.
+        $cacheDir = sys_get_temp_dir() . '/wcam_cache_' . bin2hex(random_bytes(4));
+
+        $libDir = dirname(__DIR__, 2) . '/lib';
+        $worker = sys_get_temp_dir() . '/wcam_worker_' . bin2hex(random_bytes(4)) . '.php';
         file_put_contents($worker, '<?php
-require_once ' . var_export(dirname(__DIR__, 2) . '/lib/worker-timeout.php', true) . ';
-require_once ' . var_export(dirname(__DIR__, 2) . '/lib/weather/refresh-curl.php', true) . ';
+define("CACHE_BASE_DIR", getenv("WX_TEST_CACHE"));
+require_once ' . var_export($libDir . '/worker-timeout.php', true) . ';
+require_once ' . var_export($libDir . '/webcam-acquisition.php', true) . ';
 initWorkerTimeout(30, null);
 echo "ready\n";
 fflush(STDOUT);
-$ch = weatherRefreshCurlHandle($argv[1]);
-weatherCurlExecWithSignalDispatch($ch);
+$strategy = new PullAcquisitionStrategy("curl-cancel-wiring", 0, ["url" => $argv[1], "type" => "static_jpeg"], []);
+$strategy->acquire();
 exit(1);
 ');
 
         $pipes = [];
-        $proc = proc_open([PHP_BINARY, $worker, $baseUrl . '/weather.php?airport=KXYZ&marker=' . rawurlencode($marker)], [
+        $proc = proc_open([PHP_BINARY, $worker, $baseUrl . '/hold.php?marker=' . rawurlencode($marker)], [
             1 => ['pipe', 'w'],
             2 => ['pipe', 'w'],
-        ], $pipes);
+        ], $pipes, null, [
+            'PATH' => getenv('PATH') ?: '/usr/local/bin:/usr/bin:/bin',
+            'CONFIG_PATH' => $configFile,
+            'WX_TEST_CACHE' => $cacheDir,
+        ]);
         $this->assertIsResource($proc, 'worker process should start');
 
         try {
@@ -167,9 +159,11 @@ exit(1);
             }
             $this->assertStringContainsString('ready', $startup, 'worker should install its handlers before the transfer starts');
 
-            // Synchronize on request acceptance, not on ready: the held
-            // endpoint writes the marker before its sleep, so the hold's
-            // clock starts when the marker appears.
+            // The marker only appears once the holding endpoint accepts the
+            // request, which proves acquire() reached the network: the mock
+            // gate stayed off and the URL went out. Egress alone does not
+            // prove the helper, since a bare curl_exec writes the same
+            // marker; the exit-time assertion below is what pins it.
             $acceptedBy = microtime(true) + 10;
             while (!file_exists($marker) && microtime(true) < $acceptedBy) {
                 usleep(20000);
@@ -193,8 +187,8 @@ exit(1);
 
             $status = proc_get_status($proc);
             $this->assertFalse($status['running'], 'worker should exit after SIGTERM');
-            $this->assertSame(143, $status['exitcode'], 'trapped SIGTERM should exit 143 mid-transfer');
-            $this->assertLessThan(1.0, $elapsed, 'trap should fire mid-transfer, not after the remaining hold completes');
+            $this->assertSame(143, $status['exitcode'], 'trapped SIGTERM should exit 143 mid-fetch');
+            $this->assertLessThan(1.0, $elapsed, 'trap should fire mid-fetch, not after the remaining hold completes');
         } finally {
             if (is_resource($proc)) {
                 proc_close($proc);
@@ -205,8 +199,10 @@ exit(1);
             }
             @unlink($worker);
             @unlink($marker);
-            @unlink($docRoot . '/weather.php');
+            @unlink($configFile);
+            @unlink($docRoot . '/hold.php');
             @rmdir($docRoot);
+            $this->removeTree($cacheDir);
         }
     }
 }

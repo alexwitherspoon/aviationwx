@@ -20,6 +20,7 @@ if (is_string($testLogDir) && $testLogDir !== '' && !defined('AVIATIONWX_LOG_DIR
 }
 
 require_once __DIR__ . '/../lib/config.php';
+require_once __DIR__ . '/../lib/curl-exec.php';
 require_once __DIR__ . '/../lib/internal-http-url.php';
 require_once __DIR__ . '/../lib/logger.php';
 require_once __DIR__ . '/../lib/process-pool.php';
@@ -72,7 +73,7 @@ function processAirportWeather(string $airportId, string $baseUrl, string $invoc
     $weatherUrl = $baseUrl . '/weather.php?airport=' . urlencode($airportId);
     $ch = weatherRefreshCurlHandle($weatherUrl);
     
-    $result = weatherCurlExecWithSignalDispatch($ch);
+    $result = curlExecWithSignalDispatch($ch);
     $response = $result['body'];
     $httpCode = $result['http_code'];
     $error = $result['error'];
