@@ -2489,6 +2489,14 @@ function validateRuntimeConfigSchema(array $config): array {
                     // branch is the minimum existence check.
                     if (!$skipAcquisitionValidation) {
                         if (isset($cam['type']) && $cam['type'] === 'aviationwx_api') {
+                            // Reading B (#565): an enabled federated camera must
+                            // carry a name alongside base_url. The airport page
+                            // renders $cam['name'] for every webcam, so a
+                            // name-less enabled entry renders as a blank heading.
+                            if (!webcamHasName($cam)) {
+                                $errors[] = "Airport '{$aid}' webcam index {$idx} missing required field (name)";
+                                continue;
+                            }
                             if (!isset($cam['base_url']) || !is_string($cam['base_url']) || trim($cam['base_url']) === '') {
                                 $errors[] = "Airport '{$aid}' webcam index {$idx} missing required field (base_url)";
                                 continue;
@@ -5417,6 +5425,15 @@ function validateAirportsJsonStructure(array $config): array {
                                 if (!in_array($key, $allowedFederatedWebcamFields, true)) {
                                     $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (aviationwx_api) has unknown field '{$key}'. Allowed fields: " . implode(', ', $allowedFederatedWebcamFields);
                                 }
+                            }
+                            // Reading B (#565): an enabled federated camera
+                            // must carry a name alongside base_url. Both gates
+                            // enforce it through the shared predicate, so the
+                            // verdicts cannot drift on what "has a name"
+                            // means. Disabled placeholders never reach this
+                            // branch: the skip guard above filters them out.
+                            if (!webcamHasName($webcam)) {
+                                $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (aviationwx_api) missing 'name'";
                             }
                             if (!isset($webcam['base_url']) || trim((string) $webcam['base_url']) === '') {
                                 $errors[] = "Airport '{$airportCode}' webcam[{$idx}] (aviationwx_api) missing 'base_url'";

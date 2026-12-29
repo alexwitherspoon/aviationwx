@@ -6007,8 +6007,13 @@ class ConfigValidationTest extends TestCase
     // entries. Federated cameras carry base_url, not name+url, and the type
     // belongs on the allow-list. The runtime branch used to reject every one
     // of them, so a well-formed federated config failed to load.
+    //
+    // Reading B (#565): an enabled federated camera must also carry a name,
+    // because the airport page renders $cam['name'] for every webcam. A
+    // name-less enabled entry fails both gates; a disabled placeholder stays
+    // exempt.
 
-    public function testRuntimeSchemaAcceptsFederatedWebcamWithoutNameOrUrl(): void
+    public function testRuntimeSchemaRejectsFederatedWebcamWithoutName(): void
     {
         $config = $this->createMinimalConfig();
         $config['airports']['kspb']['webcams'] = [
@@ -6018,11 +6023,11 @@ class ConfigValidationTest extends TestCase
             ],
         ];
         $result = validateRuntimeConfigSchema($config);
-        $this->assertTrue(
+        $this->assertFalse(
             $result['valid'],
-            'A well-formed aviationwx_api webcam must pass the runtime schema: ' . implode('; ', $result['errors'])
+            'An enabled aviationwx_api webcam without a name must fail the load'
         );
-        $this->assertSame([], $result['errors']);
+        $this->assertStringContainsString('name', implode('; ', $result['errors']));
     }
 
     public function testRuntimeSchemaRejectsFederatedWebcamWithMissingBaseUrl(): void
@@ -6030,6 +6035,7 @@ class ConfigValidationTest extends TestCase
         $config = $this->createMinimalConfig();
         $config['airports']['kspb']['webcams'] = [
             [
+                'name' => 'Federated runway cam',
                 'type' => 'aviationwx_api',
             ],
         ];
@@ -6045,14 +6051,14 @@ class ConfigValidationTest extends TestCase
     {
         $config = $this->createMinimalConfig();
         $config['airports']['kspb']['webcams'] = [
-            ['type' => 'aviationwx_api', 'base_url' => '   '],
+            ['name' => 'Federated runway cam', 'type' => 'aviationwx_api', 'base_url' => '   '],
         ];
         $result = validateRuntimeConfigSchema($config);
         $this->assertFalse($result['valid'], 'Blank base_url must fail the load');
         $this->assertStringContainsString('base_url', implode('; ', $result['errors']));
 
         $config['airports']['kspb']['webcams'] = [
-            ['type' => 'aviationwx_api', 'base_url' => 12345],
+            ['name' => 'Federated runway cam', 'type' => 'aviationwx_api', 'base_url' => 12345],
         ];
         $result = validateRuntimeConfigSchema($config);
         $this->assertFalse($result['valid'], 'Non-string base_url must fail the load');
@@ -6504,6 +6510,85 @@ class ConfigValidationTest extends TestCase
         $offline = validateAirportsJsonStructure($config);
         $this->assertFalse($runtime['valid'], 'A non-string rtsp_transport must fail the runtime gate');
         $this->assertFalse($offline['valid'], 'A non-string rtsp_transport must fail the offline gate too');
+    }
+
+    /**
+     * Reading B (#565): an enabled federated camera must carry a name
+     * alongside base_url. The airport page renders $cam['name'] for every
+     * webcam, so a name-less entry renders as a blank heading. Both gates
+     * enforce it through the shared helper.
+     */
+    public function testEnabledFederatedWebcamRequiresNameBothGates(): void
+    {
+        $config = $this->createMinimalConfig();
+
+        // Enabled, base_url present, no name: both gates reject.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'type' => 'aviationwx_api',
+                'base_url' => 'https://weather.example.com',
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse(
+            $runtime['valid'],
+            'An enabled federated camera without a name must fail the runtime gate'
+        );
+        $this->assertFalse(
+            $offline['valid'],
+            'An enabled federated camera without a name must fail the offline gate too'
+        );
+
+        // With a name: both gates accept.
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Federated runway cam',
+                'type' => 'aviationwx_api',
+                'base_url' => 'https://weather.example.com',
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A named federated camera must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'A named federated camera must pass the offline gate: ' . implode(' ', $offline['errors'])
+        );
+    }
+
+    /**
+     * A disabled federated placeholder is exempt from the Reading B name
+     * requirement. It carries neither name nor base_url and still passes both
+     * gates, because enabled:false means the slot is not acquiring.
+     */
+    public function testDisabledFederatedPlaceholderExemptFromNameRequirement(): void
+    {
+        $webcam = [
+            'type' => 'aviationwx_api',
+            'enabled' => false,
+        ];
+
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [$webcam];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'A disabled placeholder without a name must pass the runtime gate: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertTrue(
+            $offline['valid'],
+            'A disabled placeholder without a name must pass the offline gate: ' . implode(' ', $offline['errors'])
+        );
+        $this->assertFalse(
+            hasWebcamAcquisitionConfigured($webcam),
+            'Acquisition gate must not schedule a disabled placeholder'
+        );
     }
 
     /**

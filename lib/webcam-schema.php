@@ -16,6 +16,8 @@
  *   present it must be tcp or udp.
  * - enabled:false marks a reserved UI slot: acquisition fields are not
  *   required and the type allow-list does not run.
+ * - An enabled aviationwx_api camera must carry a name alongside base_url;
+ *   the airport page renders $cam['name'] for every webcam.
  *
  * Helpers return booleans, not error strings: each gate keeps its own
  * message format.
@@ -96,4 +98,24 @@ function webcamIsRtspTransportValid(array $webcam): bool
     }
 
     return in_array(strtolower($webcam['rtsp_transport']), ['tcp', 'udp'], true);
+}
+
+/**
+ * Whether a webcam entry carries a usable name: present, a string, and
+ * non-empty.
+ *
+ * Reading B (#565): the airport page renders $cam['name'] for every
+ * webcam, so an enabled aviationwx_api camera must carry a name alongside
+ * base_url. Both validation gates call this predicate inside their
+ * federated branch, so the two cannot drift on what "has a name" means.
+ * Disabled placeholders (enabled:false) are exempt: the gates skip
+ * acquisition-field checks for them before reaching this predicate.
+ *
+ * @param array $webcam Single camera object from airport `webcams[]`
+ */
+function webcamHasName(array $webcam): bool
+{
+    return isset($webcam['name'])
+        && is_string($webcam['name'])
+        && trim($webcam['name']) !== '';
 }

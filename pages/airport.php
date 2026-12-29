@@ -833,9 +833,9 @@ if ($themeCookie === 'dark') {
                                  src="<?= $baseUrl ?>&fmt=jpg&size=<?= $defaultSize ?>"
                                  sizes="100vw"
                                  data-initial-timestamp="<?= $mtimeJpg ?>" 
-                                 alt="<?= htmlspecialchars($cam['name']) ?> - Tap to see historical time-lapse"
-                                 title="<?= htmlspecialchars($cam['name']) ?> - Tap to see historical time-lapse"
-                                 aria-label="<?= htmlspecialchars($cam['name']) ?> webcam image - Tap to see historical time-lapse"
+                                 alt="<?= htmlspecialchars($cam['name'] ?? '') ?> - Tap to see historical time-lapse"
+                                 title="<?= htmlspecialchars($cam['name'] ?? '') ?> - Tap to see historical time-lapse"
+                                 aria-label="<?= htmlspecialchars($cam['name'] ?? '') ?> webcam image - Tap to see historical time-lapse"
                                  role="button"
                                  tabindex="0"
                                  class="webcam-image"
@@ -850,12 +850,12 @@ if ($themeCookie === 'dark') {
                                  decoding="async"
                                  onerror="handleWebcamError(<?= $index ?>, this)"
                                  onload="if(typeof observeWebcamFormat === 'function') { observeWebcamFormat(<?= $index ?>, this); } const skel=document.getElementById('webcam-skeleton-<?= $index ?>'); if(skel) skel.style.display='none'"
-                                 onclick="openWebcamPlayer('<?= htmlspecialchars($airportId) ?>', <?= $index ?>, '<?= htmlspecialchars(addslashes($cam['name'])) ?>', this.currentSrc || this.src)"
-                                 onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openWebcamPlayer('<?= htmlspecialchars($airportId) ?>', <?= $index ?>, '<?= htmlspecialchars(addslashes($cam['name'])) ?>', this.currentSrc || this.src)}">
+                                 onclick="openWebcamPlayer('<?= htmlspecialchars($airportId) ?>', <?= $index ?>, '<?= htmlspecialchars(addslashes($cam['name'] ?? '')) ?>', this.currentSrc || this.src)"
+                                 onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openWebcamPlayer('<?= htmlspecialchars($airportId) ?>', <?= $index ?>, '<?= htmlspecialchars(addslashes($cam['name'] ?? '')) ?>', this.currentSrc || this.src)}">
                         </picture>
                     </div>
                     <div class="webcam-name-label">
-                        <span class="webcam-name-text"><?= htmlspecialchars($cam['name']) ?></span>
+                        <span class="webcam-name-text"><?= htmlspecialchars($cam['name'] ?? '') ?></span>
                         <span class="webcam-timestamp">Last Updated: <span id="webcam-timestamp-clock-skew-<?= $index ?>" class="timestamp-clock-skew" style="display: none;" title="Your device clock may be incorrect">🕐⚠️ </span><span id="webcam-timestamp-warning-<?= $index ?>" class="webcam-timestamp-warning" style="display: none;">⚠️ </span><span id="webcam-timestamp-<?= $index ?>" data-timestamp="<?= $mtimeJpg ?>">--</span></span>
                     </div>
                 </div>
