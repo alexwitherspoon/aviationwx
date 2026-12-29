@@ -6592,6 +6592,160 @@ class ConfigValidationTest extends TestCase
     }
 
     /**
+     * E11 pin: a federated camera with a stray url is runtime-valid but
+     * offline-invalid, by design. The runtime load gate is a minimum
+     * existence check and ignores unknown fields; the offline validator
+     * enforces the full field vocabulary and rejects url on an
+     * aviationwx_api entry. The asymmetry is intentional: a stray field loads
+     * and degrades that one camera, and deploy-time validation catches it
+     * before it ships.
+     */
+    public function testFederatedWebcamWithStrayUrlIsRuntimeValidOfflineInvalid(): void
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Federated runway cam',
+                'type' => 'aviationwx_api',
+                'base_url' => 'https://weather.example.com',
+                'url' => 'https://example.com/cam.jpg',
+            ],
+        ];
+
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertTrue(
+            $runtime['valid'],
+            'The runtime load gate ignores unknown fields: ' . implode('; ', $runtime['errors'])
+        );
+        $this->assertFalse(
+            $offline['valid'],
+            'The offline validator enforces the field vocabulary and must reject a stray url'
+        );
+        $this->assertStringContainsString('url', implode(' ', $offline['errors']));
+    }
+
+    /**
+     * The reserved-slot skip must not outlive the placeholder. A disabled
+     * push slot passes both gates, but re-enabling it re-runs push_config
+     * validation, so a slot missing a password fails again on both gates.
+     */
+    public function testDisabledPushPlaceholderReenablesToPushValidation(): void
+    {
+        $config = $this->createMinimalConfig();
+
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Reserved push slot', 'type' => 'push', 'enabled' => false],
+        ];
+        $this->assertTrue(
+            validateRuntimeConfigSchema($config)['valid'],
+            'A disabled push placeholder must pass the runtime gate'
+        );
+        $this->assertTrue(
+            validateAirportsJsonStructure($config)['valid'],
+            'A disabled push placeholder must pass the offline gate'
+        );
+
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Ramp push cam',
+                'type' => 'push',
+                'enabled' => true,
+                'push_config' => [
+                    'username' => 'aB3xK9mP2qR7vN',
+                    'password' => 'mK8pL3nQ6rT9vW',
+                    'allowed_extensions' => ['jpg', 'jpeg'],
+                ],
+            ],
+        ];
+        $this->assertTrue(
+            validateRuntimeConfigSchema($config)['valid'],
+            'A re-enabled push slot with valid credentials must pass the runtime gate'
+        );
+        $this->assertTrue(
+            validateAirportsJsonStructure($config)['valid'],
+            'A re-enabled push slot with valid credentials must pass the offline gate'
+        );
+
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Ramp push cam',
+                'type' => 'push',
+                'enabled' => true,
+                'push_config' => ['username' => 'aB3xK9mP2qR7vN'],
+            ],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'Re-enabling a push slot must re-validate push_config');
+        $this->assertStringContainsString('password', implode('; ', $runtime['errors']));
+        $this->assertFalse($offline['valid'], 'Re-enabling a push slot must re-validate offline');
+        $this->assertStringContainsString('password', implode(' ', $offline['errors']));
+    }
+
+    /**
+     * The reserved-slot skip must not outlive the placeholder. A disabled
+     * federated slot passes both gates even with neither name nor base_url,
+     * but re-enabling it re-runs the federated contract, so a slot missing
+     * base_url or a name fails again on both gates.
+     */
+    public function testDisabledFederatedPlaceholderReenablesToFedValidation(): void
+    {
+        $config = $this->createMinimalConfig();
+
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Reserved camera slot', 'type' => 'aviationwx_api', 'enabled' => false],
+        ];
+        $this->assertTrue(
+            validateRuntimeConfigSchema($config)['valid'],
+            'A disabled federated placeholder must pass the runtime gate'
+        );
+        $this->assertTrue(
+            validateAirportsJsonStructure($config)['valid'],
+            'A disabled federated placeholder must pass the offline gate'
+        );
+
+        $config['airports']['kspb']['webcams'] = [
+            [
+                'name' => 'Federated runway cam',
+                'type' => 'aviationwx_api',
+                'enabled' => true,
+                'base_url' => 'https://weather.example.com',
+            ],
+        ];
+        $this->assertTrue(
+            validateRuntimeConfigSchema($config)['valid'],
+            'A re-enabled federated slot with name and base_url must pass the runtime gate'
+        );
+        $this->assertTrue(
+            validateAirportsJsonStructure($config)['valid'],
+            'A re-enabled federated slot with name and base_url must pass the offline gate'
+        );
+
+        // Missing base_url fails both gates again.
+        $config['airports']['kspb']['webcams'] = [
+            ['name' => 'Federated cam', 'type' => 'aviationwx_api', 'enabled' => true],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'Re-enabling a federated slot must re-validate base_url');
+        $this->assertStringContainsString('base_url', implode('; ', $runtime['errors']));
+        $this->assertFalse($offline['valid'], 'Re-enabling a federated slot must re-validate offline');
+        $this->assertStringContainsString('base_url', implode(' ', $offline['errors']));
+
+        // Reading B: base_url present but no name fails both gates.
+        $config['airports']['kspb']['webcams'] = [
+            ['type' => 'aviationwx_api', 'enabled' => true, 'base_url' => 'https://weather.example.com'],
+        ];
+        $runtime = validateRuntimeConfigSchema($config);
+        $offline = validateAirportsJsonStructure($config);
+        $this->assertFalse($runtime['valid'], 'Re-enabling a federated slot must require a name');
+        $this->assertStringContainsString('name', implode('; ', $runtime['errors']));
+        $this->assertFalse($offline['valid'], 'Re-enabling a federated slot must require a name offline');
+        $this->assertStringContainsString('name', implode(' ', $offline['errors']));
+    }
+
+    /**
      * Test station_power_worker_pool_size validation (global config)
      */
     public function testStationPowerWorkerPoolSize_Valid(): void
