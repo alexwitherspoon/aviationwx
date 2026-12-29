@@ -2738,6 +2738,240 @@ class ConfigValidationTest extends TestCase
     }
 
     /**
+     * Test aviationwx_api weather source validation.
+     *
+     * airport_id selects the peer route (/api/v1/airports/{id}/weather).
+     * AviationWXAPIAdapter::buildUrl() fails closed on a missing or malformed
+     * value, so the source would silently never fetch. The config validation
+     * pass (scripts/validate-airports-json.php) gives the operator an error
+     * before the config reaches production, instead of a quiet no-op.
+     */
+    public function testWeatherSource_ValidAviationwxApi()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => 'https://peer.example.com',
+                        'airport_id' => 'K0S9'
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertTrue($result['valid'], 'Valid aviationwx_api weather source should pass validation');
+    }
+
+    // Pins the sibling is_string guard: a non-string base_url (0, an array)
+    // must report missing at validation time, not slip through to fetch time
+    // where the adapter fails closed and the source never fetches.
+    public function testWeatherSource_AviationwxApiNonStringBaseUrl()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => 0,
+                        'airport_id' => 'K0S9'
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api with a non-string base_url should fail validation');
+        $this->assertStringContainsString("missing 'base_url'", implode(' ', $result['errors']));
+    }
+
+    // Pins the whitespace guard: a whitespace-only base_url passes the
+    // empty check but buildUrl() finds no host, and a base_url with an
+    // embedded space builds a URL that fails or misbehaves at fetch time.
+    // Both must fail validation instead of reaching the fetch path.
+    public function testWeatherSource_AviationwxApiWhitespaceOnlyBaseUrl()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => '   ',
+                        'airport_id' => 'K0S9'
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api with a whitespace-only base_url should fail validation');
+        $this->assertStringContainsString("missing 'base_url'", implode(' ', $result['errors']));
+    }
+
+    public function testWeatherSource_AviationwxApiBaseUrlWithEmbeddedWhitespace()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => 'https://peer.example.com /api/v1',
+                        'airport_id' => 'K0S9'
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api with whitespace inside base_url should fail validation');
+        $this->assertStringContainsString("invalid 'base_url'", implode(' ', $result['errors']));
+    }
+
+    public function testWeatherSource_AviationwxApiMissingAirportId()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => 'https://peer.example.com'
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api without airport_id should fail validation');
+        $this->assertStringContainsString("missing 'airport_id'", implode(' ', $result['errors']));
+    }
+
+    public function testWeatherSource_AviationwxApiEmptyAirportId()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => 'https://peer.example.com',
+                        'airport_id' => ''
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api with empty airport_id should fail validation');
+        $this->assertStringContainsString("missing 'airport_id'", implode(' ', $result['errors']));
+    }
+
+    public function testWeatherSource_AviationwxApiInvalidAirportIdCharset()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => 'https://peer.example.com',
+                        'airport_id' => 'K0S9/../../etc'
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api with a bad airport_id charset should fail validation');
+        $this->assertStringContainsString("invalid 'airport_id' format", implode(' ', $result['errors']));
+    }
+
+    // Pins the is_string guard: a non-string airport_id must report missing,
+    // not reach preg_match and throw.
+    public function testWeatherSource_AviationwxApiNonStringAirportId()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => 'https://peer.example.com',
+                        'airport_id' => ['K0S9']
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api with a non-string airport_id should fail validation');
+        $this->assertStringContainsString("missing 'airport_id'", implode(' ', $result['errors']));
+    }
+
+    // Pins the /D modifier: a trailing newline must not sneak past the charset
+    // check, the same way it would not pass buildUrl().
+    public function testWeatherSource_AviationwxApiAirportIdTrailingNewline()
+    {
+        $config = [
+            'airports' => [
+                'kspb' => [
+                    'name' => 'Test Airport',
+                    'lat' => 45.0,
+                    'lon' => -122.0,
+                    'access_type' => 'public',
+                    'tower_status' => 'non_towered',
+                    'weather_sources' => [[
+                        'type' => 'aviationwx_api',
+                        'base_url' => 'https://peer.example.com',
+                        'airport_id' => "K0S9\n"
+                    ]]
+                ]
+            ]
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'aviationwx_api with a trailing-newline airport_id should fail validation');
+        $this->assertStringContainsString("invalid 'airport_id' format", implode(' ', $result['errors']));
+    }
+
+    /**
      * Test push config validation - Valid configurations
      */
     public function testPushConfig_ValidSftp()

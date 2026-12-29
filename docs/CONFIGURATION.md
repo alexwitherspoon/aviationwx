@@ -627,6 +627,9 @@ All weather sources are configured in a unified `weather_sources` array. Sources
 | `mqtt` | MQTT broker publish via bridge subscriber (canonical schema; `awxb_` key + enable row) | Up to 1 Hz (bridge thin) |
 | `wifilogger` | Davis station via WiFiLogger direct upload (`awxu_` token + wid/MAC) | Configurable push interval (see below) |
 | `madis_hfmetar` | NOAA MADIS HFMETAR (Federal ASOS, 5-minute marks; co-located only) | ~5 minutes (marks) |
+| `aviationwx_api` | Weather from a federated peer AviationWX Public API. Requires `base_url` (peer API root URL) and `airport_id` (peer airport identifier) | Peer-dependent |
+
+**aviationwx_api required fields:** `base_url` is the peer's Public API root URL. `airport_id` picks the peer's weather route (`/api/v1/airports/{id}/weather`) and must match `[a-zA-Z0-9-]+`; case is not significant, the peer normalizes it. `scripts/validate-airports-json.php` reports a missing, empty, or non-string `base_url` or `airport_id` as a hard error, and rejects a `base_url` containing whitespace, so a source that could never fetch fails the config check before the config reaches production.
 
 **Operator:** Optional `operator` on each `weather_sources[]` row is a lowercase slug. Public API `GET /v1/airports?operator=` matches airports.json (configured weathercams and weather sources), not the live fused observation. Optional `has_webcams=true` keeps airports that have weathercams configured; it is not sliced by operator. Optional `has_weather=true` keeps airports that have weather sources configured; it is not sliced by operator. When `operator` is set, `webcam_count` still counts matching weathercams only. `GET /v1/weathercam/bulk` is the partner catalog: listed airports with matching weathercams, nested webcam objects, and absolute image URLs. Matching on that path is weathercams only. The origin catalog is rebuilt when airports.json changes. Omit `operator` to use the type default:
 

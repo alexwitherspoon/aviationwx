@@ -5179,8 +5179,26 @@ function validateAirportsJsonStructure(array $config): array {
                             $errors[] = "Airport '{$airportCode}' {$label} (nws) invalid 'station_id' format (3-4 char ICAO)";
                         }
                     } elseif ($wsType === 'aviationwx_api') {
-                        if (!isset($ws['base_url']) || $ws['base_url'] === '') {
+                        // A whitespace-only base_url passes the empty check
+                        // but never fetches: buildUrl() finds no host, or
+                        // builds a URL with a literal space in it. Treat
+                        // trim-to-empty as missing and reject any value
+                        // containing whitespace outright.
+                        if (!isset($ws['base_url']) || !is_string($ws['base_url']) || trim($ws['base_url']) === '') {
                             $errors[] = "Airport '{$airportCode}' {$label} (aviationwx_api) missing 'base_url'";
+                        } elseif (preg_match('/\s/', $ws['base_url'])) {
+                            $errors[] = "Airport '{$airportCode}' {$label} (aviationwx_api) invalid 'base_url' (no whitespace allowed)";
+                        }
+                        // airport_id picks the peer route (/api/v1/airports/{id}/weather).
+                        // AviationWXAPIAdapter::buildUrl() fails closed when it is missing or
+                        // malformed, so the source would never fetch. The config
+                        // validation pass (scripts/validate-airports-json.php) catches this
+                        // before the config reaches production. Validate the raw value,
+                        // untrimmed, with the same charset the adapter and the peer router accept.
+                        if (!isset($ws['airport_id']) || !is_string($ws['airport_id']) || $ws['airport_id'] === '') {
+                            $errors[] = "Airport '{$airportCode}' {$label} (aviationwx_api) missing 'airport_id'";
+                        } elseif (!preg_match('/^[a-zA-Z0-9-]+$/D', $ws['airport_id'])) {
+                            $errors[] = "Airport '{$airportCode}' {$label} (aviationwx_api) invalid 'airport_id' format (alphanumeric and hyphen only)";
                         }
                     } elseif ($wsType === 'awosnet') {
                         if (!isset($ws['station_id']) || $ws['station_id'] === '') {
