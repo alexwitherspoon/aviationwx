@@ -127,9 +127,11 @@ function resolveGuideFile(string $slug): ?string {
         return null;
     }
 
-    // Guide slugs are numbered lowercase names. Reject anything that could
-    // escape the guides directory via a path separator or dot segment.
-    if (!preg_match('/^\d+-[a-z0-9-]+$/', $slug)) {
+    // Guide slugs are numbered install guides or unnumbered reference content
+    // (faq-, reference-), matching the prefixes scripts/validate-guides.php
+    // accepts. Reject anything that could escape the guides directory via a
+    // path separator or dot segment.
+    if (!preg_match('/^(\d+|faq|reference)-[a-z0-9-]+$/', $slug)) {
         return null;
     }
 

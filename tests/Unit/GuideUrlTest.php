@@ -79,6 +79,25 @@ class GuideUrlTest extends TestCase
         $this->assertNull(resolveGuideFile("08-camera-configuration/../../etc"));
     }
 
+    public function testResolveGuideFile_FindsUnnumberedFaqGuide(): void
+    {
+        $path = resolveGuideFile("faq-data-validation");
+        $this->assertIsString($path);
+        $this->assertFileExists($path);
+        $this->assertSame("faq-data-validation.md", basename($path));
+    }
+
+    public function testResolveGuideFile_ReturnsNullForMissingUnnumberedGuide(): void
+    {
+        $this->assertNull(resolveGuideFile("faq-this-guide-does-not-exist"));
+    }
+
+    public function testResolveGuideFile_RejectsUnsafeUnnumberedSlugs(): void
+    {
+        $this->assertNull(resolveGuideFile("faq-../../etc"));
+        $this->assertNull(resolveGuideFile("reference-../README"));
+    }
+
     public function testResolveGuideFile_IndexResolvesWhenReadmePresent(): void
     {
         $path = resolveGuideFile("");
