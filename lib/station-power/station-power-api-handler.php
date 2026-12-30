@@ -42,6 +42,14 @@ function stationPowerApiBuildResponse(string $rawIdentifier): array
     $cache = loadStationPowerCache($airportId);
     $displayable = is_array($cache) && stationPowerCacheIsDisplayable($cache);
 
+    // The raw reported SOC is for cache-side drift diagnosis only. This
+    // endpoint, like every screen, publishes the resolved value. The check
+    // is on presence, not truthiness: the field can be present and null
+    // when VRM reported no bs, and isset() would let that slip through.
+    if ($displayable && array_key_exists('battery_soc_reported_percent', $cache)) {
+        unset($cache['battery_soc_reported_percent']);
+    }
+
     $payload = [
         'success' => true,
         'poll_interval_seconds' => $pollSeconds,

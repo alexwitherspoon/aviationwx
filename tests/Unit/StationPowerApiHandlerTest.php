@@ -75,6 +75,74 @@ final class StationPowerApiHandlerTest extends TestCase
         $this->assertGreaterThanOrEqual(60, (int) $body['poll_interval_seconds']);
     }
 
+    public function testBuildResponse_Spfx_StripsRawReportedSoc(): void
+    {
+        if (!is_dir(CACHE_STATION_POWER_DIR)) {
+            @mkdir(CACHE_STATION_POWER_DIR, 0755, true);
+        }
+        $this->cacheFile = getStationPowerCachePath('spfx');
+        $now = time();
+        $payload = [
+            'provider' => 'vrm',
+            'fetched_at' => $now,
+            'sample_time_ms' => $now * 1000,
+            'battery_soc_percent' => 35.8,
+            'battery_soc_reported_percent' => 99.9,
+            'load_watts' => 250,
+            'solar_total_watts' => 200,
+        ];
+        $this->assertNotFalse(file_put_contents($this->cacheFile, json_encode($payload)));
+
+        [$code, $body] = stationPowerApiBuildResponse('spfx');
+        $this->assertSame(200, $code);
+        $this->assertTrue($body['displayable']);
+        $this->assertArrayHasKey('battery_soc_percent', $body['station_power']);
+        $this->assertEqualsWithDelta(35.8, $body['station_power']['battery_soc_percent'], 0.01);
+        $this->assertArrayNotHasKey(
+            'battery_soc_reported_percent',
+            $body['station_power'],
+            'raw reported SOC must not reach the endpoint'
+        );
+
+        $stored = json_decode((string) file_get_contents($this->cacheFile), true);
+        $this->assertSame(99.9, $stored['battery_soc_reported_percent'], 'cache file keeps the raw field');
+    }
+
+    /**
+     * The raw field can be present but null: VRM reported no bs, or a
+     * non-finite one, and the provider writes the key unconditionally.
+     * isset() is false for a null value, so the strip has to key on
+     * presence, not truthiness, or the null leaks into the payload.
+     */
+    public function testBuildResponse_Spfx_StripsNullRawReportedSoc(): void
+    {
+        if (!is_dir(CACHE_STATION_POWER_DIR)) {
+            @mkdir(CACHE_STATION_POWER_DIR, 0755, true);
+        }
+        $this->cacheFile = getStationPowerCachePath('spfx');
+        $now = time();
+        $payload = [
+            'provider' => 'vrm',
+            'fetched_at' => $now,
+            'sample_time_ms' => $now * 1000,
+            'battery_soc_percent' => null,
+            'battery_soc_reported_percent' => null,
+            'load_watts' => 250,
+            'solar_total_watts' => 200,
+        ];
+        $this->assertNotFalse(file_put_contents($this->cacheFile, json_encode($payload)));
+
+        [$code, $body] = stationPowerApiBuildResponse('spfx');
+        $this->assertSame(200, $code);
+        $this->assertTrue($body['displayable']);
+        $this->assertArrayHasKey('battery_soc_percent', $body['station_power']);
+        $this->assertArrayNotHasKey(
+            'battery_soc_reported_percent',
+            $body['station_power'],
+            'a null raw field must not reach the endpoint either'
+        );
+    }
+
     public function testBuildResponse_Spfx_NoCache_DisplayableFalse(): void
     {
         $path = getStationPowerCachePath('spfx');
