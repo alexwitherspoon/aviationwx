@@ -248,9 +248,10 @@ final class StationPowerBatterySocResolutionTest extends TestCase
 
     /**
      * SOC overridden but capacity_ah missing: there is nothing to recompute
-     * TTG from, so VRM's display stays.
+     * TTG from, and VRM's display is built on the SOC we just rejected, so it
+     * is cleared rather than published next to the resolved SOC.
      */
-    public function testOverrideWithoutCapacityKeepsVrmTtg(): void
+    public function testOverrideWithoutCapacityClearsTtg(): void
     {
         $out = VrmStationPowerProvider::applyBatterySocResolution(
             $this->canonicalRow(99.9, 25.9, 250.0, '240'),
@@ -258,7 +259,7 @@ final class StationPowerBatterySocResolutionTest extends TestCase
         );
 
         $this->assertEqualsWithDelta(35.833, $out['battery_soc_percent'], 0.01);
-        $this->assertSame('240', $out['time_to_go_display']);
+        $this->assertNull($out['time_to_go_display'], 'TTG on the rejected SOC must not survive the override');
     }
 
     /** Overridden SOC with unknown load: recomputed TTG is null ("---"). */

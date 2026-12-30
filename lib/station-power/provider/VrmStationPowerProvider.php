@@ -425,10 +425,11 @@ final class VrmStationPowerProvider
      * TTG follows the SOC: VRM's time-to-go is built on its own SOC, so when
      * the SOC gets overridden this recomputes it from the resolved SOC and
      * the measured load (capacity_Wh * SOC / load, whole hours like
-     * normalizeTimeToGoDisplay), or clears it when the load is unknown. With
-     * no capacity_ah there is nothing to recompute from and VRM's display
-     * stays. A configured site with no usable voltage fails closed: no
-     * published SOC and no TTG, because VRM's TTG rides on the same SOC.
+     * normalizeTimeToGoDisplay). It clears the display when the load is
+     * unknown or there is no capacity_ah to recompute from, since VRM's
+     * number is built on the SOC we just rejected. A configured site with no
+     * usable voltage fails closed: no published SOC and no TTG, because
+     * VRM's TTG rides on the same SOC.
      *
      * Pure: reads three canonical fields plus the battery config, writes the
      * two SOC fields and possibly the TTG display.
@@ -463,8 +464,12 @@ final class VrmStationPowerProvider
             if (is_float($resolvedSoc) && $nominalVoltage !== null && $capacityAh !== null) {
                 $hours = BatterySocEstimator::recomputeTtgHours($resolvedSoc, $nominalVoltage, $capacityAh, $loadWatts);
                 $canonical['time_to_go_display'] = $hours === null ? null : (string) (int) round($hours);
+            } else {
+                // Override won but there is no capacity_ah to recompute TTG
+                // from, and VRM's display is built on the SOC we just
+                // rejected. "---" beats a confident wrong number.
+                $canonical['time_to_go_display'] = null;
             }
-            // No capacity_ah: nothing to recompute from, VRM's display stays.
         } elseif ($failClosed) {
             // Configured site, no usable voltage: the published SOC is null
             // and VRM's TTG is derived from the same SOC. "---" beats a
