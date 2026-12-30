@@ -9,6 +9,9 @@
  *
  * Rules encoded here:
  * - The ring's internal `count` key is never emitted; only avg/min/max are.
+ * - state_of_charge publishes the resolved SOC block when the ring carries
+ *   one (a configured site's `soc` key), and falls back to the raw `bs`
+ *   series otherwise. The internal `soc_source` decision never crosses.
  * - Non-finite stat values become null; gaps stay gaps, never zero-filled.
  * - Vendor-specific extras (VRM's pc/pb/relay) overflow into a per-bucket
  *   `vendor.vrm` sub-object; the standard field set stays provider-neutral.
@@ -93,10 +96,17 @@ function formatStationPowerBucketForApi(array $bucket, ?string $provider): array
         $vendorStats[$key] = formatStationPowerStatForApi($stats);
     }
 
+    // state_of_charge publishes the resolved SOC block when the ring carries
+    // one. Configured sites always write a soc key, even when a bucket fails
+    // closed (soc null), so the presence of the key, not its value, marks a
+    // resolved bucket. Unconfigured sites write no soc key and keep the raw bs
+    // series, the pre-resolution behavior.
+    $socBlock = array_key_exists('soc', $bucket) ? $bucket['soc'] : ($bucket['bs'] ?? null);
+
     $formatted = [
         'ts' => (int) ($bucket['ts'] ?? 0),
         'voltage' => formatStationPowerStatForApi($bucket['bv'] ?? null),
-        'state_of_charge' => formatStationPowerStatForApi($bucket['bs'] ?? null),
+        'state_of_charge' => formatStationPowerStatForApi($socBlock),
         'battery_power' => formatStationPowerStatForApi($bucket['bp'] ?? null),
         'solar_power' => formatStationPowerStatForApi($bucket['pvp'] ?? null),
         'solar_generation' => formatStationPowerStatForApi($bucket['solar_yield'] ?? null),

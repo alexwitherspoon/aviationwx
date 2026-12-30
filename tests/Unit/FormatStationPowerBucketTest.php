@@ -113,6 +113,56 @@ final class FormatStationPowerBucketTest extends TestCase
         $this->assertSame(['avg' => 120.0, 'min' => 100.0, 'max' => 150.0], $formatted['load_power']);
     }
 
+    /**
+     * A configured ring bucket carries a resolved soc block; state_of_charge
+     * publishes it and ignores the raw bs series. The internal soc_source
+     * decision stays inside the ring and never crosses the boundary.
+     */
+    public function testFormatStationPowerBucketForApi_PublishesResolvedSocOverRawBs(): void
+    {
+        $bucket = $this->ringBucket(99900, [
+            'soc' => $this->statBlock(35.8, 19.4, 61.7),
+            'soc_source' => 'estimate',
+        ]);
+
+        $formatted = formatStationPowerBucketForApi($bucket, 'vrm');
+        $json = (string) json_encode($formatted);
+
+        $this->assertSame(['avg' => 35.8, 'min' => 19.4, 'max' => 61.7], $formatted['state_of_charge']);
+        $this->assertStringNotContainsString('soc_source', $json);
+        $this->assertStringNotContainsString('estimate', $json);
+    }
+
+    /**
+     * A configured bucket whose soc failed closed (soc null) publishes nulls,
+     * not the raw bs series. The key's presence marks it resolved; array_key_exists
+     * (not isset) is what keeps a null soc from falling back to raw bs.
+     */
+    public function testFormatStationPowerBucketForApi_FailClosedSocPublishesNullsNotRawBs(): void
+    {
+        $bucket = $this->ringBucket(99900, [
+            'soc' => null,
+            'soc_source' => 'none',
+        ]);
+
+        $formatted = formatStationPowerBucketForApi($bucket, 'vrm');
+
+        $this->assertSame(['avg' => null, 'min' => null, 'max' => null], $formatted['state_of_charge']);
+    }
+
+    /**
+     * An unconfigured bucket has no soc key at all, so state_of_charge keeps
+     * the pre-resolution behavior and publishes the raw bs series.
+     */
+    public function testFormatStationPowerBucketForApi_FallsBackToRawBsWhenNoSocKey(): void
+    {
+        $bucket = $this->ringBucket(99900);
+
+        $formatted = formatStationPowerBucketForApi($bucket, 'vrm');
+
+        $this->assertSame(['avg' => 80.0, 'min' => 70.0, 'max' => 90.0], $formatted['state_of_charge']);
+    }
+
     public function testFormatStationPowerBucketForApi_StandardFieldsAlwaysPresentEvenForEmptyBucket(): void
     {
         $formatted = formatStationPowerBucketForApi(['ts' => 99900], 'vrm');
