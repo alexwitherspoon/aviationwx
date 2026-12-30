@@ -2438,6 +2438,15 @@ function validateStationPowerBlock(array $airport, string $airportCode): array {
                 }
             }
         }
+        if (array_key_exists('battery', $sp)) {
+            $batteryValidation = validateStationPowerBatteryBlock($sp['battery']);
+            $problems = array_merge($problems, $batteryValidation['problems']);
+            // Attribute warnings to the airport like problems get below, so a
+            // multi-airport config can tell which site carries the typo.
+            foreach ($batteryValidation['warnings'] as $batteryWarning) {
+                $warnings[] = "Airport '{$airportCode}' {$batteryWarning}";
+            }
+        }
         if (!isset($airport['limited_availability']) || $airport['limited_availability'] !== true) {
             $problems[] = 'station_power requires limited_availability true';
         }
@@ -2454,6 +2463,77 @@ function validateStationPowerBlock(array $airport, string $airportCode): array {
     }
 
     return ['errors' => $errors, 'warnings' => $warnings];
+}
+
+/**
+ * Validate the optional station_power.battery block.
+ *
+ * Provider-agnostic battery physics (chemistry, nominal voltage, capacity)
+ * for the SOC estimator. Optional: absent means the site publishes the
+ * provider's raw SOC untouched. Present keys must carry values the estimator
+ * knows, or a typo silently disables the correction instead of failing loudly.
+ * Partial blocks are valid: SOC estimation needs chemistry + nominal_voltage;
+ * the runtime TTG recompute also needs capacity_ah. A block whose known keys
+ * are all null declares nothing, which is a mistake, not a passthrough.
+ * Unknown keys warn but do not fail the load.
+ *
+ * @param mixed $battery Value of station_power.battery
+ * @return array{problems: list<string>, warnings: list<string>}
+ */
+function validateStationPowerBatteryBlock($battery): array {
+    $problems = [];
+    $warnings = [];
+    if (!is_array($battery)) {
+        $problems[] = 'station_power.battery must be an object';
+        return ['problems' => $problems, 'warnings' => $warnings];
+    }
+
+    $knownChemistries = ['lifepo4', 'lead'];
+    $knownVoltages = [12, 24, 48];
+    $knownKeys = ['chemistry', 'nominal_voltage', 'capacity_ah'];
+
+    if (array_key_exists('chemistry', $battery)) {
+        $chemistry = $battery['chemistry'];
+        if (!is_string($chemistry) || !in_array($chemistry, $knownChemistries, true)) {
+            $problems[] = "station_power.battery.chemistry must be 'lifepo4' or 'lead'";
+        }
+    }
+    if (array_key_exists('nominal_voltage', $battery)) {
+        $nominalVoltage = $battery['nominal_voltage'];
+        if (!is_int($nominalVoltage) || !in_array($nominalVoltage, $knownVoltages, true)) {
+            $problems[] = 'station_power.battery.nominal_voltage must be 12, 24, or 48';
+        }
+    }
+    if (array_key_exists('capacity_ah', $battery)) {
+        $capacityAh = $battery['capacity_ah'];
+        // is_numeric() is true for NAN and INF, and neither comparison catches
+        // them: every NAN comparison is false, and INF is not <= 0. An
+        // overflowing JSON literal (1e400) decodes to INF with no JSON error,
+        // so this has to reject non-finite explicitly or the estimator computes
+        // INF watt-hours from a config that passed both gates.
+        if (!is_numeric($capacityAh) || !is_finite((float) $capacityAh) || (float) $capacityAh <= 0) {
+            $problems[] = 'station_power.battery.capacity_ah must be a positive number';
+        }
+    }
+
+    $declared = false;
+    foreach ($knownKeys as $key) {
+        if (array_key_exists($key, $battery) && $battery[$key] !== null) {
+            $declared = true;
+            break;
+        }
+    }
+    if (!$declared) {
+        $problems[] = 'station_power.battery must declare at least one of: chemistry, nominal_voltage, capacity_ah';
+    }
+
+    foreach ($battery as $key => $value) {
+        if (!in_array($key, $knownKeys, true)) {
+            $warnings[] = "station_power.battery has unknown field '{$key}'. Allowed fields: " . implode(', ', $knownKeys);
+        }
+    }
+
+    return ['problems' => $problems, 'warnings' => $warnings];
 }
 
 /**

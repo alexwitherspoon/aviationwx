@@ -6237,6 +6237,207 @@ class ConfigValidationTest extends TestCase
         $this->assertSame($offline['errors'], $runtime['errors']);
     }
 
+    // station_power.battery: optional battery physics for the SOC estimator.
+    // Both the offline CI gate and the runtime loadConfig() gate route through
+    // the same helper, so the two cannot drift on battery rules. Unknown keys
+    // warn instead of failing: a typo silently disables the correction, and a
+    // warning is the only signal that would ever surface it.
+
+    private function stationPowerWithBattery($battery): array
+    {
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['limited_availability'] = true;
+        $config['airports']['kspb']['station_power'] = [
+            'provider' => 'vrm',
+            'config' => [
+                'installation_id' => 12345,
+                'access_token' => 'test_token_for_validation_only',
+            ],
+            'battery' => $battery,
+        ];
+        return $config;
+    }
+
+    public function testStationPowerBatteryValidFullBlock(): void
+    {
+        $config = $this->stationPowerWithBattery([
+            'chemistry' => 'lifepo4',
+            'nominal_voltage' => 24,
+            'capacity_ah' => 100,
+        ]);
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertTrue($result['valid'], implode('; ', $result['errors']));
+        $this->assertSame([], $result['warnings']);
+    }
+
+    public function testStationPowerBatteryValidLeadBlock(): void
+    {
+        $config = $this->stationPowerWithBattery([
+            'chemistry' => 'lead',
+            'nominal_voltage' => 12,
+            'capacity_ah' => 200,
+        ]);
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertTrue($result['valid'], implode('; ', $result['errors']));
+        $this->assertSame([], $result['warnings']);
+    }
+
+    public function testStationPowerBatteryMustBeAnObject(): void
+    {
+        $config = $this->stationPowerWithBattery('lifepo4');
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid']);
+        $this->assertStringContainsString('battery must be an object', implode(' ', $result['errors']));
+    }
+
+    public function testStationPowerBatteryChemistryMustBeLifepo4OrLead(): void
+    {
+        $config = $this->stationPowerWithBattery(['chemistry' => 'ternary']);
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid']);
+        $this->assertStringContainsString('chemistry', implode(' ', $result['errors']));
+    }
+
+    public function testStationPowerBatteryChemistryMustBeString(): void
+    {
+        $config = $this->stationPowerWithBattery(['chemistry' => 42]);
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid']);
+        $this->assertStringContainsString('chemistry', implode(' ', $result['errors']));
+    }
+
+    public function testStationPowerBatteryNominalVoltageMustBeMappedSize(): void
+    {
+        $config = $this->stationPowerWithBattery([
+            'chemistry' => 'lifepo4',
+            'nominal_voltage' => 26,
+        ]);
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid']);
+        $this->assertStringContainsString('nominal_voltage', implode(' ', $result['errors']));
+    }
+
+    public function testStationPowerBatteryNominalVoltageMustBeInteger(): void
+    {
+        // A quoted "24" is a config mistake, not a pack size. The estimator's
+        // cell math wants an exact integer; is_numeric would let this through.
+        $config = $this->stationPowerWithBattery([
+            'chemistry' => 'lifepo4',
+            'nominal_voltage' => '24',
+        ]);
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid']);
+        $this->assertStringContainsString('nominal_voltage', implode(' ', $result['errors']));
+    }
+
+    public function testStationPowerBatteryCapacityAhMustBePositiveNumeric(): void
+    {
+        // INF and NAN are in the list because is_numeric() accepts both and a
+        // JSON overflow literal (1e400) decodes to INF with no JSON error, so
+        // the guard has to reject non-finite explicitly.
+        foreach ([0, -100, 'abc', INF, NAN] as $bad) {
+            $config = $this->stationPowerWithBattery([
+                'chemistry' => 'lifepo4',
+                'capacity_ah' => $bad,
+            ]);
+            $result = validateRuntimeConfigSchema($config);
+            $this->assertFalse($result['valid'], 'capacity_ah ' . var_export($bad, true) . ' must be invalid');
+            $this->assertStringContainsString('capacity_ah', implode(' ', $result['errors']));
+        }
+    }
+
+    public function testStationPowerBatteryPartialConfigsValid(): void
+    {
+        // Incomplete is not broken: SOC estimation needs chemistry +
+        // nominal_voltage; the runtime recompute also needs capacity_ah. A
+        // partial block is valid and the estimator degrades to what it can do.
+        $socOnly = $this->stationPowerWithBattery([
+            'chemistry' => 'lifepo4',
+            'nominal_voltage' => 24,
+        ]);
+        $result = validateRuntimeConfigSchema($socOnly);
+        $this->assertTrue($result['valid'], implode('; ', $result['errors']));
+        $this->assertSame([], $result['warnings']);
+
+        $noChemistry = $this->stationPowerWithBattery([
+            'nominal_voltage' => 24,
+            'capacity_ah' => 100,
+        ]);
+        $result = validateRuntimeConfigSchema($noChemistry);
+        $this->assertTrue($result['valid'], implode('; ', $result['errors']));
+        $this->assertSame([], $result['warnings']);
+    }
+
+    public function testStationPowerBatteryMustDeclareAtLeastOneKnownKey(): void
+    {
+        // An empty block, one whose only keys are null, or one whose only keys
+        // are unknown declares nothing the estimator can use; that is a
+        // mistake, not a passthrough.
+        foreach ([[], ['chemistry' => null], ['chemistryy' => 'lead']] as $battery) {
+            $config = $this->stationPowerWithBattery($battery);
+            $result = validateRuntimeConfigSchema($config);
+            $this->assertFalse($result['valid'], 'battery ' . json_encode($battery) . ' must be invalid');
+            $this->assertStringContainsString('at least one', implode(' ', $result['errors']));
+        }
+    }
+
+    public function testStationPowerBatteryUnknownKeyIsWarning(): void
+    {
+        // A typo'd key (chemistryy) silently disables the correction. The
+        // warning surfaces it without failing the load, attributed to the
+        // airport so a multi-airport config can tell which site carries it.
+        $config = $this->stationPowerWithBattery([
+            'chemistry' => 'lifepo4',
+            'nominal_voltage' => 24,
+            'capacity_ah' => 100,
+            'chemistryy' => 'lead',
+        ]);
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertTrue($result['valid'], implode('; ', $result['errors']));
+        $this->assertSame([], $result['errors']);
+        $this->assertStringContainsString(
+            "Airport 'kspb' station_power.battery has unknown field 'chemistryy'. Allowed fields: chemistry, nominal_voltage, capacity_ah",
+            implode(' ', $result['warnings'])
+        );
+    }
+
+    public function testStationPowerBatteryUnknownKeyWarningNamesItsAirport(): void
+    {
+        // Two airports carrying the same typo'd key must produce two
+        // distinguishable warnings. loadConfig() logs warnings as a flat list,
+        // so an unattributed warning is unactionable.
+        $config = $this->stationPowerWithBattery(['chemistry' => 'lifepo4', 'chemistryy' => 'lead']);
+        $second = $config['airports']['kspb'];
+        $second['name'] = 'Second Airport';
+        $config['airports']['kdca'] = $second;
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertTrue($result['valid'], implode('; ', $result['errors']));
+        $this->assertCount(2, $result['warnings']);
+        $warnings = implode(' ', $result['warnings']);
+        $this->assertStringContainsString("Airport 'kspb' station_power.battery", $warnings);
+        $this->assertStringContainsString("Airport 'kdca' station_power.battery", $warnings);
+    }
+
+    public function testStationPowerBatteryMaintenanceDowngradesToWarning(): void
+    {
+        $config = $this->stationPowerWithBattery(['chemistry' => 'ternary']);
+        $config['airports']['kspb']['maintenance'] = true;
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertTrue($result['valid'], 'Maintenance airport with bad battery must still load: ' . implode('; ', $result['errors']));
+        $this->assertSame([], $result['errors']);
+        $this->assertStringContainsString('chemistry', implode(' ', $result['warnings']));
+    }
+
+    public function testBothValidatorsAgreeOnBatteryMessages(): void
+    {
+        $config = $this->stationPowerWithBattery(['chemistry' => 'ternary']);
+        $offline = validateAirportsJsonStructure($config);
+        $runtime = validateRuntimeConfigSchema($config);
+        $this->assertFalse($offline['valid']);
+        $this->assertFalse($runtime['valid']);
+        $this->assertSame($offline['errors'], $runtime['errors']);
+    }
+
     // Runtime schema webcam branch (issue #565): the load-time gate must agree
     // with the offline validator and the acquisition gate on aviationwx_api
     // entries. Federated cameras carry base_url, not name+url, and the type
