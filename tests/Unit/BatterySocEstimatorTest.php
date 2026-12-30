@@ -318,6 +318,38 @@ final class BatterySocEstimatorTest extends TestCase
         $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, 24, 100.0, -5.0), 'negative load');
     }
 
+    /**
+     * The recompute guards its inputs, but the product can still overflow. A
+     * near-float-max capacity_ah sends remainingWh to INF, and a finite-but-huge
+     * one can exceed PHP_INT_MAX where the display's (int) round() cast wraps to
+     * a negative or zero. Both must land on null ("---"), never a confident
+     * wrong number like "0 hrs" for a full bank.
+     */
+    public function testTtgRejectsOverflowedResult(): void
+    {
+        // 48 * 1e307 Ah overflows to INF even though every input is finite.
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(100.0, 48, 1.0e307, 100.0), 'INF overflow');
+        // Finite but beyond PHP_INT_MAX: the (int) cast would wrap, not overflow.
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(100.0, 48, 1.0e19, 1.0), 'PHP_INT_MAX wrap');
+    }
+
+    /**
+     * The guard bound is strict. PHP_INT_MAX widens to 2^63 as a float, so a
+     * result landing exactly on 2^63 passes a <= comparison and then wraps the
+     * display (int) cast to a negative. This is the one double in the bad
+     * range; everything above it is already null.
+     */
+    public function testTtgRejectsExactIntMaxBoundary(): void
+    {
+        // 12V * 2^60 Ah at 100%, drained at 1.5W: remainingWh / load lands
+        // exactly on 2^63.
+        $boundaryAh = (float) (2 ** 60);
+        $this->assertNull(
+            BatterySocEstimator::recomputeTtgHours(100.0, 12, $boundaryAh, 1.5),
+            'exact 2^63 result must not reach the display cast'
+        );
+    }
+
     // ------------------------------------------------------------------
     // Public predicates: pipeline callers compose these to tell the
     // fail-closed case (usable config, unusable voltage) apart from the

@@ -257,9 +257,10 @@ final class BatterySocEstimator
      * @param int   $nominalVoltage Nominal pack voltage in volts
      * @param float $capacityAh     Bank capacity in amp-hours
      * @param float|null $loadWatts Steady load in watts
-     * @return float|null Hours, or null when the inputs are unusable or the
-     *                    load is unknown or near zero (the display layer
-     *                    renders null as "---")
+     * @return float|null Hours, or null when the inputs are unusable, the load
+     *                    is unknown or near zero, or the computed hours exceed
+     *                    the range the display cast can represent (null renders
+     *                    as "---")
      */
     public static function recomputeTtgHours(
         float $socPercent,
@@ -280,7 +281,15 @@ final class BatterySocEstimator
         $soc = max(0.0, min(100.0, $socPercent));
         $remainingWh = $nominalVoltage * $capacityAh * ($soc / 100.0);
 
-        return $remainingWh / $loadWatts;
+        $hours = $remainingWh / $loadWatts;
+
+        // Guard the result, not just the inputs. A near-float-max capacity_ah
+        // overflows the product to INF, and a finite-but-huge one can exceed
+        // the display layer's (int) round() cast, which publishes "0" or a
+        // wrapped negative instead of the "---" that null renders. The bound
+        // is strict: PHP_INT_MAX widens to 2^63 as a float, so a result
+        // landing exactly on 2^63 already wraps the cast.
+        return (is_finite($hours) && $hours < PHP_INT_MAX) ? $hours : null;
     }
 
     /**
