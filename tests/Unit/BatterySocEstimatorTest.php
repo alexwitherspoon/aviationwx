@@ -1,0 +1,320 @@
+<?php
+/**
+ * Unit tests: battery SOC estimation from pack voltage.
+ *
+ * Pins the real-world failure modes that motivated this work (c53 and 4d2
+ * reporting ~100% at voltages that cannot support it), a healthy site that
+ * must not be touched, and the interpolation/extrapolation behavior of the
+ * chemistry curves.
+ */
+
+declare(strict_types=1);
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/../../lib/station-power/battery-soc.php';
+
+final class BatterySocEstimatorTest extends TestCase
+{
+    // ------------------------------------------------------------------
+    // Must-override: raw is grossly inconsistent with what voltage supports
+    // ------------------------------------------------------------------
+
+    /**
+     * c53 live failure: 24V LiFePO4 100Ah bank reading 25.9V (~3.24V/cell)
+     * while VRM's bs reports 99.9%. The voltage can only support roughly
+     * 20-65%, so 99.9% is a gross mismatch and the estimate wins.
+     */
+    public function testC53GrossMismatchOverridesRaw(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, 99.9, 25.9);
+
+        $this->assertTrue($result['overridden'], 'c53 raw 99.9% at 25.9V must override');
+        $this->assertSame('estimate', $result['source']);
+        $this->assertSame(99.9, $result['reported'], 'raw must be preserved for diagnostics');
+        $this->assertEqualsWithDelta(35.8, $result['resolved'], 1.0, 'estimate at 3.24V/cell is ~36%');
+        $this->assertEqualsWithDelta(35.8, $result['estimated'], 1.0);
+    }
+
+    /**
+     * 4d2 live failure: 24V LiFePO4 bank at 20.59V (~2.57V/cell, at/below the
+     * discharge cutoff) while VRM's bs reports 100%. Deep discharge must not
+     * read as full.
+     */
+    public function testFourD2DeepDischargeOverridesRaw(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, 100.0, 20.59);
+
+        $this->assertTrue($result['overridden'], '4d2 raw 100% at 20.59V must override');
+        $this->assertSame('estimate', $result['source']);
+        $this->assertSame(100.0, $result['reported']);
+        $this->assertEqualsWithDelta(1.5, $result['resolved'], 1.0, '2.57V/cell is essentially empty');
+    }
+
+    // ------------------------------------------------------------------
+    // Must-not-touch: raw is consistent with the voltage, keep it
+    // ------------------------------------------------------------------
+
+    /**
+     * A healthy site: 26.6V (~3.33V/cell, ~82% by the curve) with a reported
+     * 85% sits inside the voltage-supported range. Overriding here would be a
+     * false positive; raw is the better source, so it stays.
+     */
+    public function testHealthySiteKeepsRaw(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, 85.0, 26.6);
+
+        $this->assertFalse($result['overridden'], 'healthy site must not be overridden');
+        $this->assertSame('raw', $result['source']);
+        $this->assertSame(85.0, $result['resolved']);
+        $this->assertEqualsWithDelta(81.7, $result['estimated'], 1.0, 'estimate is still computed for the trendline');
+    }
+
+    // ------------------------------------------------------------------
+    // Fail closed: configured site, but no usable voltage to check against
+    // ------------------------------------------------------------------
+
+    /**
+     * A configured site with no usable voltage publishes nothing: resolved
+     * comes back null (the display layer renders it as "---") rather than a
+     * raw value that cannot be checked against physics. NAN, INF, zero, and
+     * negative voltages are all unusable; NAN comparisons are all false, so
+     * they have to be rejected explicitly. Raw still rides back in
+     * 'reported' for diagnostics.
+     */
+    #[DataProvider('unusableVoltageProvider')]
+    public function testConfiguredSiteWithoutUsableVoltageFailsClosed(?float $packVolts): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, 85.0, $packVolts);
+
+        $this->assertFalse($result['overridden']);
+        $this->assertSame('none', $result['source']);
+        $this->assertSame(85.0, $result['reported'], 'raw is preserved even when nothing is published');
+        $this->assertNull($result['resolved'], 'missing voltage must fail closed, not pass raw through');
+        $this->assertNull($result['estimated']);
+    }
+
+    public static function unusableVoltageProvider(): array
+    {
+        return [
+            'missing' => [null],
+            'zero' => [0.0],
+            'negative' => [-1.0],
+            'nan' => [NAN],
+            'infinite' => [INF],
+        ];
+    }
+
+    /**
+     * Reported null and no usable voltage: nothing to publish either way.
+     */
+    public function testReportedNullWithoutVoltageFailsClosed(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, null, null);
+
+        $this->assertSame('none', $result['source']);
+        $this->assertNull($result['resolved']);
+        $this->assertNull($result['reported']);
+    }
+
+    // ------------------------------------------------------------------
+    // Fine-grained interpolation along the curve
+    // ------------------------------------------------------------------
+
+    /**
+     * The estimate must be continuous, not a snapped table step. 25.92V on an
+     * 8S pack is 3.24V/cell, between the 30% (3.22V) and 40% (3.25V) points,
+     * so it reads ~36.7%.
+     */
+    public function testInterpolationIsFineGrained(): void
+    {
+        $est = BatterySocEstimator::estimateSocFromVolts('lifepo4', 24, 25.92);
+
+        $this->assertNotNull($est);
+        $this->assertEqualsWithDelta(36.7, $est, 0.5);
+        $this->assertNotSame(30.0, $est, 'must not snap to the lower bracket');
+        $this->assertNotSame(40.0, $est, 'must not snap to the upper bracket');
+    }
+
+    /**
+     * Below the table floor the estimate extrapolates along the bottom segment
+     * slope and clamps to 0. 19.0V on 8S is 2.375V/cell, under the 2.50V floor.
+     */
+    public function testExtrapolatesBelowFloorClampsToZero(): void
+    {
+        $est = BatterySocEstimator::estimateSocFromVolts('lifepo4', 24, 19.0);
+
+        $this->assertNotNull($est);
+        $this->assertEqualsWithDelta(0.0, $est, 0.5);
+    }
+
+    /**
+     * Above the table ceiling (charging/absorption) the estimate extrapolates
+     * along the top segment slope and clamps to 100. 29.2V on 8S is 3.65V/cell,
+     * the absorption endpoint.
+     */
+    public function testExtrapolatesAboveCeilingClampsToHundred(): void
+    {
+        $est = BatterySocEstimator::estimateSocFromVolts('lifepo4', 24, 29.2);
+
+        $this->assertNotNull($est);
+        $this->assertEqualsWithDelta(100.0, $est, 0.5);
+    }
+
+    // ------------------------------------------------------------------
+    // Lead chemistry support
+    // ------------------------------------------------------------------
+
+    /**
+     * Lead-acid has a sloped curve (more diagnostic than LiFePO4's plateau).
+     * 24V lead is 12S; 24.6V is 2.05V/cell, between 50% (2.04V) and 60% (2.07V).
+     */
+    public function testLeadChemistryEstimates(): void
+    {
+        $est = BatterySocEstimator::estimateSocFromVolts('lead', 24, 24.6);
+
+        $this->assertNotNull($est);
+        $this->assertEqualsWithDelta(53.3, $est, 1.0);
+    }
+
+    // ------------------------------------------------------------------
+    // No config means raw passthrough, never a guess
+    // ------------------------------------------------------------------
+
+    /**
+     * A config gap is not the same as missing voltage: an unknown chemistry,
+     * an unmapped nominal voltage, or a missing nominal voltage means "no
+     * estimate, ever", so raw passes through even when the voltage is fine.
+     * These never hit the fail-closed branch, which requires usable config.
+     * 36V is a real 12S LiFePO4 size the module deliberately refuses.
+     */
+    #[DataProvider('unusableConfigProvider')]
+    public function testUnusableConfigPassesRawThrough(?string $chemistry, ?int $nominalVoltage): void
+    {
+        $result = BatterySocEstimator::resolve($chemistry, $nominalVoltage, 100.0, 85.0, 26.6);
+
+        $this->assertFalse($result['overridden']);
+        $this->assertSame('raw', $result['source']);
+        $this->assertSame(85.0, $result['resolved']);
+        $this->assertNull($result['estimated']);
+    }
+
+    public static function unusableConfigProvider(): array
+    {
+        return [
+            'unknown chemistry' => ['ternary', 24],
+            'unmapped nominal voltage' => ['lifepo4', 36],
+            'missing nominal voltage' => ['lifepo4', null],
+        ];
+    }
+
+    public function testMissingChemistryPassesRawThrough(): void
+    {
+        $result = BatterySocEstimator::resolve(null, null, null, 85.0, 26.6);
+
+        $this->assertFalse($result['overridden']);
+        $this->assertSame('raw', $result['source']);
+        $this->assertSame(85.0, $result['resolved']);
+        $this->assertNull($result['estimated']);
+    }
+
+    // ------------------------------------------------------------------
+    // Missing reported value
+    // ------------------------------------------------------------------
+
+    /**
+     * VRM does not always emit bs. When the reported value is missing but the
+     * config and voltage are usable, the estimate stands on its own.
+     */
+    public function testReportedNullUsesEstimateAlone(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, null, 26.6);
+
+        $this->assertFalse($result['overridden']);
+        $this->assertSame('estimate', $result['source']);
+        $this->assertNull($result['reported']);
+        $this->assertEqualsWithDelta(81.7, $result['resolved'], 1.0);
+        $this->assertEqualsWithDelta(81.7, $result['estimated'], 1.0);
+    }
+
+    /**
+     * No reported value and no usable config: there is nothing to publish, so
+     * the source is 'none', not a misleading 'raw' with nothing raw.
+     */
+    public function testReportedNullWithoutConfigResolvesToNone(): void
+    {
+        $result = BatterySocEstimator::resolve(null, null, null, null, 26.6);
+
+        $this->assertFalse($result['overridden']);
+        $this->assertSame('none', $result['source']);
+        $this->assertNull($result['resolved']);
+        $this->assertNull($result['reported']);
+        $this->assertNull($result['estimated']);
+    }
+
+    /**
+     * A reported value outside 0-100 is garbage and sits outside any
+     * voltage-supported range, so the estimate overrides it.
+     */
+    public function testOutOfRangeReportedIsOverridden(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, 150.0, 26.6);
+
+        $this->assertTrue($result['overridden']);
+        $this->assertSame('estimate', $result['source']);
+        $this->assertSame(150.0, $result['reported'], 'garbage raw is still preserved');
+        $this->assertEqualsWithDelta(81.7, $result['resolved'], 1.0);
+    }
+
+    // ------------------------------------------------------------------
+    // Time-to-go recompute (needed because VRM's TTG is built on broken SOC)
+    // ------------------------------------------------------------------
+
+    /**
+     * 2400Wh bank at 36% has 864Wh remaining; at 34W that is ~25.4 hours.
+     */
+    public function testTtgRecompute(): void
+    {
+        $ttg = BatterySocEstimator::recomputeTtgHours(36.0, 24, 100.0, 34.0);
+
+        $this->assertNotNull($ttg);
+        $this->assertEqualsWithDelta(25.4, $ttg, 0.5);
+    }
+
+    /**
+     * Near-zero or unknown load makes time-to-go meaningless: null, which the
+     * display layer renders as "---".
+     */
+    public function testNearZeroLoadTtgIsNull(): void
+    {
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, 24, 100.0, 0.0));
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, 24, 100.0, null));
+    }
+
+    /**
+     * NAN is a number as far as PHP is concerned (is_numeric(NAN) is true), so
+     * the "---" display guard would let it through. Every non-finite input must
+     * be rejected explicitly: a NAN load slips past the zero check, and a NAN
+     * SOC would silently clamp to a full bank.
+     */
+    public function testTtgRejectsNonFiniteInputs(): void
+    {
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(NAN, 24, 100.0, 34.0), 'NAN soc');
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, 24, NAN, 34.0), 'NAN capacity');
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, 24, 100.0, NAN), 'NAN load');
+    }
+
+    /**
+     * Nonsensical capacity, nominal voltage, or a negative load make
+     * time-to-go meaningless: null, not a fabricated runtime.
+     */
+    public function testTtgRejectsNonsensicalInputs(): void
+    {
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, 24, 0.0, 34.0), 'zero capacity');
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, 24, -100.0, 34.0), 'negative capacity');
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, 0, 100.0, 34.0), 'zero nominal');
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, -24, 100.0, 34.0), 'negative nominal');
+        $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, 24, 100.0, -5.0), 'negative load');
+    }
+}
