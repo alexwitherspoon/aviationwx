@@ -10,11 +10,10 @@ run-name: "CodeQL (${{ github.event_name }})"
 #   while the PR-head analysis was still uploading results, and the run
 #   then failed at the SARIF upload step with "ref not found" (#538). The
 #   analysis itself completed; only the upload broke. The repo now turns
-#   auto-delete off and prunes merged branches daily
-#   (prune-merged-branches.yml), so head branches live until the analysis
-#   finishes. A committed workflow owns the triggers and the language
-#   matrix explicitly, and keeps CodeQL running once the default setup is
-#   disabled.
+#   auto-delete off and nothing else deletes head branches, so the ref an
+#   analysis uploads against always exists. A committed workflow owns the
+#   triggers and the language matrix explicitly, and keeps CodeQL running
+#   once the default setup is disabled.
 #
 # Languages: this repo is mostly PHP, but CodeQL does not support PHP. The
 # supported languages present here are JavaScript/TypeScript, Python, and

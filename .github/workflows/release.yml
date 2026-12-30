@@ -82,9 +82,9 @@ jobs:
       # before anything is tagged or published. The required set is the
       # workflows that run on every push to main and speak about code
       # quality: test.yml, quality-assurance-tests.yml, and codeql.yml.
-      # Operational workflows (prune-images, prune-merged-branches,
-      # weekly-link-check, dependabot) attach runs to commits too, but they
-      # report on housekeeping or external sites, so the gate selects by
+      # Operational workflows (prune-images, weekly-link-check, and
+      # dependabot) attach runs to commits too, but they report on
+      # housekeeping or external sites, so the gate selects by
       # workflow path and none of them can block. build-image.yml also runs
       # on every push; its success is already proven by the image-exists
       # step below, which checks the artifact itself.

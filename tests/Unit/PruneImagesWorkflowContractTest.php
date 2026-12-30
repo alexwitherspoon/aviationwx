@@ -110,8 +110,8 @@ class PruneImagesWorkflowContractTest extends TestCase
      * GITHUB_TOKEN. This workflow shipped without the wiring, and its
      * first two scheduled runs (12-21 and 12-28) died with gh's "set the
      * GH_TOKEN environment variable" error before listing a single
-     * version. The wiring is explicit, the shape the sibling workflows
-     * (prune-merged-branches, release) have always used.
+     * version. The wiring is explicit, the same shape release.yml has
+     * always used.
      *
      * The scope side needs nothing extra: the repo is automatically
      * admin over the packages its own workflows publish (build-image.yml
