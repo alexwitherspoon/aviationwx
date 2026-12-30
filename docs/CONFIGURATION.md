@@ -2006,6 +2006,8 @@ Example:
 }
 ```
 
+`station_power_history_retention_hours` validates as 1 to 48. The ceiling matches the VRM provider's 48h stats window, so every retained bucket is re-fetched before it ages out of the ring.
+
 ---
 
 ## Validation

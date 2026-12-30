@@ -5853,6 +5853,44 @@ class ConfigValidationTest extends TestCase
     }
 
     /**
+     * Retention above the provider's 48h stats fetch window is rejected on
+     * both the offline and runtime paths. The worker re-fetches only 48h each
+     * run, so a retention above the window leaves old ring buckets that are
+     * never re-fetched: they keep their pre-resolution shape while newer
+     * buckets carry resolved SOC, splitting the public series in two.
+     */
+    public function testPublicApiStationPowerHistoryRetentionHours_AboveFetchWindow_Invalid()
+    {
+        // Offline validator: one hour over the window, and the old 400h value
+        // a large retention might have used, are both invalid.
+        $config = $this->createMinimalConfig();
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 49];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'Retention 49h (above the 48h window) should be invalid');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 400];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertFalse($result['valid'], 'Retention 400h should be invalid');
+
+        // Runtime validator: same two values rejected.
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 49];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Retention 49h should fail runtime validation');
+        $this->assertStringContainsString('station_power_history_retention_hours', implode(' ', $result['errors']));
+
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 400];
+        $result = validateRuntimeConfigSchema($config);
+        $this->assertFalse($result['valid'], 'Retention 400h should fail runtime validation');
+
+        // 48 (the window width itself) stays valid: the window is not narrowed,
+        // and a retention equal to it still re-fetches every retained bucket.
+        $config['config']['public_api'] = ['station_power_history_retention_hours' => 48];
+        $result = validateAirportsJsonStructure($config);
+        $this->assertTrue($result['valid'], 'Retention 48h (equal to the window) should stay valid: ' . implode(', ', $result['errors']));
+    }
+
+    /**
      * Test public_api.canonical_base_url validation - Valid HTTPS URL
      */
     public function testPublicApiCanonicalBaseUrl_Valid()
