@@ -188,10 +188,13 @@ final class BatterySocEstimator
      * Whether the config describes a battery the estimator knows how to
      * handle: a known chemistry with a cell count for the nominal voltage.
      *
+     * Public so pipeline callers can tell the fail-closed case (usable
+     * config, unusable voltage) apart from the other nothing-to-publish case.
+     *
      * @param string|null $chemistry      Chemistry name as configured
      * @param int|null    $nominalVoltage Nominal pack voltage in volts
      */
-    private static function hasUsableConfig(?string $chemistry, ?int $nominalVoltage): bool
+    public static function hasUsableConfig(?string $chemistry, ?int $nominalVoltage): bool
     {
         return $chemistry !== null
             && $nominalVoltage !== null
@@ -204,9 +207,12 @@ final class BatterySocEstimator
      * NAN comparisons are all false, so non-finite values have to be
      * rejected explicitly or they slip past every guard.
      *
+     * Public for the same reason as hasUsableConfig(): pipeline callers
+     * compose the two to detect the fail-closed case.
+     *
      * @param float|null $packVolts Measured pack voltage in volts
      */
-    private static function hasUsableVoltage(?float $packVolts): bool
+    public static function hasUsableVoltage(?float $packVolts): bool
     {
         return $packVolts !== null && is_finite($packVolts) && $packVolts > 0.0;
     }

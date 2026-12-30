@@ -17,7 +17,7 @@ final class StationPowerRegistry
      * Snapshot-only view; fetchWithHistory returns the same snapshot plus ring
      * history buckets without changing this contract.
      *
-     * @param array<string,mixed> $stationPower Airport `station_power` object (provider + config)
+     * @param array<string,mixed> $stationPower Airport `station_power` object (provider + config + battery)
      * @param string|null $airportTimezone PHP timezone id (e.g. from airport `timezone`) for local-day energy
      * @return array<string,mixed>|null
      * @throws StationPowerVrmThrottledException propagates from the provider on a local rate-limit throttle
@@ -30,9 +30,12 @@ final class StationPowerRegistry
         $config = isset($stationPower['config']) && is_array($stationPower['config'])
             ? $stationPower['config']
             : [];
+        $battery = isset($stationPower['battery']) && is_array($stationPower['battery'])
+            ? $stationPower['battery']
+            : null;
 
         if ($provider === self::PROVIDER_VRM) {
-            return VrmStationPowerProvider::fetchCanonical($config, $airportTimezone);
+            return VrmStationPowerProvider::fetchCanonical($config, $airportTimezone, $battery);
         }
 
         return null;
@@ -47,7 +50,7 @@ final class StationPowerRegistry
      * StationPowerVrmThrottledException so the worker can skip (exit 2) instead
      * of counting the fetch as failed.
      *
-     * @param array<string,mixed> $stationPower Airport `station_power` object (provider + config)
+     * @param array<string,mixed> $stationPower Airport `station_power` object (provider + config + battery)
      * @param string|null $airportTimezone PHP timezone id (e.g. from airport `timezone`) for local-day energy
      * @return array{provider: string, canonical: array<string,mixed>, history_buckets: array<int,array<string,mixed>>, installation_id: int}|null
      * @throws StationPowerVrmThrottledException
@@ -60,9 +63,12 @@ final class StationPowerRegistry
         $config = isset($stationPower['config']) && is_array($stationPower['config'])
             ? $stationPower['config']
             : [];
+        $battery = isset($stationPower['battery']) && is_array($stationPower['battery'])
+            ? $stationPower['battery']
+            : null;
 
         if ($provider === self::PROVIDER_VRM) {
-            $result = VrmStationPowerProvider::fetchWithHistory($config, $airportTimezone);
+            $result = VrmStationPowerProvider::fetchWithHistory($config, $airportTimezone, $battery);
             if ($result === null) {
                 return null;
             }

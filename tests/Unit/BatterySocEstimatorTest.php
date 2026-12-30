@@ -317,4 +317,36 @@ final class BatterySocEstimatorTest extends TestCase
         $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, -24, 100.0, 34.0), 'negative nominal');
         $this->assertNull(BatterySocEstimator::recomputeTtgHours(36.0, 24, 100.0, -5.0), 'negative load');
     }
+
+    // ------------------------------------------------------------------
+    // Public predicates: pipeline callers compose these to tell the
+    // fail-closed case (usable config, unusable voltage) apart from the
+    // other nothing-to-publish cases.
+    // ------------------------------------------------------------------
+
+    public function testHasUsableConfigCoversKnownChemistriesAndVoltages(): void
+    {
+        $this->assertTrue(BatterySocEstimator::hasUsableConfig('lifepo4', 24));
+        $this->assertTrue(BatterySocEstimator::hasUsableConfig('lifepo4', 48));
+        $this->assertTrue(BatterySocEstimator::hasUsableConfig('lead', 12));
+        $this->assertTrue(BatterySocEstimator::hasUsableConfig('lead', 48));
+
+        $this->assertFalse(BatterySocEstimator::hasUsableConfig(null, 24), 'no chemistry');
+        $this->assertFalse(BatterySocEstimator::hasUsableConfig('lifepo4', null), 'no nominal voltage');
+        $this->assertFalse(BatterySocEstimator::hasUsableConfig('ni mh', 24), 'unknown chemistry');
+        $this->assertFalse(BatterySocEstimator::hasUsableConfig('lifepo4', 36), 'unmapped voltage');
+        $this->assertFalse(BatterySocEstimator::hasUsableConfig(null, null));
+    }
+
+    public function testHasUsableVoltageRejectsMissingAndNonFinite(): void
+    {
+        $this->assertTrue(BatterySocEstimator::hasUsableVoltage(25.9));
+        $this->assertTrue(BatterySocEstimator::hasUsableVoltage(0.1), 'a small but real reading is still a reading');
+
+        $this->assertFalse(BatterySocEstimator::hasUsableVoltage(null), 'no voltage');
+        $this->assertFalse(BatterySocEstimator::hasUsableVoltage(0.0), 'zero is no reading');
+        $this->assertFalse(BatterySocEstimator::hasUsableVoltage(-25.9), 'negative is no reading');
+        $this->assertFalse(BatterySocEstimator::hasUsableVoltage(NAN), 'NAN is no reading');
+        $this->assertFalse(BatterySocEstimator::hasUsableVoltage(INF), 'INF is no reading');
+    }
 }
