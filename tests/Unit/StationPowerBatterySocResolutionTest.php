@@ -352,6 +352,199 @@ final class StationPowerBatterySocResolutionTest extends TestCase
     }
 
     // ------------------------------------------------------------------
+    // Pure per-bucket resolution: resolveBatterySocInBuckets
+    // ------------------------------------------------------------------
+
+    /**
+     * Minimal ring bucket in the shape normalizeHistoryBuckets produces.
+     * Only bv and bs matter to SOC resolution; the rest ride through
+     * untouched.
+     *
+     * @param array{avg: float|null, min: float|null, max: float|null}|null $bv
+     * @param array{avg: float|null, min: float|null, max: float|null}|null $bs
+     */
+    private function ringBucket(?array $bv, ?array $bs): array
+    {
+        return [
+            'ts' => 1700000100,
+            'bv' => $bv,
+            'bs' => $bs,
+            'bp' => null,
+            'pvp' => null,
+            'pc' => null,
+            'pb' => null,
+            'consumption' => null,
+            'solar_yield' => null,
+            'relay' => null,
+        ];
+    }
+
+    /**
+     * Gross mismatch in the ring: 25.9V reporting 99.9% overrides to the
+     * voltage estimate, and each of the bucket's three voltages maps through
+     * the curve independently. The raw bs series is untouched.
+     */
+    public function testMismatchedBucketPublishesEstimateBlock(): void
+    {
+        $buckets = [$this->ringBucket(
+            ['avg' => 25.9, 'min' => 25.5, 'max' => 26.2],
+            ['avg' => 99.9, 'min' => 99.9, 'max' => 99.9]
+        )];
+
+        $out = VrmStationPowerProvider::resolveBatterySocInBuckets($buckets, self::LIFOPO4_24_100);
+
+        $this->assertCount(1, $out);
+        $this->assertSame('estimate', $out[0]['soc_source']);
+        $this->assertEqualsWithDelta(35.833, $out[0]['soc']['avg'], 0.01, 'estimate at 3.24V/cell');
+        $this->assertEqualsWithDelta(19.375, $out[0]['soc']['min'], 0.01, 'min voltage maps independently');
+        $this->assertEqualsWithDelta(61.667, $out[0]['soc']['max'], 0.01, 'max voltage maps independently');
+        $this->assertSame(99.9, $out[0]['bs']['avg'], 'raw bs must be untouched');
+    }
+
+    /**
+     * A healthy bucket keeps the reported values: 26.6V with 85% sits inside
+     * the range the voltage supports, so raw wins and the soc block is the
+     * raw block.
+     */
+    public function testHealthyBucketKeepsRawBlock(): void
+    {
+        $buckets = [$this->ringBucket(
+            ['avg' => 26.6, 'min' => 26.4, 'max' => 26.8],
+            ['avg' => 85.0, 'min' => 84.0, 'max' => 86.0]
+        )];
+
+        $out = VrmStationPowerProvider::resolveBatterySocInBuckets($buckets, self::LIFOPO4_24_100);
+
+        $this->assertSame('raw', $out[0]['soc_source']);
+        $this->assertSame(85.0, $out[0]['soc']['avg']);
+        $this->assertSame(84.0, $out[0]['soc']['min']);
+        $this->assertSame(86.0, $out[0]['soc']['max']);
+    }
+
+    /**
+     * Fail-closed per bucket: a configured bucket with no usable average
+     * voltage publishes nothing, even though raw bs is present. Gaps stay
+     * gaps; the raw bs series is untouched.
+     */
+    public function testConfiguredBucketWithoutVoltageFailsClosed(): void
+    {
+        $buckets = [$this->ringBucket(
+            null,
+            ['avg' => 45.0, 'min' => 45.0, 'max' => 45.0]
+        )];
+
+        $out = VrmStationPowerProvider::resolveBatterySocInBuckets($buckets, self::LIFOPO4_24_100);
+
+        $this->assertSame('none', $out[0]['soc_source']);
+        $this->assertNull($out[0]['soc']);
+        $this->assertSame(45.0, $out[0]['bs']['avg'], 'raw bs must be untouched');
+    }
+
+    /**
+     * A bucket with voltage but a null average voltage still fails closed:
+     * the decision is made from the average pair, and there is no average.
+     */
+    public function testBucketWithNullAverageVoltageFailsClosed(): void
+    {
+        $buckets = [$this->ringBucket(
+            ['avg' => null, 'min' => 25.5, 'max' => 26.2],
+            ['avg' => 99.9, 'min' => 99.9, 'max' => 99.9]
+        )];
+
+        $out = VrmStationPowerProvider::resolveBatterySocInBuckets($buckets, self::LIFOPO4_24_100);
+
+        $this->assertSame('none', $out[0]['soc_source']);
+        $this->assertNull($out[0]['soc']);
+    }
+
+    /**
+     * Configured bucket with no reported SOC but usable voltage: the estimate
+     * stands on its own, same as the snapshot.
+     */
+    public function testConfiguredBucketWithoutReportedSocPublishesEstimate(): void
+    {
+        $buckets = [$this->ringBucket(
+            ['avg' => 25.9, 'min' => 25.9, 'max' => 25.9],
+            null
+        )];
+
+        $out = VrmStationPowerProvider::resolveBatterySocInBuckets($buckets, self::LIFOPO4_24_100);
+
+        $this->assertSame('estimate', $out[0]['soc_source']);
+        $this->assertEqualsWithDelta(35.833, $out[0]['soc']['avg'], 0.01);
+        $this->assertNull($out[0]['bs'], 'no raw series to preserve');
+    }
+
+    /**
+     * Unconfigured sites get no soc keys at all, so the public API keeps
+     * falling back to the raw bs series. Buckets pass through unchanged.
+     */
+    public function testUnconfiguredBucketsGetNoSocKeys(): void
+    {
+        $buckets = [$this->ringBucket(
+            ['avg' => 25.9, 'min' => 25.9, 'max' => 25.9],
+            ['avg' => 99.9, 'min' => 99.9, 'max' => 99.9]
+        )];
+
+        $out = VrmStationPowerProvider::resolveBatterySocInBuckets($buckets, null);
+
+        $this->assertArrayNotHasKey('soc', $out[0]);
+        $this->assertArrayNotHasKey('soc_source', $out[0]);
+        $this->assertSame($buckets[0], $out[0], 'unconfigured buckets must pass through unchanged');
+    }
+
+    /** An incomplete battery block degrades to unconfigured: no soc keys. */
+    public function testIncompleteBatteryBlockLeavesBucketsUnchanged(): void
+    {
+        $buckets = [$this->ringBucket(
+            ['avg' => 25.9, 'min' => 25.9, 'max' => 25.9],
+            ['avg' => 99.9, 'min' => 99.9, 'max' => 99.9]
+        )];
+
+        $out = VrmStationPowerProvider::resolveBatterySocInBuckets($buckets, ['chemistry' => 'lifepo4']);
+
+        $this->assertArrayNotHasKey('soc', $out[0]);
+        $this->assertSame($buckets[0], $out[0]);
+    }
+
+    /**
+     * Lead chemistry maps through its own curve: 23.6V (1.97V/cell) with a
+     * reported 99.9% overrides to ~18.3%.
+     */
+    public function testLeadBucketOverrideUsesLeadCurve(): void
+    {
+        $buckets = [$this->ringBucket(
+            ['avg' => 23.6, 'min' => 23.6, 'max' => 23.6],
+            ['avg' => 99.9, 'min' => 99.9, 'max' => 99.9]
+        )];
+
+        $out = VrmStationPowerProvider::resolveBatterySocInBuckets(
+            $buckets,
+            ['chemistry' => 'lead', 'nominal_voltage' => 24]
+        );
+
+        $this->assertSame('estimate', $out[0]['soc_source']);
+        $this->assertEqualsWithDelta(18.333, $out[0]['soc']['avg'], 0.01);
+    }
+
+    /**
+     * A NAN average voltage is no reading: the bucket fails closed rather
+     * than sailing the non-finite value through the curve.
+     */
+    public function testBucketWithNanVoltageFailsClosed(): void
+    {
+        $buckets = [$this->ringBucket(
+            ['avg' => NAN, 'min' => 25.5, 'max' => 26.2],
+            ['avg' => 99.9, 'min' => 99.9, 'max' => 99.9]
+        )];
+
+        $out = VrmStationPowerProvider::resolveBatterySocInBuckets($buckets, self::LIFOPO4_24_100);
+
+        $this->assertSame('none', $out[0]['soc_source']);
+        $this->assertNull($out[0]['soc']);
+    }
+
+    // ------------------------------------------------------------------
     // End-to-end wiring: fetchWithHistory and the registry
     // ------------------------------------------------------------------
 
@@ -368,10 +561,17 @@ final class StationPowerBatterySocResolutionTest extends TestCase
             $this->httpCalls++;
 
             if (str_contains($url, '/stats')) {
-                $ts = (int) (time() * 1000);
+                // Grid-align 30 minutes into the past: it always lands inside
+                // the fetch window (which floors to the current time), so the
+                // row actually forms a ring bucket. A raw time()*1000 would be
+                // past the floor-aligned window end and get rejected. The bv
+                // series only feeds the ring buckets; canonical voltage comes
+                // from the BatterySummary widget below.
+                $ts = VrmStationPowerProvider::alignToBucketGrid(time() - 1800) * 1000;
                 $body = json_encode([
                     'success' => true,
                     'records' => [
+                        'bv' => [[$ts, 25.9, 25.9, 25.9]],
                         'bs' => [[$ts, 99.9, 99.9, 99.9]],
                         'consumption' => [[$ts, 250.0, 240.0, 260.0]],
                     ],
@@ -461,5 +661,51 @@ final class StationPowerBatterySocResolutionTest extends TestCase
         $this->assertSame(99.9, $result['canonical']['battery_soc_percent']);
         $this->assertSame(99.9, $result['canonical']['battery_soc_reported_percent']);
         $this->assertSame('240', $result['canonical']['time_to_go_display']);
+    }
+
+    /**
+     * A configured site attaches a resolved soc block to every ring bucket.
+     * The mock's bv series (25.9V) and bs (99.9%) disagree grossly, so the
+     * bucket resolves to the voltage estimate; raw bs is untouched. Pins the
+     * wiring: fetchWithHistory attaches the resolved block to the buckets it
+     * returns, not just to the snapshot.
+     */
+    public function testFetchWithHistoryAttachesResolvedSocToConfiguredBuckets(): void
+    {
+        $this->mockVrmResponses();
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN],
+            null,
+            self::LIFOPO4_24_100
+        );
+
+        $this->assertNotNull($result);
+        $buckets = $result['history_buckets'];
+        $this->assertNotEmpty($buckets, 'grid-aligned mock rows must form a bucket');
+        $this->assertSame('estimate', $buckets[0]['soc_source']);
+        $this->assertEqualsWithDelta(35.833, $buckets[0]['soc']['avg'], 0.01);
+        $this->assertSame(99.9, $buckets[0]['bs']['avg'], 'raw bs must be untouched');
+    }
+
+    /**
+     * An unconfigured site gets no soc keys at all, so the public API reads
+     * their absence as "fall back to the raw bs series".
+     */
+    public function testFetchWithHistoryLeavesUnconfiguredBucketsWithoutSocKeys(): void
+    {
+        $this->mockVrmResponses();
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN],
+            null
+        );
+
+        $this->assertNotNull($result);
+        $buckets = $result['history_buckets'];
+        $this->assertNotEmpty($buckets, 'grid-aligned mock rows must form a bucket');
+        $this->assertArrayNotHasKey('soc', $buckets[0]);
+        $this->assertArrayNotHasKey('soc_source', $buckets[0]);
+        $this->assertSame(99.9, $buckets[0]['bs']['avg']);
     }
 }

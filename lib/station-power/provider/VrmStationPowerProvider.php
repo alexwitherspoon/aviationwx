@@ -401,9 +401,11 @@ final class VrmStationPowerProvider
 
         self::recordVrmCredentialSuccess($token, $startGeneration);
 
+        $historyBuckets = self::normalizeHistoryBuckets($statsRecords, $start, $end);
+
         return [
             'canonical' => $merged,
-            'history_buckets' => self::normalizeHistoryBuckets($statsRecords, $start, $end),
+            'history_buckets' => self::resolveBatterySocInBuckets($historyBuckets, $batteryConfig),
             'installation_id' => $id,
         ];
     }
@@ -437,19 +439,10 @@ final class VrmStationPowerProvider
      */
     public static function applyBatterySocResolution(array $canonical, ?array $batteryConfig): array
     {
-        // Config coercion mirrors the chunk-2 validator: known keys only,
-        // strict types. Anything unusable degrades to "missing", and a
-        // missing chemistry or nominal voltage means no estimate is possible.
-        $chemistry = isset($batteryConfig['chemistry']) && is_string($batteryConfig['chemistry'])
-            ? $batteryConfig['chemistry']
-            : null;
-        $nominalVoltage = isset($batteryConfig['nominal_voltage']) && is_int($batteryConfig['nominal_voltage'])
-            ? $batteryConfig['nominal_voltage']
-            : null;
-        $capacityAh = self::finiteFloatOrNull($batteryConfig['capacity_ah'] ?? null);
-        if ($capacityAh !== null && $capacityAh <= 0.0) {
-            $capacityAh = null;
-        }
+        $config = self::coerceBatteryConfig($batteryConfig);
+        $chemistry = $config['chemistry'];
+        $nominalVoltage = $config['nominal_voltage'];
+        $capacityAh = $config['capacity_ah'];
 
         $reported = self::finiteFloatOrNull($canonical['battery_soc_percent'] ?? null);
         $packVolts = self::finiteFloatOrNull($canonical['battery_volts'] ?? null);
@@ -480,6 +473,125 @@ final class VrmStationPowerProvider
         }
 
         return $canonical;
+    }
+
+    /**
+     * Resolve each history bucket's SOC the same way the snapshot is resolved.
+     *
+     * Runs on the normalized ring buckets at the tail of fetchWithHistory. A
+     * configured site carries a `soc` block {avg, min, max} plus an internal
+     * `soc_source` decision ('raw', 'estimate', 'none') on every bucket, so the
+     * public API can publish a resolved 24h trendline. The decision is made from
+     * the bucket's average voltage/SOC pair and applied to the whole block; in
+     * the estimate case each of the block's three voltages maps through the
+     * curve independently. The raw bs series is never touched.
+     *
+     * Unconfigured (or incomplete) sites get no soc keys at all, so the public
+     * API keys off the presence of `soc` to publish the resolved block or fall
+     * back to the raw bs series. A configured bucket with no usable average
+     * voltage fails closed (soc_source 'none', soc null), matching the snapshot
+     * rule. Gaps stay gaps.
+     *
+     * @param array<int,array<string,mixed>> $buckets Buckets from normalizeHistoryBuckets
+     * @param array<string,mixed>|null $batteryConfig station_power.battery block (chemistry, nominal_voltage, capacity_ah)
+     * @return array<int,array<string,mixed>> Buckets, with soc keys attached for configured sites
+     */
+    public static function resolveBatterySocInBuckets(array $buckets, ?array $batteryConfig): array
+    {
+        $config = self::coerceBatteryConfig($batteryConfig);
+        $chemistry = $config['chemistry'];
+        $nominalVoltage = $config['nominal_voltage'];
+
+        // Unconfigured or incomplete config: no soc keys, buckets pass through
+        // unchanged. The public API reads the absence of `soc` as "publish raw bs".
+        if (!BatterySocEstimator::hasUsableConfig($chemistry, $nominalVoltage)) {
+            return $buckets;
+        }
+
+        foreach ($buckets as $i => $bucket) {
+            $bv = isset($bucket['bv']) && is_array($bucket['bv']) ? $bucket['bv'] : null;
+            $bs = isset($bucket['bs']) && is_array($bucket['bs']) ? $bucket['bs'] : null;
+
+            // The decision is made from the average pair, the same inputs the
+            // snapshot resolution uses. finiteFloatOrNull keeps a NAN average
+            // from sailing through the curve.
+            $bvAvg = self::finiteFloatOrNull($bv['avg'] ?? null);
+            $bsAvg = self::finiteFloatOrNull($bs['avg'] ?? null);
+
+            $resolution = BatterySocEstimator::resolve(
+                $chemistry,
+                $nominalVoltage,
+                $config['capacity_ah'],
+                $bsAvg,
+                $bvAvg
+            );
+
+            if ($resolution['source'] === 'estimate') {
+                // Each of the three voltages maps through the curve on its own;
+                // a null min/max (a two-element row) stays null.
+                $bucket['soc'] = [
+                    'avg' => BatterySocEstimator::estimateSocFromVolts($chemistry, $nominalVoltage, $bvAvg),
+                    'min' => BatterySocEstimator::estimateSocFromVolts(
+                        $chemistry,
+                        $nominalVoltage,
+                        self::finiteFloatOrNull($bv['min'] ?? null)
+                    ),
+                    'max' => BatterySocEstimator::estimateSocFromVolts(
+                        $chemistry,
+                        $nominalVoltage,
+                        self::finiteFloatOrNull($bv['max'] ?? null)
+                    ),
+                ];
+            } elseif ($resolution['source'] === 'raw') {
+                // Raw wins: the soc block is the reported bs block as-is.
+                $bucket['soc'] = [
+                    'avg' => $bsAvg,
+                    'min' => self::finiteFloatOrNull($bs['min'] ?? null),
+                    'max' => self::finiteFloatOrNull($bs['max'] ?? null),
+                ];
+            } else {
+                // Fail-closed (configured, no usable average voltage): publish
+                // nothing, but the soc key is still present so the public API
+                // treats this as a configured bucket rather than falling back.
+                $bucket['soc'] = null;
+            }
+            $bucket['soc_source'] = $resolution['source'];
+            $buckets[$i] = $bucket;
+        }
+
+        return $buckets;
+    }
+
+    /**
+     * Coerce the station_power.battery block into the estimator's inputs.
+     *
+     * Mirrors validateStationPowerBatteryBlock() in lib/config.php: known
+     * keys only, strict types. Anything unusable degrades to "missing", so an
+     * incomplete or malformed block degrades to raw passthrough rather than a
+     * guess. capacity_ah rides along for the TTG recompute but the SOC
+     * cross-check does not use it.
+     *
+     * @param array<string,mixed>|null $batteryConfig
+     * @return array{chemistry: string|null, nominal_voltage: int|null, capacity_ah: float|null}
+     */
+    private static function coerceBatteryConfig(?array $batteryConfig): array
+    {
+        $chemistry = isset($batteryConfig['chemistry']) && is_string($batteryConfig['chemistry'])
+            ? $batteryConfig['chemistry']
+            : null;
+        $nominalVoltage = isset($batteryConfig['nominal_voltage']) && is_int($batteryConfig['nominal_voltage'])
+            ? $batteryConfig['nominal_voltage']
+            : null;
+        $capacityAh = self::finiteFloatOrNull($batteryConfig['capacity_ah'] ?? null);
+        if ($capacityAh !== null && $capacityAh <= 0.0) {
+            $capacityAh = null;
+        }
+
+        return [
+            'chemistry' => $chemistry,
+            'nominal_voltage' => $nominalVoltage,
+            'capacity_ah' => $capacityAh,
+        ];
     }
 
     /**
