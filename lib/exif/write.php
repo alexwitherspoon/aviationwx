@@ -13,19 +13,26 @@ require_once __DIR__ . '/png.php';
 require_once __DIR__ . '/webp.php';
 
 /**
- * Read Make, Model, and Orientation from an existing image's EXIF, if present.
+ * Read the fields a stamp carries over from an existing image's EXIF.
  *
- * Used on stamp so these display-relevant and provenance tags survive a block
- * replacement, matching exiftool's preserve-on-overwrite behavior.
+ * Make, Model, and Orientation come from IFD0 and always survive a block
+ * replacement, matching exiftool's preserve-on-overwrite behavior. The
+ * camera's DateTimeOriginal and OffsetTimeOriginal are read too so preserve
+ * mode can keep the camera's own capture time; the caller decides whether to
+ * use them.
  *
  * @param string $path Image path
- * @return array{make: ?string, model: ?string, orientation: ?int}
+ * @return array{make: ?string, model: ?string, orientation: ?int, dateTimeOriginal: ?string, offsetTimeOriginal: ?string}
  */
-function exifNativeReadIfd0Carry(string $path): array
+function exifNativeReadCarry(string $path): array
 {
+    $empty = [
+        'make' => null, 'model' => null, 'orientation' => null,
+        'dateTimeOriginal' => null, 'offsetTimeOriginal' => null,
+    ];
     $bytes = @file_get_contents($path);
     if ($bytes === false) {
-        return ['make' => null, 'model' => null, 'orientation' => null];
+        return $empty;
     }
 
     $tiff = null;
@@ -37,10 +44,11 @@ function exifNativeReadIfd0Carry(string $path): array
         $tiff = exifNativeWebpExtractTiff($bytes);
     }
     if ($tiff === null) {
-        return ['make' => null, 'model' => null, 'orientation' => null];
+        return $empty;
     }
 
-    $ifd0 = (exifNativeParseTiffTags($tiff))['ifd0'] ?? [];
+    $groups = exifNativeParseTiffTags($tiff);
+    $ifd0 = $groups['ifd0'] ?? [];
     $make = isset($ifd0[0x010F]) && is_string($ifd0[0x010F]) ? $ifd0[0x010F] : null;
     $model = isset($ifd0[0x0110]) && is_string($ifd0[0x0110]) ? $ifd0[0x0110] : null;
     $orientation = $ifd0[0x0112] ?? null;
@@ -49,7 +57,16 @@ function exifNativeReadIfd0Carry(string $path): array
     }
     $orientation = is_int($orientation) ? $orientation : null;
 
-    return ['make' => $make, 'model' => $model, 'orientation' => $orientation];
+    // The camera's capture pair lives in the Exif sub-IFD, not IFD0. Carried
+    // verbatim: preserve mode keeps the camera's own local time and offset.
+    $exif = $groups['exif'] ?? [];
+    $dateTimeOriginal = isset($exif[0x9003]) && is_string($exif[0x9003]) ? $exif[0x9003] : null;
+    $offsetTimeOriginal = isset($exif[0x9011]) && is_string($exif[0x9011]) ? $exif[0x9011] : null;
+
+    return [
+        'make' => $make, 'model' => $model, 'orientation' => $orientation,
+        'dateTimeOriginal' => $dateTimeOriginal, 'offsetTimeOriginal' => $offsetTimeOriginal,
+    ];
 }
 
 /**
@@ -153,12 +170,19 @@ function exifNativeContainerDimensions(string $bytes): ?array
  * Make, Model, and Orientation from an existing EXIF are preserved so a block
  * replacement does not change display or provenance behavior.
  *
+ * With $preserveOriginalDateTime, the camera's own DateTimeOriginal is kept as
+ * the audit record of its local clock and GPS is written from the passed UTC
+ * timestamp. OffsetTimeOriginal travels with the camera time when the camera
+ * wrote one; when it wrote a time but no offset, the airport-local offset is
+ * written rather than inventing one.
+ *
  * @param string $path Path to the image to stamp
  * @param int|null $timestamp Canonical capture time; null uses file mtime
  * @param string $timezone IANA timezone for the local DateTimeOriginal
+ * @param bool $preserveOriginalDateTime Keep the camera's DateTimeOriginal instead of rewriting it
  * @return bool True when the stamp was written and verified
  */
-function exifNativeStamp(string $path, ?int $timestamp = null, string $timezone = 'UTC'): bool
+function exifNativeStamp(string $path, ?int $timestamp = null, string $timezone = 'UTC', bool $preserveOriginalDateTime = false): bool
 {
     if (!is_readable($path)) {
         return false;
@@ -175,16 +199,29 @@ function exifNativeStamp(string $path, ?int $timestamp = null, string $timezone 
         return false;
     }
 
-    $carry = exifNativeReadIfd0Carry($path);
+    $carry = exifNativeReadCarry($path);
 
     $bytes = @file_get_contents($path);
     if ($bytes === false) {
         return false;
     }
 
+    // In preserve mode the camera's own capture time is the audit record; GPS
+    // is still written from the passed UTC timestamp below. If the camera wrote
+    // a DateTimeOriginal but no offset, use the airport-local offset rather
+    // than inventing one.
+    $dateTimeOriginal = $local['date_time'];
+    $offsetTimeOriginal = $local['offset'];
+    if ($preserveOriginalDateTime && !empty($carry['dateTimeOriginal'])) {
+        $dateTimeOriginal = $carry['dateTimeOriginal'];
+        if (!empty($carry['offsetTimeOriginal'])) {
+            $offsetTimeOriginal = $carry['offsetTimeOriginal'];
+        }
+    }
+
     $values = [
-        'dt' => $local['date_time'],
-        'offset' => $local['offset'],
+        'dt' => $dateTimeOriginal,
+        'offset' => $offsetTimeOriginal,
         'gpsDate' => gmdate('Y:m:d', $timestamp),
         'gpsTime' => [
             (int) gmdate('H', $timestamp),
@@ -221,7 +258,7 @@ function exifNativeStamp(string $path, ?int $timestamp = null, string $timezone 
         return false;
     }
 
-    return exifNativeWriteAtomically($path, $next) && exifNativeVerifyStamp($path, $local['date_time'], $timestamp);
+    return exifNativeWriteAtomically($path, $next) && exifNativeVerifyStamp($path, $dateTimeOriginal, $timestamp);
 }
 
 /**

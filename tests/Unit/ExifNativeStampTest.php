@@ -126,4 +126,97 @@ class ExifNativeStampTest extends TestCase
         $this->assertNotNull($result['DateTimeOriginal'] ?? null);
         $this->assertSame($mtime, filemtime($dst));
     }
+
+    /**
+     * The rich fixture stands in for camera output: body serial, owner name,
+     * MakerNote, ImageUniqueID, Software, and an IFD1 thumbnail alongside the
+     * Make/Model/Orientation the stamp may carry. The stamp is the one point
+     * where served-image metadata is decided, so everything outside the
+     * allowlist and the stamp-managed set must be gone after stamping.
+     */
+    public function testStamp_RichMetadata_DropsSensitiveTagsAndCarriesAllowlist(): void
+    {
+        $dst = $this->tmpDir . '/rich-drop.jpg';
+        copy($this->fixtureDir . '/rich_metadata.jpg', $dst);
+
+        $this->assertTrue(exifNativeStamp($dst, strtotime('2025-03-04 05:06:07 UTC'), 'UTC'));
+
+        $bytes = file_get_contents($dst);
+        $secrets = [
+            'SN-987654321',
+            'Jane Q. Public',
+            'MAKERNOTE-SECRET-BLOB',
+            'LegacyFirmware 1.2.3',
+            '0123456789ABCDEF0123456789ABCDEF',
+        ];
+        foreach ($secrets as $secret) {
+            $this->assertStringNotContainsString($secret, $bytes, "must not survive the stamp: {$secret}");
+        }
+
+        $result = exifNativeRead($dst);
+        $this->assertSame('AVX Optics', $result['Make'] ?? null);
+        $this->assertSame('Probe Cam 3000', $result['Model'] ?? null);
+        $this->assertSame(6, $result['Orientation'] ?? null);
+        $this->assertSame('2025:03:04 05:06:07', $result['DateTimeOriginal'] ?? null);
+        $this->assertSame('+00:00', $result['OffsetTimeOriginal'] ?? null);
+        $this->assertSame('2025:03:04', $result['GpsDateStamp'] ?? null);
+    }
+
+    /**
+     * Preserve mode keeps the camera's own capture pair: DateTimeOriginal is
+     * the camera's local time, OffsetTimeOriginal the camera's offset. GPS
+     * stays the authoritative UTC and is written from the passed timestamp.
+     * This is the path normalizeExifToUtc Case D relies on.
+     */
+    public function testStamp_PreserveOriginalCapture_KeepsCameraTimePair(): void
+    {
+        $dst = $this->tmpDir . '/rich-preserve.jpg';
+        copy($this->fixtureDir . '/rich_metadata.jpg', $dst);
+
+        $this->assertTrue(exifNativeStamp($dst, strtotime('2025-03-04 05:06:07 UTC'), 'UTC', true));
+
+        $result = exifNativeRead($dst);
+        $this->assertSame('2026:05:04 03:02:01', $result['DateTimeOriginal'] ?? null,
+            'camera local time must survive a preserve stamp');
+        $this->assertSame('+09:00', $result['OffsetTimeOriginal'] ?? null,
+            'the camera offset must travel with the camera time');
+        $this->assertSame('2025:03:04', $result['GpsDateStamp'] ?? null);
+        $this->assertSame([5, 6, 7], array_values(array_map('intval', $result['GpsTimeComponents'] ?? [])));
+
+        // The allowlist still applies in preserve mode.
+        $this->assertStringNotContainsString('SN-987654321', file_get_contents($dst));
+        $this->assertSame('AVX Optics', $result['Make'] ?? null);
+    }
+
+    /**
+     * Structural invariant: the written block may only contain allowlist tags
+     * carried from the camera (Make, Model, Orientation) and tags the stamp
+     * manages itself. Anything else in the block is a leak.
+     */
+    public function testStamp_WrittenBlock_ContainsOnlyAllowlistedAndManagedTags(): void
+    {
+        $allowlist = [0x010F, 0x0110, 0x0112];
+        $managed = [
+            0x010E, 0x013B, 0x8298, 0x0213, 0x8769, 0x8825,
+            0x9000, 0x9101, 0x9003, 0x9011, 0x9286, 0xA001, 0xA002, 0xA003,
+            0x0000, 0x0007, 0x001D,
+        ];
+        $allowed = array_merge($allowlist, $managed);
+
+        $dst = $this->tmpDir . '/rich-structure.jpg';
+        copy($this->fixtureDir . '/rich_metadata.jpg', $dst);
+        $this->assertTrue(exifNativeStamp($dst, strtotime('2025-03-04 05:06:07 UTC'), 'UTC'));
+
+        $tiff = exifNativeJpegExtractTiff(file_get_contents($dst));
+        $this->assertNotNull($tiff);
+        foreach (exifNativeParseTiffTags($tiff) as $group => $entries) {
+            foreach (array_keys($entries) as $tag) {
+                $this->assertContains(
+                    $tag,
+                    $allowed,
+                    'tag 0x' . strtoupper(dechex((int) $tag)) . " outside the allowlist in {$group}"
+                );
+            }
+        }
+    }
 }
