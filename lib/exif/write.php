@@ -28,9 +28,10 @@ if (!defined('EXIF_STAMP_CARRY_ALLOWLIST')) {
 
 /**
  * Tags the stamp manages itself: attribution and YCbCr positioning in
- * IFD0, capture time, user comment, and color info in the Exif sub-IFD,
- * GPS in the GPS IFD, plus the two sub-IFD pointers. The complete set
- * exifNativeBuildTiff writes beyond carried tags (EXIF_STAMP_CARRY_ALLOWLIST).
+ * IFD0, capture time, user comment, color info, Exif version, and pixel
+ * dimensions in the Exif sub-IFD, GPS in the GPS IFD, plus the two sub-IFD
+ * pointers. The complete set exifNativeBuildTiff writes beyond carried tags
+ * (EXIF_STAMP_CARRY_ALLOWLIST).
  */
 if (!defined('EXIF_STAMP_MANAGED_TAGS')) {
     define('EXIF_STAMP_MANAGED_TAGS', [
