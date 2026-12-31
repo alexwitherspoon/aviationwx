@@ -487,6 +487,94 @@ class RunwayFusionReadPathTest extends TestCase
         $this->assertSame(50, $row['width_ft']);
     }
 
+    public function testList_ExpiredArtifact_LivePathHonorsSurfaceOverrideOnConfigPair(): void
+    {
+        // #465 parity: the config change that sets runway_surface also makes
+        // the artifact stale, so the live resolver is what serves right after
+        // an operator files the override. The config-covered pair shows the
+        // override; NASR-only pairs keep their source surface.
+        $airport = $this->goodspeedAirport();
+        $airport['runway_length_ft'] = 2200;
+        $airport['runway_surface'] = 'GRASS';
+        $airport['runways'] = [
+            ['name' => '14/32', 'heading_1' => 140, 'heading_2' => 320],
+        ];
+
+        $this->writeArtifact([
+            '42b' => [
+                'rows' => [
+                    [
+                        'key' => '14/32',
+                        'source' => 'config',
+                        'effective_date' => '2026-10-01',
+                        'is_water' => false,
+                        'closed' => false,
+                        'field_sources' => ['length_ft' => 'config', 'surface' => 'config'],
+                        'nasr' => [
+                            'rwy_id' => '14/32',
+                            'length_ft' => 2120,
+                            'width_ft' => 50,
+                            'surface' => 'ASPH',
+                            'condition' => 'GOOD',
+                            'lights_code' => 'LOW',
+                            'ends' => [
+                                ['end_id' => '14', 'true_alignment' => null],
+                                ['end_id' => '32', 'true_alignment' => null],
+                            ],
+                        ],
+                        'oa' => null,
+                        'config' => [
+                            'rwy_id' => '14/32',
+                            'length_ft' => 2200,
+                            'surface' => 'GRASS',
+                            'ends' => [],
+                        ],
+                    ],
+                ],
+                'segments' => [],
+                'calm_wind' => null,
+            ],
+        ]);
+
+        $fresh = getRunwayDisplayForAirport($airport, '42b');
+        $this->assertIsArray($fresh);
+        $this->assertSame('GRASS', $this->surfaceCodeForPair($fresh, '14/32'));
+
+        // Expire the artifact: the gate fails, the live resolver takes over.
+        $artifact = $this->readArtifact();
+        $artifact['built_at'] = time() - RUNWAY_FUSION_MAX_AGE - 10;
+        file_put_contents(CACHE_RUNWAY_FUSION_FILE, json_encode($artifact));
+        resetRunwayFusionArtifactMemo();
+
+        $stale = getRunwayDisplayForAirport($airport, '42b');
+        $this->assertIsArray($stale);
+        $this->assertSame('GRASS', $this->surfaceCodeForPair($stale, '14/32'));
+        // The override scopes to the config-covered pair only.
+        $this->assertSame('WATER', $this->surfaceCodeForPair($stale, '16W/34W'));
+    }
+
+    public function testList_MissingArtifact_RunwayFactsSurfaceBeatsTopLevelOverride(): void
+    {
+        // #465 parity precedence: a per-pair runway_facts correction is more
+        // specific than the airport-level runway_surface and wins on the live
+        // path, matching the fused path where the formatter resolves facts
+        // before the effective row's surface.
+        $airport = $this->goodspeedAirport();
+        $airport['runway_length_ft'] = 2200;
+        $airport['runway_surface'] = 'GRASS';
+        $airport['runways'] = [
+            ['name' => '14/32'],
+        ];
+        $airport['runway_facts'] = [
+            ['rwy_id' => '14/32', 'surface' => 'ASPH'],
+        ];
+
+        $display = getRunwayDisplayForAirport($airport, '42b');
+
+        $this->assertIsArray($display);
+        $this->assertSame('ASPH', $this->surfaceCodeForPair($display, '14/32'));
+    }
+
     public function testArtifactIsFresh_ConfigShaMismatch_ReturnsFalse(): void
     {
         $realSha = getConfigFileSha256();
@@ -1064,6 +1152,21 @@ class RunwayFusionReadPathTest extends TestCase
     }
 
     // --- Fixtures and helpers ------------------------------------------------
+
+    /**
+     * The formatted surface code for one displayed pair, or null when the
+     * display carries no such row.
+     */
+    private function surfaceCodeForPair(array $display, string $rwyId): ?string
+    {
+        foreach ($display['runways'] as $row) {
+            if (is_array($row) && ($row['rwy_id'] ?? null) === $rwyId) {
+                return $row['surface_code'] ?? null;
+            }
+        }
+
+        return null;
+    }
 
     private function goodspeedAirport(): array
     {
