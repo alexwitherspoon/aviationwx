@@ -7574,6 +7574,24 @@ class ConfigValidationTest extends TestCase
         $this->assertStringContainsString('must contain at most two entries', implode(' ', $result['errors']));
     }
 
+    public function testRunwayEndsRejectsSingleBareEnd(): void
+    {
+        // #465: one end without obstruction data is still an incomplete
+        // description. The fused path replaces the lower source's ends with
+        // the config's, so a one-end override would silently drop the other
+        // end from the display.
+        $config = $this->createMinimalConfig();
+        $config['airports']['kspb']['runway_length_ft'] = 2700;
+        $config['airports']['kspb']['runway_ends'] = [
+            ['end_id' => '17'],
+        ];
+
+        $result = validateAirportsJsonStructure($config);
+
+        $this->assertFalse($result['valid']);
+        $this->assertStringContainsString('must define both ends', implode(' ', $result['errors']));
+    }
+
     public function testRunwayEndsObstructionRequiresTwoEnds(): void
     {
         $config = $this->createMinimalConfig();

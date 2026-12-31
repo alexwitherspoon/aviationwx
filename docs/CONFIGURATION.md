@@ -184,6 +184,8 @@ Optional `runway_ends` supplies per-threshold data (NASR-aligned) when NASR and 
 | `obstruction.slope` | Obstacle clearance slope (e.g. `20` for 20:1) |
 | `obstruction.type` | Optional label (e.g. `TREES`, `HILL`) |
 
+`runway_ends` must define **both ends** of the runway: exactly two `end_id` entries, reciprocal (e.g. `17` and `35`). A one-end or three-end list is a validation error. The description is complete: when present, these ends replace the runway ends NASR and OurAirports publish for the fused display, so an end the operator does not list does not appear. Per-end display attributes `runway_ends` cannot express have their own paths: magnetic heading via `runways[0].heading_1` / `heading_2`, right-hand traffic via the `runway_facts` `ends[]` overrides (see Runway display overrides below).
+
 When `runway_ends` is omitted, the override behaves as before: length and surface only, with no obstruction data. When any end includes usable `obstruction.hgt_ft` and `obstruction.dist_ft`, the full POH obstruction model runs for departures from the reciprocal end and **warning** tier is allowed (not capped at caution).
 
 Wind-based departure-end selection uses `runways[0].heading_1` / `heading_2` when present alongside `runway_ends`.
