@@ -8,6 +8,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../constants.php';
 require_once __DIR__ . '/../logger.php';
 require_once __DIR__ . '/../weather-backoff-headers.php';
+require_once __DIR__ . '/../curl-exec.php';
 require_once __DIR__ . '/circuit-breaker.php';
 require_once __DIR__ . '/rate-limit.php';
 require_once __DIR__ . '/../notam-health.php';
@@ -98,9 +99,11 @@ function notamPerformNmsHttpGet(string $url, string $bearerToken): array
         CURLOPT_HEADERFUNCTION => $headerCollector,
     ]);
 
-    $body = curl_exec($ch);
-    $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $error = curl_error($ch);
+    // Signal-dispatched exec: a cancel lands mid-transfer, not after the response.
+    $result = curlExecWithSignalDispatch($ch);
+    $body = $result['body'];
+    $httpCode = $result['http_code'];
+    $error = $result['error'];
     unset($ch);
 
     return [

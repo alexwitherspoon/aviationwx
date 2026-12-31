@@ -24,6 +24,7 @@ require_once __DIR__ . '/../../weather-backoff-headers.php';
 require_once __DIR__ . '/../../circuit-breaker.php';
 require_once __DIR__ . '/../../upstream-rate-limit.php';
 require_once __DIR__ . '/../../worker-timeout.php';
+require_once __DIR__ . '/../../curl-exec.php';
 require_once __DIR__ . '/../battery-soc.php';
 
 /**
@@ -1038,8 +1039,10 @@ final class VrmStationPowerProvider
                 return circuitBreakerCollectCurlHeaderLine($headers, $line);
             },
         ]);
-        $body = curl_exec($ch);
-        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        // Signal-dispatched exec: a cancel lands mid-transfer, not after the response.
+        $result = curlExecWithSignalDispatch($ch);
+        $body = $result['body'];
+        $code = $result['http_code'];
         if ($body === false) {
             $body = null;
         }
