@@ -739,20 +739,43 @@ class RunwayFusionTest extends TestCase
         $this->assertSame('WATER', $effective['surface']);
         $this->assertSame('GOOD', $effective['condition']);
         $this->assertSame($lowerRow['ends'], $effective['ends']);
+    }
 
-        // An explicit surface and operator per-end data win over the lower row.
-        $effective = runwayFusionEffectiveSourceRow(
-            [
-                'rwy_id' => '16W/34W',
-                'length_ft' => 4400,
-                'surface' => 'ASPH',
-                'ends' => [['end_id' => '16W', 'displaced_thr_len' => 200]],
-            ],
-            $lowerRow,
-            'GRASS'
-        );
+    public function testEffectiveSourceRow_ExplicitSurfaceWinsOverLowerRow(): void
+    {
+        $configRow = ['rwy_id' => '16W/34W', 'length_ft' => 4400, 'surface' => 'ASPH', 'ends' => []];
+        $lowerRow = ['rwy_id' => '16W/34W', 'surface' => 'WATER', 'ends' => []];
+
+        $effective = runwayFusionEffectiveSourceRow($configRow, $lowerRow, 'GRASS');
         $this->assertSame('GRASS', $effective['surface']);
-        $this->assertSame([['end_id' => '16W', 'displaced_thr_len' => 200]], $effective['ends']);
+    }
+
+    public function testEffectiveSourceRow_ConfigEndsReplaceLowerSourceEnds(): void
+    {
+        // #465: config ends replace the lower source's ends wholesale, and
+        // validation requires exactly two, so the operator's description is
+        // complete and no published end disappears. The source per-end fields
+        // the config parser does not carry are superseded on replaced ends.
+        $configRow = [
+            'rwy_id' => '16W/34W',
+            'length_ft' => 4400,
+            'surface' => 'ASPH',
+            'ends' => [
+                ['end_id' => '16W', 'displaced_thr_len' => 200],
+                ['end_id' => '34W'],
+            ],
+        ];
+        $lowerRow = [
+            'rwy_id' => '16W/34W',
+            'ends' => [
+                ['end_id' => '16W', 'heading_mag' => 163, 'right_hand_traffic' => true],
+                ['end_id' => '34W', 'heading_mag' => 343, 'right_hand_traffic' => false],
+            ],
+        ];
+
+        $effective = runwayFusionEffectiveSourceRow($configRow, $lowerRow, null);
+        $this->assertCount(2, $effective['ends']);
+        $this->assertSame($configRow['ends'], $effective['ends']);
     }
 
     public function testEffectiveSourceRow_OperatorHeadingsMapOntoLowerEnds(): void
