@@ -327,6 +327,25 @@ final class BatterySocEstimatorTest extends TestCase
     }
 
     /**
+     * The other side of the threshold. 12V/100Ah puts C/20 at 60W, so +50W
+     * is below it: the gate treats the reading as resting and the upward
+     * correction fires. This is the charge-tail and float regime, where a
+     * drifted-low monitor near full is exactly what the correction is for.
+     * A small charger sitting in absorption below full reads as full at
+     * this boundary; the coarseness is deliberate. The paired test pins
+     * the side that blocks.
+     */
+    public function testChargeBelowFlowThresholdIsTreatedAsResting(): void
+    {
+        $result = BatterySocEstimator::resolve('lead', 12, 100.0, 80.0, 14.4, 50.0);
+
+        $this->assertTrue($result['overridden'], 'below C/20 the gate treats the bank as resting, so the upward correction fires');
+        $this->assertSame('estimate', $result['source']);
+        $this->assertEqualsWithDelta(100.0, $result['resolved'], 0.5);
+        $this->assertSame(80.0, $result['reported']);
+    }
+
+    /**
      * No capacity_ah: the gate falls back to a coarse fixed watt threshold.
      * 50W is above it, so current counts as flowing and the upward override is
      * blocked even without a C-rate to scale by. The estimator keeps working
