@@ -554,6 +554,10 @@ function exifNativeEntry(int $tag, int $type, int $count, int|string $value): st
 /**
  * Replace or insert an Exif APP1 segment in a JPEG.
  *
+ * Any Exif APP1 beyond the first is dropped, not kept: the stamped JPEG
+ * carries exactly one EXIF block, or a foreign block rides along beside
+ * the compliant one and the allowlist has a hole.
+ *
  * @param string $bytes JPEG bytes
  * @param string $exifPayload 'Exif\0\0' + TIFF
  * @return string|null New JPEG bytes, or null on structural error
@@ -573,17 +577,20 @@ function exifNativeSpliceJpeg(string $bytes, string $exifPayload): ?string
     }
 
     $pos = 2;
+    $out = substr($bytes, 0, 2); // SOI; segments accumulate after it.
+    $replaced = false;
     while ($pos + 4 <= $length) {
         $marker = (ord($bytes[$pos]) << 8) | ord($bytes[$pos + 1]);
         if (($marker & 0xFF00) !== 0xFF00) {
             return null;
         }
         if ($marker === 0xFFD8 || ($marker >= 0xFFD0 && $marker <= 0xFFD7) || $marker === 0xFF01) {
+            $out .= substr($bytes, $pos, 2);
             $pos += 2;
             continue;
         }
         if ($marker === 0xFFDA) {
-            break; // Start of scan; insert before it.
+            break; // Start of scan; everything from here on is kept as-is.
         }
         $segLen = (ord($bytes[$pos + 2]) << 8) | ord($bytes[$pos + 3]);
         if ($segLen < 2 || $pos + 2 + $segLen > $length) {
@@ -591,12 +598,19 @@ function exifNativeSpliceJpeg(string $bytes, string $exifPayload): ?string
         }
         $data = substr($bytes, $pos + 4, $segLen - 2);
         if ($marker === 0xFFE1 && substr($data, 0, 6) === "Exif\x00\x00") {
-            // Replace in place.
-            return substr($bytes, 0, $pos)
-                . exifNativeJpegExifSegment($exifPayload)
-                . substr($bytes, $pos + 2 + $segLen);
+            if (!$replaced) {
+                $out .= exifNativeJpegExifSegment($exifPayload);
+                $replaced = true;
+            }
+            // Later Exif APP1 segments are dropped entirely.
+        } else {
+            $out .= substr($bytes, $pos, 2 + $segLen);
         }
         $pos += 2 + $segLen;
+    }
+
+    if ($replaced) {
+        return $out . substr($bytes, $pos);
     }
 
     // No Exif APP1: insert after the first APP0 (JFIF), else right after SOI.
@@ -626,6 +640,10 @@ function exifNativeJpegExifSegment(string $exifPayload): string
 /**
  * Replace or insert an eXIf chunk in a PNG.
  *
+ * Any eXIf chunk beyond the first is dropped, not kept: the stamped PNG
+ * carries exactly one EXIF block, or a foreign block rides along beside
+ * the compliant one and the allowlist has a hole.
+ *
  * @param string $bytes PNG bytes
  * @param string $exifPayload 'Exif\0\0' + TIFF
  * @return string|null New PNG bytes, or null on structural error
@@ -644,6 +662,8 @@ function exifNativeSplicePng(string $bytes, string $exifPayload): ?string
 
     $pos = 8;
     $length = strlen($bytes);
+    $out = ''; // Chunks to keep, in order, after the signature.
+    $replaced = false;
     while ($pos + 8 <= $length) {
         $chunkLen = exifNativeBeUint32($bytes, $pos);
         $type = substr($bytes, $pos + 4, 4);
@@ -653,11 +673,19 @@ function exifNativeSplicePng(string $bytes, string $exifPayload): ?string
             return null;
         }
         if ($type === 'eXIf') {
-            return substr($bytes, 0, $pos)
-                . exifNativePngExifChunk($exifPayload)
-                . substr($bytes, $dataEnd + 4);
+            if (!$replaced) {
+                $out .= exifNativePngExifChunk($exifPayload);
+                $replaced = true;
+            }
+            // Later eXIf chunks are dropped entirely.
+        } else {
+            $out .= substr($bytes, $pos, $dataEnd + 4 - $pos);
         }
         $pos = $dataEnd + 4;
+    }
+
+    if ($replaced) {
+        return substr($bytes, 0, 8) . $out;
     }
 
     // No eXIf: insert after IHDR, the first chunk.
@@ -680,6 +708,10 @@ function exifNativePngExifChunk(string $exifPayload): string
 /**
  * Replace or insert an EXIF chunk in a WebP RIFF container.
  *
+ * Every existing EXIF chunk is dropped, duplicates included: the stamped
+ * WebP carries exactly one EXIF block, or a foreign block rides along
+ * beside the compliant one and the allowlist has a hole.
+ *
  * @param string $bytes WebP bytes
  * @param string $exifPayload 'Exif\0\0' + TIFF
  * @return string|null New WebP bytes, or null on structural error
@@ -695,13 +727,12 @@ function exifNativeSpliceWebp(string $bytes, string $exifPayload): ?string
         $exifPayload = substr($exifPayload, 6);
     }
 
-    // Remove the existing EXIF chunk first, then rebuild: ensure a VP8X chunk
+    // Strip every existing EXIF chunk first, then rebuild: ensure a VP8X chunk
     // with the EXIF flag leads, and append the new EXIF chunk after the image.
-    // Rebuilding from the EXIF-stripped base keeps all offsets valid no matter
-    // where the original EXIF chunk sat.
+    // Rebuilding from the stripped base keeps all offsets valid no matter
+    // where the original chunks sat.
     $length = strlen($bytes);
-    $revStart = -1;
-    $revEnd = -1;
+    $base = substr($bytes, 0, 12); // RIFF header; the chunks follow.
     $pos = 12;
     while ($pos + 8 <= $length) {
         $fourcc = substr($bytes, $pos, 4);
@@ -711,17 +742,13 @@ function exifNativeSpliceWebp(string $bytes, string $exifPayload): ?string
         if ($dataEnd > $length) {
             return null;
         }
-        if ($fourcc === 'EXIF') {
-            $revStart = $pos;
-            $revEnd = $dataEnd + ($chunkLen % 2);
-            break; // only replace the first EXIF chunk
+        if ($fourcc !== 'EXIF') {
+            $base .= substr($bytes, $pos, $dataEnd + ($chunkLen % 2) - $pos);
         }
-        $pos = $dataStart + $chunkLen + ($chunkLen % 2);
+        // Every EXIF chunk is dropped here; the fresh one is appended after
+        // the image below.
+        $pos = $dataEnd + ($chunkLen % 2);
     }
-
-    $base = $revStart >= 0
-        ? substr($bytes, 0, $revStart) . substr($bytes, $revEnd)
-        : $bytes;
 
     // Re-scan the base for VP8X and the first image chunk; offsets are fresh
     // after the removal above.

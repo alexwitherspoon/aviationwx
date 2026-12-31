@@ -260,6 +260,121 @@ class ExifNativeStampTest extends TestCase
     }
 
     /**
+     * A JPEG carrying two Exif APP1 segments: a sacrificial block the stamp
+     * replaces, then a foreign Software block. The splice must drop the
+     * second block, not just replace the first, or a foreign block rides
+     * along beside the compliant one and the allowlist has a hole.
+     */
+    public function testStamp_JpegDuplicateExifSegments_DropsAllButOne(): void
+    {
+        $dst = $this->tmpDir . '/two-segments.jpg';
+        file_put_contents($dst, $this->buildTwoSegmentJpeg());
+        $ts = strtotime('2026-05-04 05:06:07 UTC');
+
+        $this->assertSame(
+            2,
+            $this->countJpegExifSegments(file_get_contents($dst)),
+            'crafted input must carry two Exif APP1 segments'
+        );
+
+        $this->assertTrue(exifNativeStamp($dst, $ts, 'UTC'));
+
+        $out = file_get_contents($dst);
+        $this->assertStringNotContainsString(
+            'EVIL-CAM-FIRMWARE',
+            $out,
+            'the second block must not survive the stamp'
+        );
+        $this->assertSame(
+            1,
+            $this->countJpegExifSegments($out),
+            'a stamped JPEG carries exactly one Exif APP1'
+        );
+
+        $result = exifNativeRead($dst);
+        $this->assertSame('2026:05:04 05:06:07', $result['DateTimeOriginal'] ?? null);
+    }
+
+    /**
+     * A PNG carrying two eXIf chunks: a sacrificial block the stamp replaces,
+     * then a foreign Software block. Same invariant as the JPEG case: the
+     * stamped file carries exactly one EXIF block.
+     */
+    public function testStamp_PngDuplicateExifChunks_DropsAllButOne(): void
+    {
+        $dst = $this->tmpDir . '/two-exif.png';
+        file_put_contents($dst, $this->buildTwoExifPng());
+        $ts = strtotime('2026-05-04 05:06:07 UTC');
+
+        $this->assertSame(
+            2,
+            $this->countPngExifChunks(file_get_contents($dst)),
+            'crafted input must carry two eXIf chunks'
+        );
+
+        $this->assertTrue(exifNativeStamp($dst, $ts, 'UTC'));
+
+        $out = file_get_contents($dst);
+        $this->assertStringNotContainsString(
+            'EVIL-CAM-FIRMWARE',
+            $out,
+            'the second block must not survive the stamp'
+        );
+        $this->assertStringNotContainsString(
+            'SACRIFICIAL-CHUNK',
+            $out,
+            'the replaced block must not survive the stamp'
+        );
+        $this->assertSame(
+            1,
+            $this->countPngExifChunks($out),
+            'a stamped PNG carries exactly one eXIf chunk'
+        );
+
+        $result = exifNativeRead($dst);
+        $this->assertSame('2026:05:04 05:06:07', $result['DateTimeOriginal'] ?? null);
+    }
+
+    /**
+     * A WebP carrying three EXIF chunks: a sacrificial block, a decoy block
+     * holding exactly the capture time and GPS a stamp writes, and a foreign
+     * Software block. The decoy shows why verification alone cannot close
+     * this: in the broken state a reader parses the decoy, it passes, and the
+     * foreign block rides along. The splice must strip every stale block.
+     */
+    public function testStamp_WebpDuplicateExifChunks_DropsAllButOne(): void
+    {
+        $dst = $this->tmpDir . '/three-exif.webp';
+        file_put_contents($dst, $this->buildThreeExifWebp());
+        $ts = strtotime('2026-05-04 05:06:07 UTC');
+
+        $this->assertSame(
+            3,
+            $this->countWebpExifChunks(file_get_contents($dst)),
+            'crafted input must carry three EXIF chunks'
+        );
+
+        $this->assertTrue(exifNativeStamp($dst, $ts, 'UTC'));
+
+        $out = file_get_contents($dst);
+        foreach (['SACRIFICIAL-CHUNK', 'DECOY-BLOCK', 'EVIL-CAM-FIRMWARE'] as $stale) {
+            $this->assertStringNotContainsString(
+                $stale,
+                $out,
+                "no stale EXIF block may survive the stamp: {$stale}"
+            );
+        }
+        $this->assertSame(
+            1,
+            $this->countWebpExifChunks($out),
+            'a stamped WebP carries exactly one EXIF chunk'
+        );
+
+        $result = exifNativeRead($dst);
+        $this->assertSame('2026:05:04 05:06:07', $result['DateTimeOriginal'] ?? null);
+    }
+
+    /**
      * A JPEG whose EXIF block carries the capture time and GPS the verify
      * checks for, plus a foreign Software tag. Little-endian TIFF: header(8)
      * + IFD0(42) + Exif IFD(18) + GPS IFD(42), then out-of-line blobs.
@@ -377,5 +492,195 @@ class ExifNativeStampTest extends TestCase
         $payload = "Exif\x00\x00" . $tiff;
         $app1 = "\xFF\xE1" . pack('n', strlen($payload) + 2) . $payload;
         return substr($jpeg, 0, 2) . $app1 . substr($jpeg, 2);
+    }
+
+    /**
+     * A JPEG with two Exif APP1 segments between SOI and the rest of the
+     * frame: a sacrificial block the stamp replaces, then a foreign Software
+     * block that must not survive.
+     */
+    private function buildTwoSegmentJpeg(): string
+    {
+        $frame = imagecreatetruecolor(8, 8);
+        ob_start();
+        imagejpeg($frame, null, 85);
+        $jpeg = (string) ob_get_clean();
+        imagedestroy($frame);
+
+        return substr($jpeg, 0, 2)
+            . $this->jpegExifSegment($this->buildOrientationTiff())
+            . $this->jpegExifSegment($this->buildForeignSoftwareTiff('EVIL-CAM-FIRMWARE'))
+            . substr($jpeg, 2);
+    }
+
+    /**
+     * An APP1 Exif segment wrapping a TIFF block.
+     */
+    private function jpegExifSegment(string $tiff): string
+    {
+        $payload = "Exif\x00\x00" . $tiff;
+        return "\xFF\xE1" . pack('n', strlen($payload) + 2) . $payload;
+    }
+
+    /**
+     * A minimal PNG: signature, IHDR for an 8x8 truecolor image, two eXIf
+     * chunks (sacrificial then foreign), IEND.
+     */
+    private function buildTwoExifPng(): string
+    {
+        $ihdrData = pack('N', 8) . pack('N', 8) . chr(8) . chr(2) . chr(0) . chr(0) . chr(0);
+        return "\x89PNG\r\n\x1a\n"
+            . $this->pngChunk('IHDR', $ihdrData)
+            . $this->pngChunk('eXIf', $this->buildForeignSoftwareTiff('SACRIFICIAL-CHUNK'))
+            . $this->pngChunk('eXIf', $this->buildForeignSoftwareTiff('EVIL-CAM-FIRMWARE'))
+            . $this->pngChunk('IEND', '');
+    }
+
+    /**
+     * A PNG chunk: length, type, data, CRC over type and data.
+     */
+    private function pngChunk(string $type, string $data): string
+    {
+        return pack('N', strlen($data)) . $type . $data . pack('N', crc32($type . $data));
+    }
+
+    /**
+     * A WebP with three EXIF chunks: a sacrificial block, a decoy block
+     * carrying exactly the capture time and GPS a stamp writes, and a foreign
+     * Software block. VP8X leads with the EXIF flag set; the image chunk is a
+     * minimal stand-in.
+     */
+    private function buildThreeExifWebp(): string
+    {
+        $vp8x = 'VP8X' . pack('V', 10) . chr(0x08) . "\x00\x00\x00"
+            . chr(7) . chr(0) . chr(0)
+            . chr(7) . chr(0) . chr(0);
+        $vp8 = 'VP8 ' . pack('V', 10) . "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+
+        $decoy = exifNativeBuildTiff([
+            'dt' => '2026:05:04 05:06:07',
+            'offset' => '+00:00',
+            'gpsDate' => '2026:05:04',
+            'gpsTime' => [5, 6, 7],
+            'imageDescription' => 'DECOY-BLOCK',
+            'artist' => 'DECOY-BLOCK',
+            'copyright' => 'DECOY-BLOCK',
+            'userComment' => 'DECOY-BLOCK',
+        ]);
+
+        $body = $vp8x
+            . $this->webpExifChunk($this->buildForeignSoftwareTiff('SACRIFICIAL-CHUNK'))
+            . $this->webpExifChunk($decoy)
+            . $this->webpExifChunk($this->buildForeignSoftwareTiff('EVIL-CAM-FIRMWARE'))
+            . $vp8;
+
+        // RIFF size covers everything after the size field: 'WEBP' plus body.
+        return 'RIFF' . pack('V', strlen($body) + 4) . 'WEBP' . $body;
+    }
+
+    /**
+     * A WebP EXIF chunk: fourcc, size, TIFF data, even padding.
+     */
+    private function webpExifChunk(string $tiff): string
+    {
+        $pad = strlen($tiff) % 2 === 0 ? '' : "\x00";
+        return 'EXIF' . pack('V', strlen($tiff)) . $tiff . $pad;
+    }
+
+    /**
+     * Little-endian TIFF, IFD0 with Orientation = 1 (inline SHORT). A minimal
+     * valid block that parses without out-of-line data.
+     */
+    private function buildOrientationTiff(): string
+    {
+        $ifd0 = pack('v', 1);
+        $ifd0 .= pack('v', 0x0112) . pack('v', 3) . pack('V', 1) . pack('v', 1) . pack('v', 0);
+        $ifd0 .= pack('V', 0);
+        return 'II' . pack('v', 42) . pack('V', 8) . $ifd0;
+    }
+
+    /**
+     * Little-endian TIFF, IFD0 with a single foreign Software tag (0x0131):
+     * header(8) + IFD0(18) = 26, then the out-of-line value.
+     */
+    private function buildForeignSoftwareTiff(string $software): string
+    {
+        $sw = $software . "\x00";
+        $swOff = 26; // header(8) + IFD0(2 + 12 + 4) = 26
+        $ifd0 = pack('v', 1);
+        $ifd0 .= pack('v', 0x0131) . pack('v', 2) . pack('V', strlen($sw)) . pack('V', $swOff);
+        $ifd0 .= pack('V', 0);
+        $tiff = 'II' . pack('v', 42) . pack('V', 8) . $ifd0;
+        return str_pad($tiff, $swOff, "\x00") . $sw;
+    }
+
+    /**
+     * Count Exif APP1 segments in a JPEG, walking the segment chain up to
+     * scan data the way a reader does.
+     */
+    private function countJpegExifSegments(string $bytes): int
+    {
+        $count = 0;
+        $pos = 2;
+        $length = strlen($bytes);
+        while ($pos + 4 <= $length) {
+            $marker = (ord($bytes[$pos]) << 8) | ord($bytes[$pos + 1]);
+            if (($marker & 0xFF00) !== 0xFF00) {
+                break;
+            }
+            if ($marker === 0xFFDA) {
+                break;
+            }
+            if ($marker === 0xFFD8 || $marker === 0xFF01 || ($marker >= 0xFFD0 && $marker <= 0xFFD7)) {
+                $pos += 2;
+                continue;
+            }
+            $segLen = (ord($bytes[$pos + 2]) << 8) | ord($bytes[$pos + 3]);
+            if ($segLen < 2 || $pos + 2 + $segLen > $length) {
+                break;
+            }
+            if ($marker === 0xFFE1 && substr($bytes, $pos + 4, 6) === "Exif\x00\x00") {
+                $count++;
+            }
+            $pos += 2 + $segLen;
+        }
+        return $count;
+    }
+
+    /**
+     * Count eXIf chunks in a PNG.
+     */
+    private function countPngExifChunks(string $bytes): int
+    {
+        $count = 0;
+        $pos = 8;
+        $length = strlen($bytes);
+        while ($pos + 8 <= $length) {
+            $chunkLen = unpack('N', substr($bytes, $pos, 4))[1];
+            if (substr($bytes, $pos + 4, 4) === 'eXIf') {
+                $count++;
+            }
+            $pos += 12 + $chunkLen;
+        }
+        return $count;
+    }
+
+    /**
+     * Count EXIF chunks in a WebP RIFF container.
+     */
+    private function countWebpExifChunks(string $bytes): int
+    {
+        $count = 0;
+        $pos = 12;
+        $length = strlen($bytes);
+        while ($pos + 8 <= $length) {
+            $fourcc = substr($bytes, $pos, 4);
+            $chunkLen = unpack('V', substr($bytes, $pos + 4, 4))[1];
+            if ($fourcc === 'EXIF') {
+                $count++;
+            }
+            $pos += 8 + $chunkLen + ($chunkLen % 2);
+        }
+        return $count;
     }
 }
