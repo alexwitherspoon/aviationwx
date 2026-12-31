@@ -3,14 +3,42 @@
 /**
  * Self-contained EXIF stamp writer.
  *
- * Builds a little-endian EXIF block with the nine tags the pipeline writes,
- * splices it into JPEG, PNG, or WebP, writes atomically, restores mtime, and
- * verifies by reading back. XMP is deliberately not written (EXIF-only policy).
+ * Builds a little-endian EXIF block carrying only what the allowlist
+ * permits: the managed metadata the pipeline writes, plus Make, Model, and
+ * Orientation from the camera. Splices it into JPEG, PNG, or WebP, writes
+ * atomically, restores mtime, and verifies by reading back. XMP is
+ * deliberately not written (EXIF-only policy).
  */
 
 require_once __DIR__ . '/jpeg.php';
 require_once __DIR__ . '/png.php';
 require_once __DIR__ . '/webp.php';
+
+/**
+ * Tags a stamp may carry over from the camera's original EXIF block.
+ *
+ * The allowlist is judged by what a downstream analyst would reasonably use
+ * in aggregate, not by this service's runtime needs: Make, Model, and
+ * Orientation. Everything else is dropped: thumbnails, MakerNotes, serials,
+ * owner names, Software, HostComputer, lens and exposure data.
+ */
+if (!defined('EXIF_STAMP_CARRY_ALLOWLIST')) {
+    define('EXIF_STAMP_CARRY_ALLOWLIST', [0x010F, 0x0110, 0x0112]);
+}
+
+/**
+ * Tags the stamp manages itself: attribution and YCbCr positioning in
+ * IFD0, capture time, user comment, and color info in the Exif sub-IFD,
+ * GPS in the GPS IFD, plus the two sub-IFD pointers. The complete set
+ * exifNativeBuildTiff writes beyond carried tags (EXIF_STAMP_CARRY_ALLOWLIST).
+ */
+if (!defined('EXIF_STAMP_MANAGED_TAGS')) {
+    define('EXIF_STAMP_MANAGED_TAGS', [
+        0x010E, 0x013B, 0x8298, 0x0213, 0x8769, 0x8825,
+        0x9000, 0x9101, 0x9003, 0x9011, 0x9286, 0xA001, 0xA002, 0xA003,
+        0x0000, 0x0007, 0x001D,
+    ]);
+}
 
 /**
  * Read the fields a stamp carries over from an existing image's EXIF.
@@ -970,7 +998,65 @@ function exifNativeWriteAtomically(string $path, string $content): bool
 }
 
 /**
- * Read back a stamped file and confirm the capture time and GPS wrote.
+ * Confirm the written EXIF block carries only allowlisted and managed tags.
+ *
+ * The stamp builds a fresh block, so a foreign tag here means a splicing
+ * mistake or a writer regression, not camera data. Fails closed: an
+ * unreadable file, an unsupported container, a missing or unparseable block,
+ * a sub-IFD pointer outside IFD0, or any tag outside the allowlist all
+ * return false.
+ *
+ * @param string $path Image path
+ * @return bool
+ */
+function exifNativeVerifyBlockAllowlist(string $path): bool
+{
+    $bytes = @file_get_contents($path);
+    if ($bytes === false) {
+        return false;
+    }
+
+    $tiff = null;
+    if (substr($bytes, 0, 2) === "\xFF\xD8") {
+        $tiff = exifNativeJpegExtractTiff($bytes);
+    } elseif (substr($bytes, 0, 8) === "\x89PNG\r\n\x1a\n") {
+        $tiff = exifNativePngExtractTiff($bytes);
+    } elseif (substr($bytes, 0, 4) === 'RIFF' && substr($bytes, 8, 4) === 'WEBP') {
+        $tiff = exifNativeWebpExtractTiff($bytes);
+    }
+    if ($tiff === null) {
+        return false;
+    }
+
+    $groups = exifNativeParseTiffTags($tiff);
+    if (empty($groups['ifd0'])) {
+        return false; // No IFD0 or unparseable: the block cannot be confirmed.
+    }
+
+    $allowed = array_merge(EXIF_STAMP_CARRY_ALLOWLIST, EXIF_STAMP_MANAGED_TAGS);
+    foreach ($groups as $group => $entries) {
+        foreach (array_keys($entries) as $tag) {
+            $tag = (int) $tag;
+            // Sub-IFD pointers are only meaningful in IFD0. A 0x8769 or
+            // 0x8825 anywhere else aims at an IFD the parser never reads,
+            // which is how a foreign tag hides from the key check.
+            if ($group !== 'ifd0' && ($tag === 0x8769 || $tag === 0x8825)) {
+                return false;
+            }
+            if (!in_array($tag, $allowed, true)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/**
+ * Read back a stamped file and confirm the capture time and GPS wrote, and
+ * that the written block stays inside the allowlist.
+ *
+ * Fails closed on every leg: unreadable or unparseable file, wrong values,
+ * a missing GPS block, or any tag outside the allowlist.
  */
 function exifNativeVerifyStamp(string $path, string $expectedLocale, int $expectedUtc): bool
 {
@@ -982,6 +1068,9 @@ function exifNativeVerifyStamp(string $path, string $expectedLocale, int $expect
         return false;
     }
     if (!isset($result['GpsDateStamp'], $result['GpsTimeComponents'])) {
+        return false;
+    }
+    if (!exifNativeVerifyBlockAllowlist($path)) {
         return false;
     }
     return exifNativeGpsUtcTimestamp($result['GpsDateStamp'], $result['GpsTimeComponents']) === $expectedUtc;
