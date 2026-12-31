@@ -13,7 +13,8 @@
  *
  * Callers: the weather refresh (scripts/fetch-weather.php), the webcam
  * acquisition paths in lib/webcam-acquisition.php, the NOTAM NMS GET in
- * lib/notam/http.php, and the VRM station-power GET in
+ * lib/notam/http.php, the NOTAM bearer-token fetch in lib/notam/auth.php,
+ * and the VRM station-power GET in
  * lib/station-power/provider/VrmStationPowerProvider.php.
  */
 
