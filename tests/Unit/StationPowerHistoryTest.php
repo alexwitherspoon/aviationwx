@@ -298,32 +298,26 @@ class StationPowerHistoryTest extends TestCase
      */
     public function testUpsertStationPowerHistory_ExceedsCap_KeepsNewest(): void
     {
-        // Retention must outlive the bucket span or pruning empties the ring
-        // before the cap applies: 1501 buckets at 900s span ~15.6 days.
-        $this->createTestConfig([
-            'config' => [
-                'public_api' => [
-                    'enabled' => true,
-                    'station_power_history_retention_hours' => 400
-                ]
-            ],
-            'airports' => []
-        ]);
-
-        $grid = (int) (floor(time() / 900) * 900);
+        // The cap is count-based: buckets only need to fit inside the retention
+        // window for pruning to leave them all and the cap to do the trimming.
+        // 1-second spacing (not the provider's 15-minute grid) packs 1501
+        // buckets into ~25 minutes, inside the 24h default retention. A
+        // grid-aligned 1501-bucket span (~15.6 days) would need retention above
+        // the 48h fetch window, which config validation now rejects.
+        $now = time();
         $buckets = [];
-        $oldest = $grid - (1500 * 900);
+        $oldest = $now - 1500;
         for ($i = 0; $i <= 1500; $i++) {
-            $buckets[] = $this->makeBucket($grid - ($i * 900));
+            $buckets[] = $this->makeBucket($now - $i);
         }
-        // $buckets holds 1501 entries: $grid (newest) down to $oldest.
+        // $buckets holds 1501 entries: $now (newest) down to $oldest.
 
         $result = upsertStationPowerHistory($this->testAirportId, 'vrm', $buckets);
         $this->assertTrue($result);
 
         $history = loadStationPowerHistory($this->testAirportId);
         $this->assertCount(STATION_POWER_HISTORY_MAX_BUCKETS, $history['buckets'], 'Cap must trim to 1500');
-        $this->assertArrayHasKey((string) $grid, $history['buckets'], 'Newest bucket must survive');
+        $this->assertArrayHasKey((string) $now, $history['buckets'], 'Newest bucket must survive');
         $this->assertArrayNotHasKey((string) $oldest, $history['buckets'], 'Oldest bucket must be dropped');
     }
 

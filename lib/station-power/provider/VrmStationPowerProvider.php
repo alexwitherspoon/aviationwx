@@ -24,6 +24,7 @@ require_once __DIR__ . '/../../weather-backoff-headers.php';
 require_once __DIR__ . '/../../circuit-breaker.php';
 require_once __DIR__ . '/../../upstream-rate-limit.php';
 require_once __DIR__ . '/../../worker-timeout.php';
+require_once __DIR__ . '/../battery-soc.php';
 
 /**
  * Thrown when a local skip decision stops the stats fetch before any request
@@ -193,12 +194,17 @@ final class VrmStationPowerProvider
      *
      * @param array<string,mixed> $vrmConfig Keys: installation_id (int), access_token (string)
      * @param string|null $airportTimezone PHP timezone id for local-calendar-day energy (e.g. America/Boise); UTC if null/invalid
+     * @param array<string,mixed>|null $batteryConfig station_power.battery block (chemistry, nominal_voltage, capacity_ah); null passes raw SOC through
      * @return array<string,mixed>|null
      * @throws StationPowerVrmThrottledException propagates from fetchWithHistory on a local rate-limit throttle
      */
-    public static function fetchCanonical(array $vrmConfig, ?string $airportTimezone = null): ?array
+    public static function fetchCanonical(
+        array $vrmConfig,
+        ?string $airportTimezone = null,
+        ?array $batteryConfig = null
+    ): ?array
     {
-        $result = self::fetchWithHistory($vrmConfig, $airportTimezone);
+        $result = self::fetchWithHistory($vrmConfig, $airportTimezone, $batteryConfig);
         return $result === null ? null : $result['canonical'];
     }
 
@@ -218,10 +224,15 @@ final class VrmStationPowerProvider
      *
      * @param array<string,mixed> $vrmConfig Keys: installation_id (int), access_token (string)
      * @param string|null $airportTimezone PHP timezone id for local-calendar-day energy (e.g. America/Boise); UTC if null/invalid
+     * @param array<string,mixed>|null $batteryConfig station_power.battery block (chemistry, nominal_voltage, capacity_ah); null passes raw SOC through
      * @return array{canonical: array<string,mixed>, history_buckets: array<int,array<string,mixed>>, installation_id: int}|null
      * @throws StationPowerVrmThrottledException when the credential breaker is open or the shared rate-limit bucket stays empty within budget
      */
-    public static function fetchWithHistory(array $vrmConfig, ?string $airportTimezone = null): ?array
+    public static function fetchWithHistory(
+        array $vrmConfig,
+        ?string $airportTimezone = null,
+        ?array $batteryConfig = null
+    ): ?array
     {
         $id = isset($vrmConfig['installation_id']) ? (int) $vrmConfig['installation_id'] : 0;
         $token = isset($vrmConfig['access_token']) && is_string($vrmConfig['access_token'])
@@ -379,17 +390,263 @@ final class VrmStationPowerProvider
                 : null;
         }
 
+        // SOC resolution runs last: every merge above (diagnostics, hourly,
+        // daily energy, TTG normalization) can move the numbers it decides
+        // on, and the caches must store the resolved values, not raw ones.
+        // Battery power (VRM bp) rides the same stats response as the SOC and
+        // voltage; the last row is the freshest shunt reading, and it gates the
+        // current-aware override. A site without a shunt reports no bp, which
+        // degrades to the coarse cross-check.
+        $batteryPowerWatts = self::lastRowPrimaryValue(
+            isset($statsJson['records']) && is_array($statsJson['records'])
+                ? ($statsJson['records']['bp'] ?? null)
+                : null
+        );
+        $merged = self::applyBatterySocResolution($merged, $batteryConfig, $batteryPowerWatts);
+
         $statsRecords = isset($statsJson['records']) && is_array($statsJson['records'])
             ? $statsJson['records']
             : [];
 
         self::recordVrmCredentialSuccess($token, $startGeneration);
 
+        $historyBuckets = self::normalizeHistoryBuckets($statsRecords, $start, $end);
+
         return [
             'canonical' => $merged,
-            'history_buckets' => self::normalizeHistoryBuckets($statsRecords, $start, $end),
+            'history_buckets' => self::resolveBatterySocInBuckets($historyBuckets, $batteryConfig),
             'installation_id' => $id,
         ];
+    }
+
+    // ------------------------------------------------------------------
+    // Battery SOC resolution
+    // ------------------------------------------------------------------
+
+    /**
+     * Resolve the SOC to publish and keep the raw reading for diagnostics.
+     *
+     * Runs at the tail of fetchWithHistory, after every merge, so the decision
+     * sees the same numbers the caches will store. The reported value always
+     * rides along in battery_soc_reported_percent; battery_soc_percent becomes
+     * the resolved value every screen and the public API publish.
+     *
+     * TTG follows the SOC: VRM's time-to-go is built on its own SOC, so when
+     * the SOC gets overridden this recomputes it from the resolved SOC and
+     * the measured load (capacity_Wh * SOC / load, whole hours like
+     * normalizeTimeToGoDisplay). It clears the display when the load is
+     * unknown or there is no capacity_ah to recompute from, since VRM's
+     * number is built on the SOC we just rejected. A configured site with no
+     * usable voltage fails closed: no published SOC and no TTG, because
+     * VRM's TTG rides on the same SOC.
+     *
+     * Pure: reads three canonical fields, the battery config, and the shunt's
+     * battery power, then writes the two SOC fields and possibly the TTG
+     * display.
+     *
+     * @param array<string,mixed> $canonical Canonical row after all merges
+     * @param array<string,mixed>|null $batteryConfig station_power.battery block (chemistry, nominal_voltage, capacity_ah); null or empty passes raw through
+     * @param float|null $batteryPowerWatts Battery power in watts from the shunt
+     *                                       (VRM bp); null means no current signal. Gates the
+     *                                       upward override and the no-reported fail-closed
+     *                                       case inside the estimator.
+     * @return array<string,mixed>
+     */
+    public static function applyBatterySocResolution(
+        array $canonical,
+        ?array $batteryConfig,
+        ?float $batteryPowerWatts = null
+    ): array {
+        $config = self::coerceBatteryConfig($batteryConfig);
+        $chemistry = $config['chemistry'];
+        $nominalVoltage = $config['nominal_voltage'];
+        $capacityAh = $config['capacity_ah'];
+
+        $reported = self::finiteFloatOrNull($canonical['battery_soc_percent'] ?? null);
+        $packVolts = self::finiteFloatOrNull($canonical['battery_volts'] ?? null);
+        $loadWatts = self::finiteFloatOrNull($canonical['load_watts'] ?? null);
+
+        $resolution = BatterySocEstimator::resolve(
+            $chemistry,
+            $nominalVoltage,
+            $capacityAh,
+            $reported,
+            $packVolts,
+            $batteryPowerWatts
+        );
+
+        // Raw always rides along, unconfigured or not, so drift diagnosis has
+        // the number VRM actually reported even when the estimate wins.
+        $canonical['battery_soc_reported_percent'] = $resolution['reported'];
+        $canonical['battery_soc_percent'] = $resolution['resolved'];
+
+        $failClosed = BatterySocEstimator::hasUsableConfig($chemistry, $nominalVoltage)
+            && !BatterySocEstimator::hasUsableVoltage($packVolts);
+
+        if ($resolution['overridden']) {
+            $resolvedSoc = $resolution['resolved'];
+            if (is_float($resolvedSoc) && $nominalVoltage !== null && $capacityAh !== null) {
+                $hours = BatterySocEstimator::recomputeTtgHours($resolvedSoc, $nominalVoltage, $capacityAh, $loadWatts);
+                $canonical['time_to_go_display'] = $hours === null ? null : (string) (int) round($hours);
+            } else {
+                // Override won but there is no capacity_ah to recompute TTG
+                // from, and VRM's display is built on the SOC we just
+                // rejected. "---" beats a confident wrong number.
+                $canonical['time_to_go_display'] = null;
+            }
+        } elseif ($failClosed) {
+            // Configured site, no usable voltage: the published SOC is null
+            // and VRM's TTG is derived from the same SOC. "---" beats a
+            // confident wrong number.
+            $canonical['time_to_go_display'] = null;
+        }
+
+        return $canonical;
+    }
+
+    /**
+     * Resolve each history bucket's SOC the same way the snapshot is resolved.
+     *
+     * Runs on the normalized ring buckets at the tail of fetchWithHistory. A
+     * configured site carries a `soc` block {avg, min, max} plus an internal
+     * `soc_source` decision ('raw', 'raw-gated', 'estimate', 'none') on every
+     * bucket, so the public API can publish a resolved 24h trendline. The
+     * decision is made from the bucket's average voltage/SOC pair and applied
+     * to the whole block; in the estimate case each of the block's three
+     * voltages maps through the curve independently. The raw bs series is
+     * never touched.
+     *
+     * Unconfigured (or incomplete) sites get no soc keys at all, so the public
+     * API keys off the presence of `soc` to publish the resolved block or fall
+     * back to the raw bs series. A configured bucket with no usable average
+     * voltage fails closed (soc_source 'none', soc null), matching the snapshot
+     * rule. Gaps stay gaps.
+     *
+     * @param array<int,array<string,mixed>> $buckets Buckets from normalizeHistoryBuckets
+     * @param array<string,mixed>|null $batteryConfig station_power.battery block (chemistry, nominal_voltage, capacity_ah)
+     * @return array<int,array<string,mixed>> Buckets, with soc keys attached for configured sites
+     */
+    public static function resolveBatterySocInBuckets(array $buckets, ?array $batteryConfig): array
+    {
+        $config = self::coerceBatteryConfig($batteryConfig);
+        $chemistry = $config['chemistry'];
+        $nominalVoltage = $config['nominal_voltage'];
+
+        // Unconfigured or incomplete config: no soc keys, buckets pass through
+        // unchanged. The public API reads the absence of `soc` as "publish raw bs".
+        if (!BatterySocEstimator::hasUsableConfig($chemistry, $nominalVoltage)) {
+            return $buckets;
+        }
+
+        foreach ($buckets as $i => $bucket) {
+            $bv = isset($bucket['bv']) && is_array($bucket['bv']) ? $bucket['bv'] : null;
+            $bs = isset($bucket['bs']) && is_array($bucket['bs']) ? $bucket['bs'] : null;
+            $bp = isset($bucket['bp']) && is_array($bucket['bp']) ? $bucket['bp'] : null;
+
+            // The decision is made from the average pair, the same inputs the
+            // snapshot resolution uses. finiteFloatOrNull keeps a NAN average
+            // from sailing through the curve. The bucket's average battery
+            // power gates the current-aware decision the same way the
+            // snapshot's shunt reading does; a null bp is no current signal.
+            $bvAvg = self::finiteFloatOrNull($bv['avg'] ?? null);
+            $bsAvg = self::finiteFloatOrNull($bs['avg'] ?? null);
+            $bpAvg = self::finiteFloatOrNull($bp['avg'] ?? null);
+
+            $resolution = BatterySocEstimator::resolve(
+                $chemistry,
+                $nominalVoltage,
+                $config['capacity_ah'],
+                $bsAvg,
+                $bvAvg,
+                $bpAvg
+            );
+
+            $source = $resolution['source'];
+            if ($source === 'estimate') {
+                // Each of the three voltages maps through the curve on its own;
+                // a null min/max (a two-element row) stays null.
+                $bucket['soc'] = [
+                    'avg' => BatterySocEstimator::estimateSocFromVolts($chemistry, $nominalVoltage, $bvAvg),
+                    'min' => BatterySocEstimator::estimateSocFromVolts(
+                        $chemistry,
+                        $nominalVoltage,
+                        self::finiteFloatOrNull($bv['min'] ?? null)
+                    ),
+                    'max' => BatterySocEstimator::estimateSocFromVolts(
+                        $chemistry,
+                        $nominalVoltage,
+                        self::finiteFloatOrNull($bv['max'] ?? null)
+                    ),
+                ];
+            } elseif ($source === 'raw' || $source === 'raw-gated') {
+                // Raw wins, whether it agreed with the voltage ('raw') or the
+                // current gate blocked an upward override ('raw-gated'): the
+                // soc block is the reported bs block as-is.
+                $bucket['soc'] = [
+                    'avg' => $bsAvg,
+                    'min' => self::finiteFloatOrNull($bs['min'] ?? null),
+                    'max' => self::finiteFloatOrNull($bs['max'] ?? null),
+                ];
+            } else {
+                // Fail-closed (configured, no usable average voltage): publish
+                // nothing, but the soc key is still present so the public API
+                // treats this as a configured bucket rather than falling back.
+                $bucket['soc'] = null;
+            }
+            $bucket['soc_source'] = $source;
+            $buckets[$i] = $bucket;
+        }
+
+        return $buckets;
+    }
+
+    /**
+     * Coerce the station_power.battery block into the estimator's inputs.
+     *
+     * Mirrors validateStationPowerBatteryBlock() in lib/config.php: known
+     * keys only, strict types. Anything unusable degrades to "missing", so an
+     * incomplete or malformed block degrades to raw passthrough rather than a
+     * guess. capacity_ah rides along for the TTG recompute but the SOC
+     * cross-check does not use it.
+     *
+     * @param array<string,mixed>|null $batteryConfig
+     * @return array{chemistry: string|null, nominal_voltage: int|null, capacity_ah: float|null}
+     */
+    private static function coerceBatteryConfig(?array $batteryConfig): array
+    {
+        $chemistry = isset($batteryConfig['chemistry']) && is_string($batteryConfig['chemistry'])
+            ? $batteryConfig['chemistry']
+            : null;
+        $nominalVoltage = isset($batteryConfig['nominal_voltage']) && is_int($batteryConfig['nominal_voltage'])
+            ? $batteryConfig['nominal_voltage']
+            : null;
+        $capacityAh = self::finiteFloatOrNull($batteryConfig['capacity_ah'] ?? null);
+        if ($capacityAh !== null && $capacityAh <= 0.0) {
+            $capacityAh = null;
+        }
+
+        return [
+            'chemistry' => $chemistry,
+            'nominal_voltage' => $nominalVoltage,
+            'capacity_ah' => $capacityAh,
+        ];
+    }
+
+    /**
+     * Coerce a canonical or config field to a finite float, or null when it
+     * is missing, non-numeric, or non-finite. NAN parses as numeric but casts
+     * to a non-finite float; it is never a reading.
+     *
+     * @param mixed $value
+     */
+    private static function finiteFloatOrNull($value): ?float
+    {
+        if ($value === null || !is_numeric($value)) {
+            return null;
+        }
+        $f = (float) $value;
+
+        return is_finite($f) ? $f : null;
     }
 
     // ------------------------------------------------------------------
