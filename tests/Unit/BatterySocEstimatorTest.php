@@ -290,7 +290,7 @@ final class BatterySocEstimatorTest extends TestCase
         $result = BatterySocEstimator::resolve('lead', 12, 100.0, 80.0, 14.4, 100.0);
 
         $this->assertFalse($result['overridden'], 'charging voltage must not override a valid 80%');
-        $this->assertSame('raw', $result['source']);
+        $this->assertSame('raw-gated', $result['source'], 'the gate blocked it, which is not the same decision as a valid agreement');
         $this->assertSame(80.0, $result['resolved']);
         $this->assertSame(80.0, $result['reported']);
         $this->assertEqualsWithDelta(100.0, $result['estimated'], 0.5, 'estimate still computed for the trendline');
@@ -322,7 +322,7 @@ final class BatterySocEstimatorTest extends TestCase
         $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, 50.0, 26.6, 121.0);
 
         $this->assertFalse($result['overridden']);
-        $this->assertSame('raw', $result['source']);
+        $this->assertSame('raw-gated', $result['source']);
         $this->assertSame(50.0, $result['resolved']);
     }
 
@@ -337,7 +337,7 @@ final class BatterySocEstimatorTest extends TestCase
         $result = BatterySocEstimator::resolve('lifepo4', 24, null, 50.0, 26.6, 50.0);
 
         $this->assertFalse($result['overridden']);
-        $this->assertSame('raw', $result['source']);
+        $this->assertSame('raw-gated', $result['source']);
         $this->assertSame(50.0, $result['resolved']);
     }
 

@@ -595,7 +595,7 @@ final class StationPowerBatterySocResolutionTest extends TestCase
 
         $out = VrmStationPowerProvider::resolveBatterySocInBuckets($buckets, self::LIFOPO4_24_100);
 
-        $this->assertSame('raw', $out[0]['soc_source'], 'charging bucket must not override up');
+        $this->assertSame('raw-gated', $out[0]['soc_source'], 'charging bucket must not override up');
         $this->assertSame(70.0, $out[0]['soc']['avg'], 'soc block is the raw bs block');
     }
 

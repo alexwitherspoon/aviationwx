@@ -509,11 +509,12 @@ final class VrmStationPowerProvider
      *
      * Runs on the normalized ring buckets at the tail of fetchWithHistory. A
      * configured site carries a `soc` block {avg, min, max} plus an internal
-     * `soc_source` decision ('raw', 'estimate', 'none') on every bucket, so the
-     * public API can publish a resolved 24h trendline. The decision is made from
-     * the bucket's average voltage/SOC pair and applied to the whole block; in
-     * the estimate case each of the block's three voltages maps through the
-     * curve independently. The raw bs series is never touched.
+     * `soc_source` decision ('raw', 'raw-gated', 'estimate', 'none') on every
+     * bucket, so the public API can publish a resolved 24h trendline. The
+     * decision is made from the bucket's average voltage/SOC pair and applied
+     * to the whole block; in the estimate case each of the block's three
+     * voltages maps through the curve independently. The raw bs series is
+     * never touched.
      *
      * Unconfigured (or incomplete) sites get no soc keys at all, so the public
      * API keys off the presence of `soc` to publish the resolved block or fall
@@ -560,7 +561,8 @@ final class VrmStationPowerProvider
                 $bpAvg
             );
 
-            if ($resolution['source'] === 'estimate') {
+            $source = $resolution['source'];
+            if ($source === 'estimate') {
                 // Each of the three voltages maps through the curve on its own;
                 // a null min/max (a two-element row) stays null.
                 $bucket['soc'] = [
@@ -576,8 +578,10 @@ final class VrmStationPowerProvider
                         self::finiteFloatOrNull($bv['max'] ?? null)
                     ),
                 ];
-            } elseif ($resolution['source'] === 'raw') {
-                // Raw wins: the soc block is the reported bs block as-is.
+            } elseif ($source === 'raw' || $source === 'raw-gated') {
+                // Raw wins, whether it agreed with the voltage ('raw') or the
+                // current gate blocked an upward override ('raw-gated'): the
+                // soc block is the reported bs block as-is.
                 $bucket['soc'] = [
                     'avg' => $bsAvg,
                     'min' => self::finiteFloatOrNull($bs['min'] ?? null),
@@ -589,7 +593,7 @@ final class VrmStationPowerProvider
                 // treats this as a configured bucket rather than falling back.
                 $bucket['soc'] = null;
             }
-            $bucket['soc_source'] = $resolution['source'];
+            $bucket['soc_source'] = $source;
             $buckets[$i] = $bucket;
         }
 

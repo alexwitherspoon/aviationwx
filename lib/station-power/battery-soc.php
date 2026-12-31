@@ -122,10 +122,12 @@ final class BatterySocEstimator
      * known to be flowing: the voltage is then a terminal voltage, the
      * estimate is biased, and nothing can verify it.
      *
-     * 'source' is 'raw' when the reported value is published, 'estimate'
-     * when the voltage-based estimate is published, and 'none' when nothing
-     * is published. The reported value comes back untouched in 'reported'
-     * for diagnostics; nothing here writes anywhere.
+     * 'source' records the decision: 'raw' when the reported value is
+     * published because the voltage cannot refute it, 'raw-gated' when it is
+     * published because the current gate blocked an upward override,
+     * 'estimate' when the voltage-based estimate is published, and 'none'
+     * when nothing is published. The reported value comes back untouched in
+     * 'reported' for diagnostics; nothing here writes anywhere.
      *
      * @param string|null $chemistry         'lifepo4' or 'lead'; null means passthrough
      * @param int|null    $nominalVoltage    Nominal pack voltage (12, 24, 48)
@@ -247,7 +249,11 @@ final class BatterySocEstimator
 
         return [
             'overridden' => $overridden,
-            'source' => $overridden ? 'estimate' : 'raw',
+            // The only way to reach this point without overriding is the
+            // current gate blocking an upward correction, so the raw value
+            // that stands is 'raw-gated', a different decision from the plain
+            // 'raw' of a valid agreement.
+            'source' => $overridden ? 'estimate' : 'raw-gated',
             'reported' => $reportedPercent,
             'resolved' => $overridden ? $estimated : $reportedPercent,
             'estimated' => $estimated,
