@@ -352,6 +352,41 @@ final class StationPowerBatterySocResolutionTest extends TestCase
         $this->assertNull($out['battery_soc_reported_percent']);
     }
 
+    /**
+     * The provider passes battery power through to the estimator, so the
+     * charging gate works at this layer: a lead bank charging at 14.4V with a
+     * valid 80% keeps its raw reading even though the curve reads the charging
+     * voltage as ~100%. This is CodeRabbit's finding, pinned at the pipeline.
+     */
+    public function testChargingCurrentKeepsValidReportedSoc(): void
+    {
+        $out = VrmStationPowerProvider::applyBatterySocResolution(
+            $this->canonicalRow(80.0, 14.4, 100.0, '12'),
+            ['chemistry' => 'lead', 'nominal_voltage' => 12, 'capacity_ah' => 100],
+            100.0
+        );
+
+        $this->assertSame(80.0, $out['battery_soc_percent'], 'charging voltage must not override a valid 80%');
+        $this->assertSame(80.0, $out['battery_soc_reported_percent']);
+    }
+
+    /**
+     * Alex's ruling at the provider layer: no reported SOC and current known to
+     * be flowing means the voltage is a terminal voltage and the estimate is
+     * biased with nothing to verify it against, so the snapshot fails closed.
+     */
+    public function testReportedNullWithCurrentFlowingFailsClosedAtProviderLayer(): void
+    {
+        $out = VrmStationPowerProvider::applyBatterySocResolution(
+            $this->canonicalRow(null, 25.9, 250.0, null),
+            self::LIFOPO4_24_100,
+            150.0
+        );
+
+        $this->assertNull($out['battery_soc_percent'], 'current flowing with no raw must publish nothing');
+        $this->assertNull($out['battery_soc_reported_percent']);
+    }
+
     // ------------------------------------------------------------------
     // Pure per-bucket resolution: resolveBatterySocInBuckets
     // ------------------------------------------------------------------
@@ -364,13 +399,13 @@ final class StationPowerBatterySocResolutionTest extends TestCase
      * @param array{avg: float|null, min: float|null, max: float|null}|null $bv
      * @param array{avg: float|null, min: float|null, max: float|null}|null $bs
      */
-    private function ringBucket(?array $bv, ?array $bs): array
+    private function ringBucket(?array $bv, ?array $bs, ?array $bp = null): array
     {
         return [
             'ts' => 1700000100,
             'bv' => $bv,
             'bs' => $bs,
-            'bp' => null,
+            'bp' => $bp,
             'pvp' => null,
             'pc' => null,
             'pb' => null,
@@ -545,6 +580,43 @@ final class StationPowerBatterySocResolutionTest extends TestCase
         $this->assertNull($out[0]['soc']);
     }
 
+    /**
+     * The ring path is current-aware too: a bucket whose average voltage reads
+     * high while the shunt reports charging current keeps its raw bs block
+     * instead of overriding up on the charger's voltage.
+     */
+    public function testChargingBucketKeepsRawBlock(): void
+    {
+        $buckets = [$this->ringBucket(
+            ['avg' => 27.0, 'min' => 26.8, 'max' => 27.2],
+            ['avg' => 70.0, 'min' => 70.0, 'max' => 70.0],
+            ['avg' => 150.0, 'min' => 140.0, 'max' => 160.0]
+        )];
+
+        $out = VrmStationPowerProvider::resolveBatterySocInBuckets($buckets, self::LIFOPO4_24_100);
+
+        $this->assertSame('raw', $out[0]['soc_source'], 'charging bucket must not override up');
+        $this->assertSame(70.0, $out[0]['soc']['avg'], 'soc block is the raw bs block');
+    }
+
+    /**
+     * Fail-closed per bucket with no reported SOC and current flowing: same
+     * rule as the snapshot. The bucket publishes nothing.
+     */
+    public function testBucketWithoutReportedSocAndCurrentFlowingFailsClosed(): void
+    {
+        $buckets = [$this->ringBucket(
+            ['avg' => 25.9, 'min' => 25.9, 'max' => 25.9],
+            null,
+            ['avg' => 150.0, 'min' => 150.0, 'max' => 150.0]
+        )];
+
+        $out = VrmStationPowerProvider::resolveBatterySocInBuckets($buckets, self::LIFOPO4_24_100);
+
+        $this->assertSame('none', $out[0]['soc_source'], 'no raw + current flowing must publish nothing');
+        $this->assertNull($out[0]['soc']);
+    }
+
     // ------------------------------------------------------------------
     // End-to-end wiring: fetchWithHistory and the registry
     // ------------------------------------------------------------------
@@ -708,5 +780,61 @@ final class StationPowerBatterySocResolutionTest extends TestCase
         $this->assertArrayNotHasKey('soc', $buckets[0]);
         $this->assertArrayNotHasKey('soc_source', $buckets[0]);
         $this->assertSame(99.9, $buckets[0]['bs']['avg']);
+    }
+
+    /**
+     * End to end: battery power rides the stats response and reaches the
+     * snapshot decision. The widget reports a high 27.0V, the monitor reports a
+     * valid 70%, and the shunt reports charging current, so the upward override
+     * is gated and the raw 70% is published. Pins the bp extraction from the
+     * stats records, not just the estimator's use of it.
+     */
+    public function testFetchWithHistoryChargingGateKeepsRawSoc(): void
+    {
+        $this->httpCalls = 0;
+        $GLOBALS['stationPowerTestVrmHttpGetHandler'] = function (string $url, string $token): array {
+            $this->httpCalls++;
+
+            if (str_contains($url, '/stats')) {
+                $ts = VrmStationPowerProvider::alignToBucketGrid(time() - 1800) * 1000;
+                $body = json_encode([
+                    'success' => true,
+                    'records' => [
+                        'bv' => [[$ts, 27.0, 27.0, 27.0]],
+                        'bs' => [[$ts, 70.0, 70.0, 70.0]],
+                        'bp' => [[$ts, 150.0, 150.0, 150.0]],
+                        'consumption' => [[$ts, 100.0, 90.0, 110.0]],
+                    ],
+                ]);
+
+                return ['http_code' => 200, 'body' => $body, 'headers' => []];
+            }
+
+            if (str_contains($url, 'BatterySummary')) {
+                $body = json_encode([
+                    'success' => true,
+                    'records' => [
+                        'data' => [
+                            '47' => ['value' => 27.0, 'formattedValue' => '27.00 V'],
+                            '52' => ['value' => 36000, 'formattedValue' => '10.00 hrs'],
+                        ],
+                    ],
+                ]);
+
+                return ['http_code' => 200, 'body' => $body, 'headers' => []];
+            }
+
+            return ['http_code' => 200, 'body' => '{}', 'headers' => []];
+        };
+
+        $result = VrmStationPowerProvider::fetchWithHistory(
+            ['installation_id' => 12345, 'access_token' => self::TOKEN],
+            null,
+            self::LIFOPO4_24_100
+        );
+
+        $this->assertNotNull($result);
+        $this->assertSame(70.0, $result['canonical']['battery_soc_percent'], 'charging gate keeps the valid raw 70%');
+        $this->assertSame(70.0, $result['canonical']['battery_soc_reported_percent']);
     }
 }

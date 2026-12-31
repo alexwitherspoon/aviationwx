@@ -268,6 +268,154 @@ final class BatterySocEstimatorTest extends TestCase
     }
 
     // ------------------------------------------------------------------
+    // Current-aware gate: the override is direction- and current-aware
+    //
+    // The harm is asymmetric. A downward override (raw too high, voltage low)
+    // catches a false full, and its failure mode (a bank sagging under load
+    // reads lower than it is) is a safe false empty, so it always fires. An
+    // upward override (raw too low, voltage high) can manufacture a false full
+    // when the high voltage is the charger pushing the bank, not the state of
+    // charge, so it is gated on whether current is known to be flowing.
+    // ------------------------------------------------------------------
+
+    /**
+     * CodeRabbit's finding, pinned: a lead bank in bulk/absorption charge sits
+     * at 14.4V (2.4V/cell), which the curve reads as ~100%. The monitor's 80%
+     * is valid. Current is flowing into the bank, so the high voltage is the
+     * charger, not the state of charge. The upward override must not fire;
+     * raw stays. This is the regression the gate exists to prevent.
+     */
+    public function testChargingVoltageDoesNotOverrideValidReportedSoc(): void
+    {
+        $result = BatterySocEstimator::resolve('lead', 12, 100.0, 80.0, 14.4, 100.0);
+
+        $this->assertFalse($result['overridden'], 'charging voltage must not override a valid 80%');
+        $this->assertSame('raw', $result['source']);
+        $this->assertSame(80.0, $result['resolved']);
+        $this->assertSame(80.0, $result['reported']);
+        $this->assertEqualsWithDelta(100.0, $result['estimated'], 0.5, 'estimate still computed for the trendline');
+    }
+
+    /**
+     * Alex's ruling: with no reported SOC to cross-check and current known to
+     * be flowing, the voltage is a terminal voltage, not OCV. The estimate is
+     * biased and cannot be verified, so publish nothing rather than a number
+     * that could be a false full. The estimate is still computed (it rides
+     * back in 'estimated' for diagnostics) but not published.
+     */
+    public function testReportedNullWithCurrentFlowingFailsClosed(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, null, 26.6, 150.0);
+
+        $this->assertSame('none', $result['source']);
+        $this->assertNull($result['resolved']);
+        $this->assertNull($result['reported']);
+        $this->assertEqualsWithDelta(81.7, $result['estimated'], 1.0, 'estimate is computed but suppressed');
+    }
+
+    /**
+     * 24V/100Ah C/20 threshold is 120W. 121W is flowing, so the upward
+     * override is blocked and raw stays. Boundary just above the threshold.
+     */
+    public function testUpwardOverrideBlockedJustAboveFlowThreshold(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, 50.0, 26.6, 121.0);
+
+        $this->assertFalse($result['overridden']);
+        $this->assertSame('raw', $result['source']);
+        $this->assertSame(50.0, $result['resolved']);
+    }
+
+    /**
+     * No capacity_ah: the gate falls back to a coarse fixed watt threshold.
+     * 50W is above it, so current counts as flowing and the upward override is
+     * blocked even without a C-rate to scale by. The estimator keeps working
+     * on fewer inputs; it just loses the scaled threshold.
+     */
+    public function testFlowGateUsesFixedFallbackWhenCapacityUnknown(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, null, 50.0, 26.6, 50.0);
+
+        $this->assertFalse($result['overridden']);
+        $this->assertSame('raw', $result['source']);
+        $this->assertSame(50.0, $result['resolved']);
+    }
+
+    /**
+     * Exactly at the 120W threshold is not "flowing" (the test is strictly
+     * greater). The bank is at rest or trickling, so the upward override is
+     * allowed. Boundary just at the threshold.
+     */
+    public function testUpwardOverrideAllowedAtFlowThreshold(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, 50.0, 26.6, 120.0);
+
+        $this->assertTrue($result['overridden']);
+        $this->assertSame('estimate', $result['source']);
+        $this->assertEqualsWithDelta(81.7, $result['resolved'], 1.0);
+    }
+
+    /**
+     * A drifted-low monitor at rest: bp ~0, so the high voltage is genuine
+     * OCV and the upward override correctly lifts the drifted reading. The
+     * gate must not break the correction it is meant to refine.
+     */
+    public function testUpwardOverrideFiresAtRest(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, 50.0, 26.6, 0.0);
+
+        $this->assertTrue($result['overridden']);
+        $this->assertSame('estimate', $result['source']);
+        $this->assertEqualsWithDelta(81.7, $result['resolved'], 1.0);
+    }
+
+    /**
+     * Alex's ruling: no current signal means we cannot tell rest from charge.
+     * We accept the charge-inaccuracy and allow the upward override, because a
+     * coarse correction beats an uncorrected drifted-low monitor. A site that
+     * is actually charging almost always reports some current or charge
+     * status, so no-signal-plus-actually-charging is the rare case.
+     */
+    public function testUpwardOverrideWithoutCurrentSignalIsAllowed(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, 50.0, 26.6, null);
+
+        $this->assertTrue($result['overridden']);
+        $this->assertSame('estimate', $result['source']);
+        $this->assertEqualsWithDelta(81.7, $result['resolved'], 1.0);
+    }
+
+    /**
+     * The lie-catcher under load: raw 99.5% at 21.04V while the bank is
+     * discharging hard. The downward override catches the false full, and the
+     * flowing current (discharging) must NOT block it. Even if sag makes the
+     * estimate read low, the resulting false empty is the safe error.
+     */
+    public function testDownwardOverrideFiresUnderLoad(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, 99.5, 21.04, -150.0);
+
+        $this->assertTrue($result['overridden']);
+        $this->assertSame('estimate', $result['source']);
+        $this->assertSame(99.5, $result['reported']);
+        $this->assertEqualsWithDelta(2.6, $result['resolved'], 1.0);
+    }
+
+    /**
+     * No reported SOC and no current (at rest): the voltage is OCV, the
+     * estimate is valid, publish it. This is the floor assertion, the coarse
+     * number that stands in for a monitor that is not reporting.
+     */
+    public function testReportedNullAtRestPublishesEstimate(): void
+    {
+        $result = BatterySocEstimator::resolve('lifepo4', 24, 100.0, null, 26.6, 0.0);
+
+        $this->assertSame('estimate', $result['source']);
+        $this->assertNull($result['reported']);
+        $this->assertEqualsWithDelta(81.7, $result['resolved'], 1.0);
+    }
+
+    // ------------------------------------------------------------------
     // Time-to-go recompute (needed because VRM's TTG is built on broken SOC)
     // ------------------------------------------------------------------
 

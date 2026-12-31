@@ -393,7 +393,16 @@ final class VrmStationPowerProvider
         // SOC resolution runs last: every merge above (diagnostics, hourly,
         // daily energy, TTG normalization) can move the numbers it decides
         // on, and the caches must store the resolved values, not raw ones.
-        $merged = self::applyBatterySocResolution($merged, $batteryConfig);
+        // Battery power (VRM bp) rides the same stats response as the SOC and
+        // voltage; the last row is the freshest shunt reading, and it gates the
+        // current-aware override. A site without a shunt reports no bp, which
+        // degrades to the coarse cross-check.
+        $batteryPowerWatts = self::lastRowPrimaryValue(
+            isset($statsJson['records']) && is_array($statsJson['records'])
+                ? ($statsJson['records']['bp'] ?? null)
+                : null
+        );
+        $merged = self::applyBatterySocResolution($merged, $batteryConfig, $batteryPowerWatts);
 
         $statsRecords = isset($statsJson['records']) && is_array($statsJson['records'])
             ? $statsJson['records']
@@ -431,15 +440,23 @@ final class VrmStationPowerProvider
      * usable voltage fails closed: no published SOC and no TTG, because
      * VRM's TTG rides on the same SOC.
      *
-     * Pure: reads three canonical fields plus the battery config, writes the
-     * two SOC fields and possibly the TTG display.
+     * Pure: reads three canonical fields, the battery config, and the shunt's
+     * battery power, then writes the two SOC fields and possibly the TTG
+     * display.
      *
      * @param array<string,mixed> $canonical Canonical row after all merges
      * @param array<string,mixed>|null $batteryConfig station_power.battery block (chemistry, nominal_voltage, capacity_ah); null or empty passes raw through
+     * @param float|null $batteryPowerWatts Battery power in watts from the shunt
+     *                                       (VRM bp); null means no current signal. Gates the
+     *                                       upward override and the no-reported fail-closed
+     *                                       case inside the estimator.
      * @return array<string,mixed>
      */
-    public static function applyBatterySocResolution(array $canonical, ?array $batteryConfig): array
-    {
+    public static function applyBatterySocResolution(
+        array $canonical,
+        ?array $batteryConfig,
+        ?float $batteryPowerWatts = null
+    ): array {
         $config = self::coerceBatteryConfig($batteryConfig);
         $chemistry = $config['chemistry'];
         $nominalVoltage = $config['nominal_voltage'];
@@ -449,7 +466,14 @@ final class VrmStationPowerProvider
         $packVolts = self::finiteFloatOrNull($canonical['battery_volts'] ?? null);
         $loadWatts = self::finiteFloatOrNull($canonical['load_watts'] ?? null);
 
-        $resolution = BatterySocEstimator::resolve($chemistry, $nominalVoltage, $capacityAh, $reported, $packVolts);
+        $resolution = BatterySocEstimator::resolve(
+            $chemistry,
+            $nominalVoltage,
+            $capacityAh,
+            $reported,
+            $packVolts,
+            $batteryPowerWatts
+        );
 
         // Raw always rides along, unconfigured or not, so drift diagnosis has
         // the number VRM actually reported even when the estimate wins.
@@ -516,19 +540,24 @@ final class VrmStationPowerProvider
         foreach ($buckets as $i => $bucket) {
             $bv = isset($bucket['bv']) && is_array($bucket['bv']) ? $bucket['bv'] : null;
             $bs = isset($bucket['bs']) && is_array($bucket['bs']) ? $bucket['bs'] : null;
+            $bp = isset($bucket['bp']) && is_array($bucket['bp']) ? $bucket['bp'] : null;
 
             // The decision is made from the average pair, the same inputs the
             // snapshot resolution uses. finiteFloatOrNull keeps a NAN average
-            // from sailing through the curve.
+            // from sailing through the curve. The bucket's average battery
+            // power gates the current-aware decision the same way the
+            // snapshot's shunt reading does; a null bp is no current signal.
             $bvAvg = self::finiteFloatOrNull($bv['avg'] ?? null);
             $bsAvg = self::finiteFloatOrNull($bs['avg'] ?? null);
+            $bpAvg = self::finiteFloatOrNull($bp['avg'] ?? null);
 
             $resolution = BatterySocEstimator::resolve(
                 $chemistry,
                 $nominalVoltage,
                 $config['capacity_ah'],
                 $bsAvg,
-                $bvAvg
+                $bvAvg,
+                $bpAvg
             );
 
             if ($resolution['source'] === 'estimate') {

@@ -90,27 +90,54 @@ final class BatterySocEstimator
     private const VOLTAGE_TOLERANCE_PER_CELL = 0.05;
 
     /**
+     * Fixed battery-power threshold, in watts, used to decide "current is
+     * flowing" when capacity_ah is unknown and no C-rate can be scaled. Coarse
+     * on purpose: it separates rest (a few watts of idle draw) from a real
+     * charge or discharge (tens of watts and up). When capacity_ah is known the
+     * threshold scales to C/20 instead.
+     */
+    private const CURRENT_FLOW_FALLBACK_WATTS = 30.0;
+
+    /**
      * Resolve the SOC to publish.
      *
-     * Trusts the reported value when the measured voltage can support it,
-     * and overrides with the voltage-based estimate on gross mismatch. A
-     * configured site with no usable voltage fails closed: 'resolved' comes
+     * Trusts the reported value when the measured voltage can support it, and
+     * overrides with the voltage-based estimate on gross mismatch. The
+     * override is direction- and current-aware, because the two disagreement
+     * directions are not symmetric:
+     *
+     * - Downward (raw too high, voltage low) catches a false full. Its failure
+     *   mode, a bank sagging under load reading lower than it is, is a safe
+     *   false empty, so it always overrides; rest is not required.
+     * - Upward (raw too low, voltage high) can manufacture a false full when
+     *   the high voltage is the charger, not the state of charge. It is gated
+     *   on current: blocked while current is known to be flowing, allowed at
+     *   rest, and allowed with no current signal at all (accepting the
+     *   inaccuracy, since a coarse correction beats an uncorrected lie).
+     *
+     * A configured site with no usable voltage fails closed: 'resolved' comes
      * back null (the display layer renders it as "---") rather than a raw
-     * value that cannot be checked against physics.
+     * value that cannot be checked against physics. The same fail-closed rule
+     * applies when there is no reported SOC to cross-check and current is
+     * known to be flowing: the voltage is then a terminal voltage, the
+     * estimate is biased, and nothing can verify it.
      *
      * 'source' is 'raw' when the reported value is published, 'estimate'
      * when the voltage-based estimate is published, and 'none' when nothing
      * is published. The reported value comes back untouched in 'reported'
      * for diagnostics; nothing here writes anywhere.
      *
-     * $capacityAh rides along with the config bundle but the cross-check
-     * does not use it; recomputeTtgHours() is the consumer.
-     *
-     * @param string|null $chemistry      'lifepo4' or 'lead'; null means passthrough
-     * @param int|null    $nominalVoltage Nominal pack voltage (12, 24, 48)
-     * @param float|null  $capacityAh     Bank capacity in amp-hours
-     * @param float|null  $reportedPercent Provider-reported SOC, raw
-     * @param float|null  $packVolts      Measured pack voltage
+     * @param string|null $chemistry         'lifepo4' or 'lead'; null means passthrough
+     * @param int|null    $nominalVoltage    Nominal pack voltage (12, 24, 48)
+     * @param float|null  $capacityAh        Bank capacity in amp-hours; scales the
+     *                                       current-flow threshold, null falls back to a
+     *                                       coarse fixed threshold
+     * @param float|null  $reportedPercent   Provider-reported SOC, raw
+     * @param float|null  $packVolts         Measured pack voltage
+     * @param float|null  $batteryPowerWatts Battery power in watts (positive charging,
+     *                                       negative discharging); null means no current
+     *                                       signal. Gates the upward override and the
+     *                                       no-reported fail-closed case.
      * @return array{overridden: bool, source: string, reported: float|null, resolved: float|null, estimated: float|null}
      */
     public static function resolve(
@@ -118,7 +145,8 @@ final class BatterySocEstimator
         ?int $nominalVoltage,
         ?float $capacityAh,
         ?float $reportedPercent,
-        ?float $packVolts
+        ?float $packVolts,
+        ?float $batteryPowerWatts = null
     ): array {
         // A non-finite reported value is garbage, not a reading. Treat it as
         // missing so the estimate branch handles it; NAN comparisons are all
@@ -145,9 +173,23 @@ final class BatterySocEstimator
 
         $estimated = self::estimateSocFromVolts($chemistry, $nominalVoltage, $packVolts);
 
-        // Nothing reported to compare: the estimate stands on its own if the
-        // config allows one, otherwise there is no data.
+        // Nothing reported to compare. If current is known to be flowing the
+        // voltage is a terminal voltage, not OCV: the estimate is biased and
+        // there is no reported value to verify it against, so fail closed
+        // rather than publish a number that could be a false full. At rest, or
+        // with no current signal, the estimate stands on its own as the coarse
+        // floor assertion.
         if ($reportedPercent === null) {
+            if (self::isCurrentFlowing($batteryPowerWatts, $nominalVoltage, $capacityAh)) {
+                return [
+                    'overridden' => false,
+                    'source' => 'none',
+                    'reported' => null,
+                    'resolved' => null,
+                    'estimated' => $estimated,
+                ];
+            }
+
             return [
                 'overridden' => false,
                 'source' => $estimated !== null ? 'estimate' : 'none',
@@ -173,7 +215,35 @@ final class BatterySocEstimator
         // Gross mismatch test: is the reported value inside the SOC range
         // the measured voltage (plus tolerance) can actually support?
         [$low, $high] = self::supportedSocRange($chemistry, $nominalVoltage, $packVolts);
-        $overridden = $reportedPercent < $low || $reportedPercent > $high;
+
+        if ($reportedPercent >= $low && $reportedPercent <= $high) {
+            // Inside the supported range: the voltage cannot refute the
+            // monitor. Raw is the more accurate primary when the two agree,
+            // so it stays.
+            return [
+                'overridden' => false,
+                'source' => 'raw',
+                'reported' => $reportedPercent,
+                'resolved' => $reportedPercent,
+                'estimated' => $estimated,
+            ];
+        }
+
+        // Gross mismatch. The direction decides, because the harm is not
+        // symmetric.
+        if ($reportedPercent > $high) {
+            // Downward correction: raw is too high, voltage is low. This
+            // catches a false full. Even under load, an estimate that reads
+            // low is a safe false empty, so it always overrides; rest is not
+            // required.
+            $overridden = true;
+        } else {
+            // Upward correction: raw is too low, voltage is high. This can
+            // manufacture a false full if the high voltage is the charger
+            // rather than the state of charge. Block it while current is
+            // known to be flowing; allow it at rest or with no current signal.
+            $overridden = !self::isCurrentFlowing($batteryPowerWatts, $nominalVoltage, $capacityAh);
+        }
 
         return [
             'overridden' => $overridden,
@@ -317,6 +387,56 @@ final class BatterySocEstimator
             self::socForCellVoltage($curve, ($packVolts - $tolerance) / $cells),
             self::socForCellVoltage($curve, ($packVolts + $tolerance) / $cells),
         ];
+    }
+
+    /**
+     * Whether the battery is known to be charging or discharging, i.e. whether
+     * the measured voltage is a load/charge-influenced terminal voltage rather
+     * than a resting OCV reading. This licenses or blocks the upward override
+     * and the no-reported fail-closed case; it does not make the estimate more
+     * accurate.
+     *
+     * Uses the magnitude of battery power, so the sign does not matter:
+     * charging and discharging both count as flowing. A null or non-finite
+     * power is "no current signal", which is not flowing: the estimator falls
+     * back to the coarse cross-check rather than guessing.
+     *
+     * @param float|null $batteryPowerWatts Battery power in watts; null means no signal
+     * @param int|null   $nominalVoltage    Nominal pack voltage, for C-rate scaling
+     * @param float|null $capacityAh        Bank capacity in amp-hours, for C-rate scaling
+     */
+    private static function isCurrentFlowing(
+        ?float $batteryPowerWatts,
+        ?int $nominalVoltage,
+        ?float $capacityAh
+    ): bool {
+        if ($batteryPowerWatts === null || !is_finite($batteryPowerWatts)) {
+            return false;
+        }
+
+        return abs($batteryPowerWatts) > self::currentFlowThresholdWatts($nominalVoltage, $capacityAh);
+    }
+
+    /**
+     * The battery-power threshold, in watts, above which current counts as
+     * flowing. With a known capacity this is C/20 expressed in watts
+     * (nominal_voltage * capacity_ah / 20), the same moderate rate that means
+     * something at 12V/100Ah and 48V/100Ah alike. Without a capacity there is
+     * no C-rate to scale, so a coarse fixed watt threshold stands in.
+     *
+     * @param int|null   $nominalVoltage Nominal pack voltage, for C-rate scaling
+     * @param float|null $capacityAh     Bank capacity in amp-hours, for C-rate scaling
+     */
+    private static function currentFlowThresholdWatts(
+        ?int $nominalVoltage,
+        ?float $capacityAh
+    ): float {
+        if ($nominalVoltage !== null && $nominalVoltage > 0
+            && $capacityAh !== null && is_finite($capacityAh) && $capacityAh > 0.0) {
+            return $nominalVoltage * $capacityAh / 20.0;
+        }
+
+        return self::CURRENT_FLOW_FALLBACK_WATTS;
     }
 
     /**
