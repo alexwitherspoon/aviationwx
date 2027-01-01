@@ -162,7 +162,7 @@ function checkDataOutageStatus(string $airportId, array $airport, ?array $cached
     }
     
     // Handle outage state file for persistence across cache loss
-    $outageStateFile = __DIR__ . '/../../cache/outage_' . $airportId . '.json';
+    $outageStateFile = getOutageCachePath($airportId);
     
     if ($allStale) {
         // All sources are stale - check/create outage state file

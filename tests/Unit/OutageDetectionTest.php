@@ -19,6 +19,10 @@ class OutageDetectionTest extends TestCase
 {
     private $cacheDir;
     private $testAirportId = 'test-outage';
+    // Mixed case on purpose: the old hardcoded outage path kept the raw
+    // case while getOutageCachePath() lowercases, so only a mismatched id
+    // tells the two writers apart under the default cache dir. (#581)
+    private $pathProbeAirportId = 'K581Probe';
     
     protected function setUp(): void
     {
@@ -46,7 +50,12 @@ class OutageDetectionTest extends TestCase
             getWeatherCachePath($this->testAirportId),
             getOutageCachePath($this->testAirportId),
             getCacheSymlinkPath($this->testAirportId, 0, 'jpg'),
-            getCacheSymlinkPath($this->testAirportId, 0, 'webp')
+            getCacheSymlinkPath($this->testAirportId, 0, 'webp'),
+            // Both the helper path and the old hardcoded one for the path
+            // probe, so debris from a failed run can't leak across tests.
+            getWeatherCachePath($this->pathProbeAirportId),
+            getOutageCachePath($this->pathProbeAirportId),
+            dirname(__DIR__, 2) . '/cache/outage_' . $this->pathProbeAirportId . '.json'
         ];
         
         foreach ($files as $file) {
@@ -158,6 +167,36 @@ class OutageDetectionTest extends TestCase
         $this->assertArrayHasKey('outage_start', $outageState);
         $this->assertArrayHasKey('last_checked', $outageState);
         $this->assertEquals($staleTimestamp, $outageState['outage_start']);
+    }
+    
+    /**
+     * Test that outage state follows getOutageCachePath(): honors CACHE_BASE_DIR
+     * and lowercases the airport id, instead of a hardcoded repo cache path (#581).
+     */
+    public function testCheckDataOutageStatus_MixedCaseAirportId_UsesCachePathHelper(): void
+    {
+        $airport = [
+            'weather_sources' => [['type' => 'tempest', 'station_id' => '12345']]
+        ];
+        
+        // 4 hours old - exceeds failclosed threshold of 3 hours
+        $staleTimestamp = time() - (4 * 3600);
+        $weatherData = [
+            'obs_time_primary' => $staleTimestamp,
+            'last_updated_primary' => $staleTimestamp
+        ];
+        file_put_contents(getWeatherCachePath($this->pathProbeAirportId), json_encode($weatherData));
+        
+        checkDataOutageStatus($this->pathProbeAirportId, $airport);
+        
+        $this->assertFileExists(
+            getOutageCachePath($this->pathProbeAirportId),
+            'Outage state must land at getOutageCachePath(), under CACHE_BASE_DIR'
+        );
+        $this->assertFileDoesNotExist(
+            dirname(__DIR__, 2) . '/cache/outage_' . $this->pathProbeAirportId . '.json',
+            'Outage state must not go to the hardcoded repo cache path'
+        );
     }
     
     /**
