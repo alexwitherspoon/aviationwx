@@ -7,16 +7,22 @@ use PHPUnit\Framework\TestCase;
 final class SponsorApplicationApiTest extends TestCase
 {
     private string $exchangeRoot;
+    private string $cacheRoot;
 
     protected function setUp(): void
     {
         $this->exchangeRoot = sys_get_temp_dir() . '/aviationwx-sponsor-api-' . bin2hex(random_bytes(4));
         mkdir($this->exchangeRoot . '/in/sponsor-applications', 0750, true);
+        // Isolated cache root handed to each request subprocess so rate-limit
+        // counters land here instead of the repo-default cache/ fallback.
+        $this->cacheRoot = sys_get_temp_dir() . '/aviationwx-sponsor-cache-' . bin2hex(random_bytes(4));
+        mkdir($this->cacheRoot, 0750, true);
     }
 
     protected function tearDown(): void
     {
         $this->removeTree($this->exchangeRoot);
+        $this->removeTree($this->cacheRoot);
     }
 
     public function testEndpoint_Returns404WhenContributionsDisabled(): void
@@ -148,6 +154,26 @@ final class SponsorApplicationApiTest extends TestCase
         self::assertSame('3600', $result['headers']['retry-after'] ?? '');
     }
 
+    public function testEndpoint_RateLimitCounterWritesToIsolatedCacheRoot(): void
+    {
+        // The subprocess's rate-limit counter is its only cache write, and the
+        // handler writes it before any body validation, so a single well-formed
+        // POST is enough to prove where it lands. Without the cache root passed
+        // through, the counter falls back to the repo-default cache/ instead.
+        $this->runEndpoint([
+            'REQUEST_METHOD' => 'POST',
+            'body' => $this->validBody(),
+            'remote_addr' => $this->uniqueTestIp(),
+        ], $this->contributionsConfigPath());
+
+        $counters = glob($this->cacheRoot . '/rate_limits/*/*.json') ?: [];
+        self::assertNotEmpty(
+            $counters,
+            'rate-limit counters must be written under the cache root handed to '
+            . 'the subprocess, not the repo-default cache/ fallback'
+        );
+    }
+
     /**
      * @param array{REQUEST_METHOD?: string, body?: array<string, mixed>, remote_addr?: string} $options
      *
@@ -192,6 +218,16 @@ if (!defined('AVIATIONWX_LOG_DIR')) {
 }
 @mkdir(AVIATIONWX_LOG_DIR, 0755, true);
 @touch(AVIATIONWX_LOG_DIR . '/app.log');
+// The child does not load tests/bootstrap.php, which is what maps
+// TEST_CACHE_DIR onto CACHE_BASE_DIR in the parent. Without this the rate
+// limiter falls back to the repo-default cache/ (cache-paths.php) and either
+// fails open when that dir is not writable or leaks counters into the shared
+// cache. Pin it to the per-test isolated root before the handler loads
+// cache-paths.php.
+$testCacheDir = getenv('TEST_CACHE_DIR');
+if (is_string($testCacheDir) && $testCacheDir !== '' && !defined('CACHE_BASE_DIR')) {
+    define('CACHE_BASE_DIR', rtrim($testCacheDir, '/'));
+}
 define('AVIATIONWX_SPONSOR_APPLICATION_TEST_MODE', true);
 $GLOBALS['AVIATIONWX_SPONSOR_APPLICATION_CAPTURED_HEADERS'] = [];
 $_SERVER['REQUEST_METHOD'] = getenv('SPONSOR_API_METHOD');
@@ -222,6 +258,7 @@ PHP;
             'SPONSOR_API_METHOD' => $method,
             'SPONSOR_APPLICATION_TEST_INPUT' => $payload,
             'SPONSOR_API_REMOTE_ADDR' => $options['remote_addr'] ?? $this->uniqueTestIp(),
+            'TEST_CACHE_DIR' => $this->cacheRoot,
         ];
         $descriptor = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
         $proc = proc_open([PHP_BINARY, $tmp], $descriptor, $pipes, null, $env);
