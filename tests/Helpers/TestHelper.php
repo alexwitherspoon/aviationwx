@@ -142,3 +142,51 @@ function notamTestTimesUpcomingLaterTodayUtc(): array
     ];
 }
 
+/**
+ * NOTAM start/end UTC strings for a restriction active right now: starts one
+ * hour before now, ends two hours after. Companion to
+ * notamTestTimesUpcomingLaterTodayUtc() for tests that serve or classify a
+ * record and need the window open at any run time, so a fixture window cannot
+ * expire on the calendar.
+ *
+ * @return array{start_time_utc: string, end_time_utc: string}
+ */
+function notamTestTimesActiveNowUtc(): array
+{
+    $now = time();
+    return [
+        'start_time_utc' => gmdate('Y-m-d\TH:i:s\Z', $now - 3600),
+        'end_time_utc' => gmdate('Y-m-d\TH:i:s\Z', $now + 7200),
+    ];
+}
+
+/**
+ * Rebase the GML validity window in AIXM NOTAM content onto the current time,
+ * so a fixture with fixed start/end dates cannot expire during a test run.
+ *
+ * Replaces the gml:beginPosition and gml:endPosition values with the
+ * active-now window from notamTestTimesActiveNowUtc(). Works on raw AIXM XML
+ * and on the JSON envelope that embeds AIXM XML strings.
+ *
+ * @param string $content Raw AIXM XML or a JSON envelope embedding it
+ * @return string Content with the validity window rebased onto now
+ */
+function notamAixmFixtureWithActiveValidityWindow(string $content): string
+{
+    $times = notamTestTimesActiveNowUtc();
+
+    // Stop at the next "<" so the rebase survives JSON-escaped closing tags
+    // (json_encode default emits <\/); the closing tag is left untouched.
+    $rewritten = preg_replace(
+        '/<gml:beginPosition>[^<]*/',
+        '<gml:beginPosition>' . $times['start_time_utc'],
+        $content
+    ) ?? $content;
+
+    return preg_replace(
+        '/<gml:endPosition>[^<]*/',
+        '<gml:endPosition>' . $times['end_time_utc'],
+        $rewritten
+    ) ?? $rewritten;
+}
+

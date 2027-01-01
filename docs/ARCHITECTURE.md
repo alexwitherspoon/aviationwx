@@ -152,7 +152,7 @@ Part of the **Internal API** (see [API.md](API.md)): JSON for the web dashboard;
 8. Daily tracking (temp extremes, peak gust)
 9. Cache and serve response
 
-**Observation vs fetch for "Last updated"**: Aggregate weather JSON includes both observation timestamps (`obs_time_*`, `_field_obs_time_map`) and fetch timestamps (`last_updated_*`). The airport UI must label **observation** time for the human "Last updated" line; see [Airport "Last updated": observation time vs fetch time](DATA_FLOW.md#airport-last-updated-observation-vs-fetch-time).
+**Observation vs fetch for "Last updated"**: Aggregate weather JSON includes both observation timestamps (`obs_time_*`, `_field_obs_time_map`) and fetch timestamps (`last_updated_*`). The airport UI must label **observation** time for the human "Last updated" line; see [Airport "Last updated": observation time vs fetch time](DATA_FLOW.md#airport-last-updated-observation-time-vs-fetch-time).
 
 ### Scheduler System
 
@@ -624,7 +624,7 @@ See [DATA_FLOW.md](DATA_FLOW.md#notam-data-fetching) for detailed NOTAM processi
 - **Why**: Pilots need recency of **conditions**, not recency of **our HTTP fetch**. Using max(fetch, obs) for the label can overstate how fresh the observation is.
 - **Implementation**: `pickObservationUnixTimestamp` / `lastUpdatedDateFromWeather` in `public/js/weather-timestamp-utils.js`; PHP aggregate `last_updated` remains max-of-candidates for metadata staleness (different purpose).
 - **Regression tests**: `tests/js/weather-timestamp-utils.test.js`
-- **Detail**: [DATA_FLOW.md (Airport "Last updated")](DATA_FLOW.md#airport-last-updated-observation-vs-fetch-time)
+- **Detail**: [DATA_FLOW.md (Airport "Last updated")](DATA_FLOW.md#airport-last-updated-observation-time-vs-fetch-time)
 
 ### 10. Partner Logo Contrast Tiles
 

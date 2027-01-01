@@ -45,7 +45,7 @@ final class NmsFdcAirspaceBulkTest extends TestCase
             self::fail('Missing FDC fixture');
         }
 
-        return $raw;
+        return notamAixmFixtureWithActiveValidityWindow($raw);
     }
 
     public function testBuildFdcQueryParams_UsesClassificationAndAirspaceFeature(): void
