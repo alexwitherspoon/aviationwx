@@ -20,7 +20,7 @@ For how external catalogs and live feeds are **classified** (planes, consumer fe
 10. [Data Display on Dashboard](#data-display-on-dashboard)
 11. [Airport country resolution (geometry aggregate)](#airport-country-resolution-geometry-aggregate)
 12. [Runway fusion inventory (computed runway reference)](#runway-fusion-inventory-computed-runway-reference)
-13. [Airport "Last updated": observation time vs fetch time](#airport-last-updated-observation-vs-fetch-time)
+13. [Airport "Last updated": observation time vs fetch time](#airport-last-updated-observation-time-vs-fetch-time)
 14. [Density Altitude Performance](#density-altitude-performance) (under [Weather Data Calculations](#weather-data-calculations))
 
 ---

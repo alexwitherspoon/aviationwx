@@ -259,7 +259,7 @@ vendor/bin/phpunit --testsuite Integration
 
 Small **Node** test runners (no Jest) for shared frontend utilities. Run via `make test-ci` (or `node tests/js/<file>.test.js`).
 
-**Safety-critical**: `tests/js/weather-timestamp-utils.test.js` locks in **observation time vs server fetch time** for the airport "Last updated" line (`pickObservationUnixTimestamp`, `lastUpdatedDateFromWeather`). See [DATA_FLOW.md](DATA_FLOW.md#airport-last-updated-observation-vs-fetch-time).
+**Safety-critical**: `tests/js/weather-timestamp-utils.test.js` locks in **observation time vs server fetch time** for the airport "Last updated" line (`pickObservationUnixTimestamp`, `lastUpdatedDateFromWeather`). See [DATA_FLOW.md](DATA_FLOW.md#airport-last-updated-observation-time-vs-fetch-time).
 
 ### Browser Tests (`tests/Browser/`)
 
