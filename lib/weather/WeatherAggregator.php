@@ -63,7 +63,7 @@ class WeatherAggregator {
      *         `last_updated` / `last_updated_iso` from normalizeAggregateLastUpdatedTimes() (max of
      *         observation and fetch candidates for API/staleness). The airport dashboard uses
      *         observation-first display for the human "Last updated" line; see
-     *         docs/DATA_FLOW.md#airport-last-updated-observation-vs-fetch-time.
+     *         docs/DATA_FLOW.md#airport-last-updated-observation-time-vs-fetch-time.
      */
     public function aggregate(
         array $snapshots,
@@ -139,7 +139,7 @@ class WeatherAggregator {
         // STEP 4: Add metadata (observation vs fetch times; safety-critical display policy)
         // ═══════════════════════════════════════════════════════════════════
         // Rationale: pilots need observation recency, not only HTTP fetch recency. Policy split
-        // is documented on aggregate() and in docs/DATA_FLOW.md#airport-last-updated-observation-vs-fetch-time.
+        // is documented on aggregate() and in docs/DATA_FLOW.md#airport-last-updated-observation-time-vs-fetch-time.
 
         $result['_field_obs_time_map'] = $fieldObsTimeMap;
         $result['_field_source_map'] = $fieldSourceMap;

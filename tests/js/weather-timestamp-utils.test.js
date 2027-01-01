@@ -4,7 +4,7 @@
  * Pilots rely on "Last updated" to judge observation recency. The airport UI uses
  * observation times (METAR/sensor obs, field map) rather than fetch/cache times when available.
  *
- * Product policy and field meanings: docs/DATA_FLOW.md#airport-last-updated-observation-vs-fetch-time
+ * Product policy and field meanings: docs/DATA_FLOW.md#airport-last-updated-observation-time-vs-fetch-time
  *
  * Run with: node tests/js/weather-timestamp-utils.test.js
  */

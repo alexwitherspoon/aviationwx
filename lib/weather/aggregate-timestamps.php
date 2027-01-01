@@ -9,7 +9,7 @@
  *
  * Do not assume aggregate `last_updated` is safe to show as "when conditions were observed".
  * The airport dashboard uses `pickObservationUnixTimestamp` in `weather-timestamp-utils.js`
- * for that (observation max, else fetch). See docs/DATA_FLOW.md#airport-last-updated-observation-vs-fetch-time.
+ * for that (observation max, else fetch). See docs/DATA_FLOW.md#airport-last-updated-observation-time-vs-fetch-time.
  * Digit strings are accepted in the browser helper when JSON stores them as strings.
  *
  * @package AviationWX\Weather
