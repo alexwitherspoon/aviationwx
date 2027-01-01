@@ -240,9 +240,10 @@ function addExifTimestamp(string $filePath, ?int $timestamp = null, string $time
     }
 
     // The native stamp preserves Make, Model, and Orientation and writes all
-    // capture fields. The preserve flag is honored upstream by passing the
-    // embedded capture time in as $timestamp.
-    return exifNativeStamp($filePath, $timestamp, $timezone);
+    // capture fields. With preserveOriginalDateTime it keeps the camera's own
+    // DateTimeOriginal (and its OffsetTimeOriginal when present); GPS is
+    // written from the passed UTC timestamp either way.
+    return exifNativeStamp($filePath, $timestamp, $timezone, $preserveOriginalDateTime);
 }
 
 /**

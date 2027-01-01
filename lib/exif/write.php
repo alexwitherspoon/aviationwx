@@ -3,9 +3,11 @@
 /**
  * Self-contained EXIF stamp writer.
  *
- * Builds a little-endian EXIF block with the nine tags the pipeline writes,
- * splices it into JPEG, PNG, or WebP, writes atomically, restores mtime, and
- * verifies by reading back. XMP is deliberately not written (EXIF-only policy).
+ * Builds a little-endian EXIF block carrying only what the allowlist
+ * permits: the managed metadata the pipeline writes, plus Make, Model, and
+ * Orientation from the camera. Splices it into JPEG, PNG, or WebP, writes
+ * atomically, restores mtime, and verifies by reading back. XMP is
+ * deliberately not written (EXIF-only policy).
  */
 
 require_once __DIR__ . '/jpeg.php';
@@ -13,19 +15,53 @@ require_once __DIR__ . '/png.php';
 require_once __DIR__ . '/webp.php';
 
 /**
- * Read Make, Model, and Orientation from an existing image's EXIF, if present.
+ * Tags a stamp may carry over from the camera's original EXIF block.
  *
- * Used on stamp so these display-relevant and provenance tags survive a block
- * replacement, matching exiftool's preserve-on-overwrite behavior.
+ * The allowlist is judged by what a downstream analyst would reasonably use
+ * in aggregate, not by this service's runtime needs: Make, Model, and
+ * Orientation. Everything else is dropped: thumbnails, MakerNotes, serials,
+ * owner names, Software, HostComputer, lens and exposure data.
+ */
+if (!defined('EXIF_STAMP_CARRY_ALLOWLIST')) {
+    define('EXIF_STAMP_CARRY_ALLOWLIST', [0x010F, 0x0110, 0x0112]);
+}
+
+/**
+ * Tags the stamp manages itself: attribution and YCbCr positioning in
+ * IFD0, capture time, user comment, color info, Exif version, and pixel
+ * dimensions in the Exif sub-IFD, GPS in the GPS IFD, plus the two sub-IFD
+ * pointers. The complete set exifNativeBuildTiff writes beyond carried tags
+ * (EXIF_STAMP_CARRY_ALLOWLIST).
+ */
+if (!defined('EXIF_STAMP_MANAGED_TAGS')) {
+    define('EXIF_STAMP_MANAGED_TAGS', [
+        0x010E, 0x013B, 0x8298, 0x0213, 0x8769, 0x8825,
+        0x9000, 0x9101, 0x9003, 0x9011, 0x9286, 0xA001, 0xA002, 0xA003,
+        0x0000, 0x0007, 0x001D,
+    ]);
+}
+
+/**
+ * Read the fields a stamp carries over from an existing image's EXIF.
+ *
+ * Make, Model, and Orientation come from IFD0 and always survive a block
+ * replacement, matching exiftool's preserve-on-overwrite behavior. The
+ * camera's DateTimeOriginal and OffsetTimeOriginal are read too so preserve
+ * mode can keep the camera's own capture time; the caller decides whether to
+ * use them.
  *
  * @param string $path Image path
- * @return array{make: ?string, model: ?string, orientation: ?int}
+ * @return array{make: ?string, model: ?string, orientation: ?int, dateTimeOriginal: ?string, offsetTimeOriginal: ?string}
  */
-function exifNativeReadIfd0Carry(string $path): array
+function exifNativeReadCarry(string $path): array
 {
+    $empty = [
+        'make' => null, 'model' => null, 'orientation' => null,
+        'dateTimeOriginal' => null, 'offsetTimeOriginal' => null,
+    ];
     $bytes = @file_get_contents($path);
     if ($bytes === false) {
-        return ['make' => null, 'model' => null, 'orientation' => null];
+        return $empty;
     }
 
     $tiff = null;
@@ -37,10 +73,11 @@ function exifNativeReadIfd0Carry(string $path): array
         $tiff = exifNativeWebpExtractTiff($bytes);
     }
     if ($tiff === null) {
-        return ['make' => null, 'model' => null, 'orientation' => null];
+        return $empty;
     }
 
-    $ifd0 = (exifNativeParseTiffTags($tiff))['ifd0'] ?? [];
+    $groups = exifNativeParseTiffTags($tiff);
+    $ifd0 = $groups['ifd0'] ?? [];
     $make = isset($ifd0[0x010F]) && is_string($ifd0[0x010F]) ? $ifd0[0x010F] : null;
     $model = isset($ifd0[0x0110]) && is_string($ifd0[0x0110]) ? $ifd0[0x0110] : null;
     $orientation = $ifd0[0x0112] ?? null;
@@ -49,7 +86,16 @@ function exifNativeReadIfd0Carry(string $path): array
     }
     $orientation = is_int($orientation) ? $orientation : null;
 
-    return ['make' => $make, 'model' => $model, 'orientation' => $orientation];
+    // The camera's capture pair lives in the Exif sub-IFD, not IFD0. Carried
+    // verbatim: preserve mode keeps the camera's own local time and offset.
+    $exif = $groups['exif'] ?? [];
+    $dateTimeOriginal = isset($exif[0x9003]) && is_string($exif[0x9003]) ? $exif[0x9003] : null;
+    $offsetTimeOriginal = isset($exif[0x9011]) && is_string($exif[0x9011]) ? $exif[0x9011] : null;
+
+    return [
+        'make' => $make, 'model' => $model, 'orientation' => $orientation,
+        'dateTimeOriginal' => $dateTimeOriginal, 'offsetTimeOriginal' => $offsetTimeOriginal,
+    ];
 }
 
 /**
@@ -153,12 +199,19 @@ function exifNativeContainerDimensions(string $bytes): ?array
  * Make, Model, and Orientation from an existing EXIF are preserved so a block
  * replacement does not change display or provenance behavior.
  *
+ * With $preserveOriginalDateTime, the camera's own DateTimeOriginal is kept as
+ * the audit record of its local clock and GPS is written from the passed UTC
+ * timestamp. OffsetTimeOriginal travels with the camera time when the camera
+ * wrote one; when it wrote a time but no offset, the airport-local offset is
+ * written rather than inventing one.
+ *
  * @param string $path Path to the image to stamp
  * @param int|null $timestamp Canonical capture time; null uses file mtime
  * @param string $timezone IANA timezone for the local DateTimeOriginal
+ * @param bool $preserveOriginalDateTime Keep the camera's DateTimeOriginal instead of rewriting it
  * @return bool True when the stamp was written and verified
  */
-function exifNativeStamp(string $path, ?int $timestamp = null, string $timezone = 'UTC'): bool
+function exifNativeStamp(string $path, ?int $timestamp = null, string $timezone = 'UTC', bool $preserveOriginalDateTime = false): bool
 {
     if (!is_readable($path)) {
         return false;
@@ -175,16 +228,29 @@ function exifNativeStamp(string $path, ?int $timestamp = null, string $timezone 
         return false;
     }
 
-    $carry = exifNativeReadIfd0Carry($path);
+    $carry = exifNativeReadCarry($path);
 
     $bytes = @file_get_contents($path);
     if ($bytes === false) {
         return false;
     }
 
+    // In preserve mode the camera's own capture time is the audit record; GPS
+    // is still written from the passed UTC timestamp below. If the camera wrote
+    // a DateTimeOriginal but no offset, use the airport-local offset rather
+    // than inventing one.
+    $dateTimeOriginal = $local['date_time'];
+    $offsetTimeOriginal = $local['offset'];
+    if ($preserveOriginalDateTime && !empty($carry['dateTimeOriginal'])) {
+        $dateTimeOriginal = $carry['dateTimeOriginal'];
+        if (!empty($carry['offsetTimeOriginal'])) {
+            $offsetTimeOriginal = $carry['offsetTimeOriginal'];
+        }
+    }
+
     $values = [
-        'dt' => $local['date_time'],
-        'offset' => $local['offset'],
+        'dt' => $dateTimeOriginal,
+        'offset' => $offsetTimeOriginal,
         'gpsDate' => gmdate('Y:m:d', $timestamp),
         'gpsTime' => [
             (int) gmdate('H', $timestamp),
@@ -221,7 +287,7 @@ function exifNativeStamp(string $path, ?int $timestamp = null, string $timezone 
         return false;
     }
 
-    return exifNativeWriteAtomically($path, $next) && exifNativeVerifyStamp($path, $local['date_time'], $timestamp);
+    return exifNativeWriteAtomically($path, $next) && exifNativeVerifyStamp($path, $dateTimeOriginal, $timestamp);
 }
 
 /**
@@ -489,6 +555,10 @@ function exifNativeEntry(int $tag, int $type, int $count, int|string $value): st
 /**
  * Replace or insert an Exif APP1 segment in a JPEG.
  *
+ * Any Exif APP1 beyond the first is dropped, not kept: the stamped JPEG
+ * carries exactly one EXIF block, or a foreign block rides along beside
+ * the compliant one and the allowlist has a hole.
+ *
  * @param string $bytes JPEG bytes
  * @param string $exifPayload 'Exif\0\0' + TIFF
  * @return string|null New JPEG bytes, or null on structural error
@@ -508,17 +578,20 @@ function exifNativeSpliceJpeg(string $bytes, string $exifPayload): ?string
     }
 
     $pos = 2;
+    $out = substr($bytes, 0, 2); // SOI; segments accumulate after it.
+    $replaced = false;
     while ($pos + 4 <= $length) {
         $marker = (ord($bytes[$pos]) << 8) | ord($bytes[$pos + 1]);
         if (($marker & 0xFF00) !== 0xFF00) {
             return null;
         }
         if ($marker === 0xFFD8 || ($marker >= 0xFFD0 && $marker <= 0xFFD7) || $marker === 0xFF01) {
+            $out .= substr($bytes, $pos, 2);
             $pos += 2;
             continue;
         }
         if ($marker === 0xFFDA) {
-            break; // Start of scan; insert before it.
+            break; // Start of scan; everything from here on is kept as-is.
         }
         $segLen = (ord($bytes[$pos + 2]) << 8) | ord($bytes[$pos + 3]);
         if ($segLen < 2 || $pos + 2 + $segLen > $length) {
@@ -526,12 +599,19 @@ function exifNativeSpliceJpeg(string $bytes, string $exifPayload): ?string
         }
         $data = substr($bytes, $pos + 4, $segLen - 2);
         if ($marker === 0xFFE1 && substr($data, 0, 6) === "Exif\x00\x00") {
-            // Replace in place.
-            return substr($bytes, 0, $pos)
-                . exifNativeJpegExifSegment($exifPayload)
-                . substr($bytes, $pos + 2 + $segLen);
+            if (!$replaced) {
+                $out .= exifNativeJpegExifSegment($exifPayload);
+                $replaced = true;
+            }
+            // Later Exif APP1 segments are dropped entirely.
+        } else {
+            $out .= substr($bytes, $pos, 2 + $segLen);
         }
         $pos += 2 + $segLen;
+    }
+
+    if ($replaced) {
+        return $out . substr($bytes, $pos);
     }
 
     // No Exif APP1: insert after the first APP0 (JFIF), else right after SOI.
@@ -561,6 +641,10 @@ function exifNativeJpegExifSegment(string $exifPayload): string
 /**
  * Replace or insert an eXIf chunk in a PNG.
  *
+ * Any eXIf chunk beyond the first is dropped, not kept: the stamped PNG
+ * carries exactly one EXIF block, or a foreign block rides along beside
+ * the compliant one and the allowlist has a hole.
+ *
  * @param string $bytes PNG bytes
  * @param string $exifPayload 'Exif\0\0' + TIFF
  * @return string|null New PNG bytes, or null on structural error
@@ -579,6 +663,8 @@ function exifNativeSplicePng(string $bytes, string $exifPayload): ?string
 
     $pos = 8;
     $length = strlen($bytes);
+    $out = ''; // Chunks to keep, in order, after the signature.
+    $replaced = false;
     while ($pos + 8 <= $length) {
         $chunkLen = exifNativeBeUint32($bytes, $pos);
         $type = substr($bytes, $pos + 4, 4);
@@ -588,11 +674,19 @@ function exifNativeSplicePng(string $bytes, string $exifPayload): ?string
             return null;
         }
         if ($type === 'eXIf') {
-            return substr($bytes, 0, $pos)
-                . exifNativePngExifChunk($exifPayload)
-                . substr($bytes, $dataEnd + 4);
+            if (!$replaced) {
+                $out .= exifNativePngExifChunk($exifPayload);
+                $replaced = true;
+            }
+            // Later eXIf chunks are dropped entirely.
+        } else {
+            $out .= substr($bytes, $pos, $dataEnd + 4 - $pos);
         }
         $pos = $dataEnd + 4;
+    }
+
+    if ($replaced) {
+        return substr($bytes, 0, 8) . $out;
     }
 
     // No eXIf: insert after IHDR, the first chunk.
@@ -615,6 +709,10 @@ function exifNativePngExifChunk(string $exifPayload): string
 /**
  * Replace or insert an EXIF chunk in a WebP RIFF container.
  *
+ * Every existing EXIF chunk is dropped, duplicates included: the stamped
+ * WebP carries exactly one EXIF block, or a foreign block rides along
+ * beside the compliant one and the allowlist has a hole.
+ *
  * @param string $bytes WebP bytes
  * @param string $exifPayload 'Exif\0\0' + TIFF
  * @return string|null New WebP bytes, or null on structural error
@@ -630,13 +728,12 @@ function exifNativeSpliceWebp(string $bytes, string $exifPayload): ?string
         $exifPayload = substr($exifPayload, 6);
     }
 
-    // Remove the existing EXIF chunk first, then rebuild: ensure a VP8X chunk
+    // Strip every existing EXIF chunk first, then rebuild: ensure a VP8X chunk
     // with the EXIF flag leads, and append the new EXIF chunk after the image.
-    // Rebuilding from the EXIF-stripped base keeps all offsets valid no matter
-    // where the original EXIF chunk sat.
+    // Rebuilding from the stripped base keeps all offsets valid no matter
+    // where the original chunks sat.
     $length = strlen($bytes);
-    $revStart = -1;
-    $revEnd = -1;
+    $base = substr($bytes, 0, 12); // RIFF header; the chunks follow.
     $pos = 12;
     while ($pos + 8 <= $length) {
         $fourcc = substr($bytes, $pos, 4);
@@ -646,17 +743,13 @@ function exifNativeSpliceWebp(string $bytes, string $exifPayload): ?string
         if ($dataEnd > $length) {
             return null;
         }
-        if ($fourcc === 'EXIF') {
-            $revStart = $pos;
-            $revEnd = $dataEnd + ($chunkLen % 2);
-            break; // only replace the first EXIF chunk
+        if ($fourcc !== 'EXIF') {
+            $base .= substr($bytes, $pos, $dataEnd + ($chunkLen % 2) - $pos);
         }
-        $pos = $dataStart + $chunkLen + ($chunkLen % 2);
+        // Every EXIF chunk is dropped here; the fresh one is appended after
+        // the image below.
+        $pos = $dataEnd + ($chunkLen % 2);
     }
-
-    $base = $revStart >= 0
-        ? substr($bytes, 0, $revStart) . substr($bytes, $revEnd)
-        : $bytes;
 
     // Re-scan the base for VP8X and the first image chunk; offsets are fresh
     // after the removal above.
@@ -933,7 +1026,65 @@ function exifNativeWriteAtomically(string $path, string $content): bool
 }
 
 /**
- * Read back a stamped file and confirm the capture time and GPS wrote.
+ * Confirm the written EXIF block carries only allowlisted and managed tags.
+ *
+ * The stamp builds a fresh block, so a foreign tag here means a splicing
+ * mistake or a writer regression, not camera data. Fails closed: an
+ * unreadable file, an unsupported container, a missing or unparseable block,
+ * a sub-IFD pointer outside IFD0, or any tag outside the allowlist all
+ * return false.
+ *
+ * @param string $path Image path
+ * @return bool
+ */
+function exifNativeVerifyBlockAllowlist(string $path): bool
+{
+    $bytes = @file_get_contents($path);
+    if ($bytes === false) {
+        return false;
+    }
+
+    $tiff = null;
+    if (substr($bytes, 0, 2) === "\xFF\xD8") {
+        $tiff = exifNativeJpegExtractTiff($bytes);
+    } elseif (substr($bytes, 0, 8) === "\x89PNG\r\n\x1a\n") {
+        $tiff = exifNativePngExtractTiff($bytes);
+    } elseif (substr($bytes, 0, 4) === 'RIFF' && substr($bytes, 8, 4) === 'WEBP') {
+        $tiff = exifNativeWebpExtractTiff($bytes);
+    }
+    if ($tiff === null) {
+        return false;
+    }
+
+    $groups = exifNativeParseTiffTags($tiff);
+    if (empty($groups['ifd0'])) {
+        return false; // No IFD0 or unparseable: the block cannot be confirmed.
+    }
+
+    $allowed = array_merge(EXIF_STAMP_CARRY_ALLOWLIST, EXIF_STAMP_MANAGED_TAGS);
+    foreach ($groups as $group => $entries) {
+        foreach (array_keys($entries) as $tag) {
+            $tag = (int) $tag;
+            // Sub-IFD pointers are only meaningful in IFD0. A 0x8769 or
+            // 0x8825 anywhere else aims at an IFD the parser never reads,
+            // which is how a foreign tag hides from the key check.
+            if ($group !== 'ifd0' && ($tag === 0x8769 || $tag === 0x8825)) {
+                return false;
+            }
+            if (!in_array($tag, $allowed, true)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/**
+ * Read back a stamped file and confirm the capture time and GPS wrote, and
+ * that the written block stays inside the allowlist.
+ *
+ * Fails closed on every leg: unreadable or unparseable file, wrong values,
+ * a missing GPS block, or any tag outside the allowlist.
  */
 function exifNativeVerifyStamp(string $path, string $expectedLocale, int $expectedUtc): bool
 {
@@ -945,6 +1096,9 @@ function exifNativeVerifyStamp(string $path, string $expectedLocale, int $expect
         return false;
     }
     if (!isset($result['GpsDateStamp'], $result['GpsTimeComponents'])) {
+        return false;
+    }
+    if (!exifNativeVerifyBlockAllowlist($path)) {
         return false;
     }
     return exifNativeGpsUtcTimestamp($result['GpsDateStamp'], $result['GpsTimeComponents']) === $expectedUtc;

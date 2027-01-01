@@ -662,6 +662,37 @@ class ExifUtilsTest extends TestCase
     }
 
     /**
+     * normalizeExifToUtc Case D passes preserveOriginalDateTime=true when the
+     * camera's clock sits at a timezone offset. The camera's DateTimeOriginal
+     * and OffsetTimeOriginal are the audit record of its local time and must
+     * survive the stamp. GPS is written from the corrected UTC either way.
+     */
+    public function testAddExifTimestamp_PreserveKeepsCameraCapturePair(): void
+    {
+        $src = __DIR__ . '/../Fixtures/webcam-exif/rich_metadata.jpg';
+        $path = $this->testDir . '/preserve-pair.jpg';
+        $ts = strtotime('2025-03-04 05:06:07 UTC');
+
+        copy($src, $path);
+        $this->assertTrue(addExifTimestamp($path, $ts, 'UTC', true));
+
+        $result = exifNativeRead($path);
+        $this->assertSame('2026:05:04 03:02:01', $result['DateTimeOriginal'] ?? null,
+            'camera local time must survive a preserve stamp');
+        $this->assertSame('+09:00', $result['OffsetTimeOriginal'] ?? null,
+            'the camera offset must travel with the camera time');
+        $this->assertSame('2025:03:04', $result['GpsDateStamp'] ?? null);
+
+        // Without preserve, the pair is rewritten from the passed timestamp.
+        copy($src, $path);
+        $this->assertTrue(addExifTimestamp($path, $ts, 'UTC', false));
+
+        $result = exifNativeRead($path);
+        $this->assertSame('2025:03:04 05:06:07', $result['DateTimeOriginal'] ?? null);
+        $this->assertSame('+00:00', $result['OffsetTimeOriginal'] ?? null);
+    }
+
+    /**
      * writeImageCredit writes the credit tags to a rendered PNG and preserves
      * its mtime, matching the exiftool -P behavior it replaces.
      */
