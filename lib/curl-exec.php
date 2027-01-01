@@ -11,8 +11,11 @@
  * when a deploy stop lands exits 143 promptly instead of riding out the
  * response or the grace-period SIGKILL.
  *
- * Callers: the weather refresh (scripts/fetch-weather.php) and the webcam
- * acquisition paths in lib/webcam-acquisition.php.
+ * Callers: the weather refresh (scripts/fetch-weather.php), the webcam
+ * acquisition paths in lib/webcam-acquisition.php, the NOTAM NMS GET in
+ * lib/notam/http.php, the NOTAM bearer-token fetch in lib/notam/auth.php,
+ * and the VRM station-power GET in
+ * lib/station-power/provider/VrmStationPowerProvider.php.
  */
 
 /**
@@ -64,11 +67,6 @@ function curlExecWithSignalDispatch(\CurlHandle $ch): array
         }
     } while ($stillRunning > 0);
 
-    // The transport error code lives on the multi info entry, not on the
-    // handle: curl_error() still reads empty on the handle while it stays
-    // attached to the multi after a failed transfer, and the entry's msg
-    // field is the completion constant (CURLMSG_DONE), not text.
-    $error = curl_error($ch);
     $failed = false;
     $failedCode = 0;
     while (($info = curl_multi_info_read($mh)) !== false) {
@@ -77,14 +75,21 @@ function curlExecWithSignalDispatch(\CurlHandle $ch): array
             $failedCode = (int) $info['result'];
         }
     }
-    if ($failed && $error === '') {
-        $error = curl_strerror($failedCode);
-    }
 
     $body = $failed ? false : curl_multi_getcontent($ch);
 
     curl_multi_remove_handle($mh, $ch);
     curl_multi_close($mh);
+
+    // The transport error text reads empty while the transfer is still being
+    // driven by the multi loop; it populates once the completion message is
+    // drained off the info queue. Reading it here, after teardown, gets the
+    // detailed text. Fall back to the completion constant's generic string
+    // if the handle still has no text.
+    $error = curl_error($ch);
+    if ($error === '' && $failed) {
+        $error = curl_strerror($failedCode);
+    }
 
     return [
         'body' => $body,

@@ -8,6 +8,7 @@
 require_once __DIR__ . '/../logger.php';
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../constants.php';
+require_once __DIR__ . '/../curl-exec.php';
 require_once __DIR__ . '/../notam-health.php';
 
 /**
@@ -67,9 +68,12 @@ function getNotamBearerToken(): ?string {
         ],
     ]);
     
-    $response = curl_exec($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $error = curl_error($ch);
+    // Signal-dispatched exec: a cancel lands mid-transfer, not after the response.
+    $result = curlExecWithSignalDispatch($ch);
+    $response = $result['body'];
+    $httpCode = $result['http_code'];
+    $error = $result['error'];
+    unset($ch);
     
     if ($httpCode !== 200 || $response === false) {
         notamHealthTrackRequest('auth', false, is_int($httpCode) ? $httpCode : null);

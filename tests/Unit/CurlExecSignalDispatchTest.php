@@ -6,11 +6,13 @@
  *
  * A pool worker that routes its transfer through this helper gets the
  * cancel signal mid-transfer instead of after the response. The weather
- * refresh caller (scripts/fetch-weather.php) and the webcam acquisition
- * paths (lib/webcam-acquisition.php) both use it; the acquisition-side
- * wiring has its own test in WebcamAcquisitionSignalDispatchTest. NOTAM
- * and station-power workers still call curl_exec directly and are
- * tracked in #573.
+ * refresh caller (scripts/fetch-weather.php), the webcam acquisition
+ * paths (lib/webcam-acquisition.php), the NOTAM NMS GET
+ * (lib/notam/http.php), and the VRM station-power GET
+ * (lib/station-power/provider/VrmStationPowerProvider.php) all use it;
+ * the acquisition-side wiring has its own test in
+ * WebcamAcquisitionSignalDispatchTest, and the NOTAM and station-power
+ * wiring in NotamStationPowerSignalDispatchTest.
  */
 
 use PHPUnit\Framework\TestCase;
