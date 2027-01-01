@@ -713,10 +713,15 @@ JSON;
                 'The check must block while a writer holds the backoff file'
             );
 
-            // Wait past the deadline while the lock is still held.
+            // Wait past the deadline while the lock is still held. The guard
+            // fails on a hang instead of asserting every spin: a per-iteration
+            // assertion made the suite's total assertion count depend on how
+            // many times this loop happened to iterate (#580).
             $guard = microtime(true) + 15;
             while (time() < $deadline + 1) {
-                $this->assertLessThan($guard, microtime(true), 'Test timed out waiting past the deadline');
+                if (microtime(true) > $guard) {
+                    $this->fail('Test timed out waiting past the deadline');
+                }
                 usleep(50000);
             }
 
