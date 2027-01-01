@@ -425,6 +425,10 @@ function runwayDisplayRunwayClosedFromNotam(string $rwyId, array $ends, array $n
  * @param array{aerodrome_closed: bool, closed_pair_designators: list<string>, closed_end_idents: list<string>} $notamClosures
  * @param array<string, string> $fieldSourcesOverride Per-field provenance from the fused artifact; overrides the computed labels
  * @param list<array<string, mixed>> $closureAliasRows Source rows of the fused pair, for NOTAM closure matching through published designators
+ * @param string|null $explicitSurfaceOverride Operator's top-level runway_surface for this pair on the
+ *   live path; the fused path bakes it into the source row instead. Resolved
+ *   after the runway_facts surface and before the source row's surface, so
+ *   both paths produce facts, then override, then source, then OurAirports.
  */
 function runwayDisplayFormatRunwayRow(
     array $sourceRow,
@@ -435,7 +439,8 @@ function runwayDisplayFormatRunwayRow(
     string $sourceName,
     ?float $declinationDeg,
     array $fieldSourcesOverride = [],
-    array $closureAliasRows = []
+    array $closureAliasRows = [],
+    ?string $explicitSurfaceOverride = null
 ): ?array {
     $rwyId = (string) ($sourceRow['rwy_id'] ?? '');
     if ($rwyId === '') {
@@ -462,11 +467,19 @@ function runwayDisplayFormatRunwayRow(
     );
     $widthFt = is_numeric($widthFt) ? (int) $widthFt : null;
 
+    // #465 parity: the live path hands the operator's top-level
+    // runway_surface in as $explicitSurfaceOverride; the fused path bakes
+    // it into the source row. Both resolve facts, then override, then
+    // source row, then OurAirports, with the override labeled config.
+    $surfaceConfigValue = $configRow['surface'] ?? null;
+    if (($surfaceConfigValue === null || $surfaceConfigValue === '') && $explicitSurfaceOverride !== null) {
+        $surfaceConfigValue = $explicitSurfaceOverride;
+    }
     [$surfaceCode, $surfaceSource] = runwayDisplayResolveFieldWithFallback(
         $configRow,
         $sourceRow['surface'] ?? null,
         $oaRow['surface'] ?? null,
-        $configRow['surface'] ?? null,
+        $surfaceConfigValue,
         $sourceName
     );
     $surfaceCode = is_string($surfaceCode) ? strtoupper(trim($surfaceCode)) : null;
@@ -729,6 +742,7 @@ function getRunwayDisplayForAirport(array $airport, ?string $airportId = null, a
     // airport, served only while the artifact is fresh. A stale or missing
     // artifact falls through to the live resolver below, so degradation is
     // exactly status quo. NOTAM closures stay a live overlay either way.
+    $explicitSurface = getConfigRunwaySurfaceOverride($airport);
     if ($resolvedAirportId !== '') {
         require_once __DIR__ . '/runway-fusion.php';
         $fusedEntry = runwayFusionEntryForAirport($resolvedAirportId, $GLOBALS['AVIATIONWX_CONFIG_PARSED_SHA'] ?? null);
@@ -738,7 +752,7 @@ function getRunwayDisplayForAirport(array $airport, ?string $airportId = null, a
                 $configFacts,
                 $notamClosures,
                 $declination,
-                getConfigRunwaySurfaceOverride($airport)
+                $explicitSurface
             );
             if ($fusedDisplay !== null) {
                 return $fusedDisplay;
@@ -778,6 +792,16 @@ function getRunwayDisplayForAirport(array $airport, ?string $airportId = null, a
         $sourceReference = 'Operator configuration';
     }
 
+    // #465 parity: the top-level runway_surface applies to the pair the
+    // operator's config row covers, the same pair the fused path's config
+    // winner carries it on. Strict key match, so a lettered-drift pair
+    // (config bare, NASR lettered) keeps its source surface here; pairs
+    // with no config row are never touched.
+    $configPairKey = '';
+    if ($configRunway !== null) {
+        $configPairKey = densityAltitudePerformanceNormalizeRunwayPairKey((string) ($configRunway['rwy_id'] ?? ''));
+    }
+
     if ($sourceRunways === []) {
         return null;
     }
@@ -807,6 +831,7 @@ function getRunwayDisplayForAirport(array $airport, ?string $airportId = null, a
         $configRow = $configFacts[$rwyKey] ?? [];
         $oaRow = $oaById[$rwyKey] ?? [];
         $rowSource = $runwaySource ?? 'unknown';
+        $overrideForPair = ($configPairKey !== '' && $rwyKey === $configPairKey) ? $explicitSurface : null;
 
         $row = runwayDisplayFormatRunwayRow(
             $sourceRow,
@@ -815,7 +840,10 @@ function getRunwayDisplayForAirport(array $airport, ?string $airportId = null, a
             $oaRow,
             $notamClosures,
             $rowSource,
-            $declination
+            $declination,
+            [],
+            [],
+            $overrideForPair
         );
         if ($row !== null) {
             $formatted[] = $row;

@@ -130,7 +130,7 @@ Use an absolute path: a relative value resolves against the working directory of
 | `default_preferences` | global default | Override unit toggle defaults for this airport |
 | **Density altitude performance** |||
 | `runway_length_ft` | NASR runways on file | Optional override for the density altitude performance cue. See [Density altitude performance overrides](#density-altitude-performance-overrides). |
-| `runway_surface` | `ASPH` when length override is set | NASR-style surface code when `runway_length_ft` is set (e.g. `TURF`, `ASPH`). Drives POH grass correction on non-paved surfaces. |
+| `runway_surface` | `ASPH` when length override is set | NASR-style surface code when `runway_length_ft` is set (e.g. `TURF`, `ASPH`). Drives POH grass correction on non-paved surfaces and the displayed surface of the config-covered runway pair. |
 | `runway_ends` | - | Optional per-end departure data when `runway_length_ft` is set. See [Density altitude performance overrides](#density-altitude-performance-overrides). |
 | `runway_facts` | NASR / OurAirports | Optional per-runway dashboard overrides (dimensions, surface, lights, traffic, calm wind ends). See [Runway display overrides](#runway-display-overrides). |
 | `ourairports_ident` | - | OurAirports open-data ident for internal runway joins (e.g. `US-4027`, `CYAV`). Not shown as the pilot-facing airport code. See [Density altitude performance overrides](#density-altitude-performance-overrides). |
@@ -170,7 +170,7 @@ Set `ourairports_ident` when the strip has no FAA or ICAO code but a row exists 
 
 US airports with a NASR match score **every** active land runway and map the cue from the global best-performing departure end. Obstructions use approach-side filing on the reciprocal end (same as NASR).
 
-When `runway_length_ft` is set on an airport, that length replaces NASR and OurAirports runway selection. Optional `runway_surface` sets the surface code for POH grass correction (non-paved surfaces add 15% of ground roll to chart total).
+When `runway_length_ft` is set on an airport, that length replaces NASR and OurAirports runway selection. Optional `runway_surface` sets the surface code for POH grass correction (non-paved surfaces add 15% of ground roll to chart total). The display paths use the same code for the runway pair whose designator matches the operator's config row: the per-pair `runway_facts` `surface` wins, then `runway_surface`, then the source row's surface. Other pairs keep their source surface.
 
 Optional `runway_ends` supplies per-threshold data (NASR-aligned) when NASR and OurAirports have no usable runway row (private strips, pending OurAirports submissions). Each entry:
 
@@ -183,6 +183,8 @@ Optional `runway_ends` supplies per-threshold data (NASR-aligned) when NASR and 
 | `obstruction.dist_ft` | Distance from this threshold to the obstacle along the centerline (approach side; affects departure from the **opposite** end) |
 | `obstruction.slope` | Obstacle clearance slope (e.g. `20` for 20:1) |
 | `obstruction.type` | Optional label (e.g. `TREES`, `HILL`) |
+
+`runway_ends` must define **both ends** of the runway: exactly two `end_id` entries, reciprocal (e.g. `17` and `35`). A one-end or three-end list is a validation error. The description is complete: when present, these ends replace the runway ends NASR and OurAirports publish for the fused display, so an end the operator does not list does not appear. Per-end display attributes `runway_ends` cannot express have their own paths: magnetic heading via `runways[0].heading_1` / `heading_2`, right-hand traffic via the `runway_facts` `ends[]` overrides (see Runway display overrides below).
 
 When `runway_ends` is omitted, the override behaves as before: length and surface only, with no obstruction data. When any end includes usable `obstruction.hgt_ft` and `obstruction.dist_ft`, the full POH obstruction model runs for departures from the reciprocal end and **warning** tier is allowed (not capped at caution).
 

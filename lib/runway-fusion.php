@@ -368,11 +368,17 @@ function runwayFusionConfigFactsForRow(array $factsByRunwayId, string $rowKey, a
  * The config row (buildConfigRunwayForDensityAltitude) carries a default
  * surface and no width, ends, lights, or closure flag. Used raw, it masks
  * NASR and OurAirports values the live resolver would display. The
- * effective row keeps the lower source row as the base and layers on only
- * the fields the operator actually set: the designator name,
- * runway_length_ft, an explicit runway_surface, and per-end or heading
- * data when provided. A config row with no lower source row (the
- * closed-world fallback) is returned unchanged.
+ * effective row keeps the lower source row as the base and layers on
+ * only the fields the operator actually set: the designator name,
+ * runway_length_ft, and an explicit runway_surface. Ends are the one
+ * field that does not layer: config ends replace the lower source's ends
+ * wholesale. Validation requires a runway_ends list to define exactly two
+ * ends (#465), so the replacement describes a complete runway and cannot
+ * drop a published end. The replaced ends lose the source per-end fields
+ * the config parser does not carry; the heading block below reattaches
+ * heading_mag from the top-level heading keys when they are set. A
+ * config row with no lower source row (the closed-world fallback) is
+ * returned unchanged.
  *
  * @param array<string, mixed> $configRow Winning config row
  * @param array<string, mixed> $lowerRow Next-lower source row (NASR or OurAirports), empty when absent
@@ -688,10 +694,11 @@ function runwayFusionBuildAirportEntry(string $airportId, array $airport, ?array
         );
         $oaRow = $sources['oa'] ?? [];
 
-        // The operator's named row contributes only the fields they set
-        // (length, explicit surface, per-end and heading data). Width,
-        // lights, closure, and ends not set fall through to the lower
-        // source row, mirroring the live resolver's chain.
+        // The operator's named row contributes the fields they set: length
+        // and explicit surface layer onto the lower row; per-end data, when
+        // present, replaces the lower row's ends wholesale (validation
+        // requires exactly two ends, #465). Width, lights, and closure fall
+        // through to the lower source row, mirroring the live resolver's chain.
         $effective = $hasConfig
             ? runwayFusionEffectiveSourceRow($winner, $sources['nasr'] ?? $sources['oa'] ?? [], $explicitSurface)
             : $winner;

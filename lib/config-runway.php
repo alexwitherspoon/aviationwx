@@ -390,6 +390,11 @@ function validateConfigRunwayFields(string $airportCode, array $airport, array &
 
     if ($hasUsableObstruction && count($seenEndIds) < 2) {
         $errors[] = "Airport '{$airportCode}' runway_ends obstruction requires two ends";
+    } elseif (count($seenEndIds) < 2) {
+        // #465: the fused path replaces the lower source's ends with the
+        // config's, so a one-end description would silently drop the other
+        // end from the display. An override has to be a complete description.
+        $errors[] = "Airport '{$airportCode}' runway_ends must define both ends of the runway";
     }
 
     validateConfigRunwayFactsFields($airportCode, $airport, $errors);
