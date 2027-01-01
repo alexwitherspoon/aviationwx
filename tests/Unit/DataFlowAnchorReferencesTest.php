@@ -25,6 +25,15 @@ use RecursiveIteratorIterator;
  */
 final class DataFlowAnchorReferencesTest extends TestCase
 {
+    /**
+     * Captures a DATA_FLOW.md fragment including uppercase so the case-sensitive
+     * lookup flags it. GitHub renders heading ids lowercase, so an uppercase or
+     * typo'd fragment is a dead link; a lowercase-only capture would truncate
+     * "sun-calculationsTypo" to the valid anchor or skip "#SUN-CALCULATIONS"
+     * entirely, letting both through.
+     */
+    private const ANCHOR_REFERENCE_PATTERN = '/DATA_FLOW\.md#([A-Za-z0-9_-]+)/';
+
     private string $repoRoot;
 
     protected function setUp(): void
@@ -43,7 +52,7 @@ final class DataFlowAnchorReferencesTest extends TestCase
 
         foreach ($this->codeFiles() as $file) {
             $contents = (string) file_get_contents($file);
-            if (preg_match_all('/DATA_FLOW\.md#([a-z0-9_-]+)/', $contents, $matches, PREG_OFFSET_CAPTURE) === false) {
+            if (preg_match_all(self::ANCHOR_REFERENCE_PATTERN, $contents, $matches, PREG_OFFSET_CAPTURE) === false) {
                 continue;
             }
             foreach ($matches[1] as [$anchor, $offset]) {
@@ -94,6 +103,32 @@ final class DataFlowAnchorReferencesTest extends TestCase
             $anchors,
             'The doc does not render this anchor; references to it are dead'
         );
+    }
+
+    /**
+     * Pins the capture contract the constant documents: uppercase and typo'd
+     * fragments are captured whole and must not resolve, so the scan flags them.
+     */
+    public function testAnchorReferencePattern_UppercaseAndTypoFragments_AreCapturedAndDead(): void
+    {
+        // Assembled at runtime: written literally, these sample fragments would
+        // be dead references the scan above flags in this very file.
+        $ref = 'DATA_FLOW.md#';
+        $contents = $ref . 'sun-calculationsTypo ' . $ref . 'SUN-CALCULATIONS ' . $ref . 'sun-calculations';
+
+        preg_match_all(self::ANCHOR_REFERENCE_PATTERN, $contents, $m);
+
+        $this->assertSame(
+            ['sun-calculationsTypo', 'SUN-CALCULATIONS', 'sun-calculations'],
+            $m[1] ?? []
+        );
+
+        // The broken fragments must not resolve against the doc's anchors so the
+        // scan flags them; only the real lowercase anchor passes.
+        $valid = $this->dataFlowHeadingAnchors();
+        $this->assertArrayNotHasKey('sun-calculationsTypo', $valid);
+        $this->assertArrayNotHasKey('SUN-CALCULATIONS', $valid);
+        $this->assertArrayHasKey('sun-calculations', $valid);
     }
 
     /**
