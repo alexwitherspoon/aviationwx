@@ -99,7 +99,7 @@ final class NotamMapSideChannelTest extends TestCase
             self::fail('Could not read distant-circle-tfr-ogden.xml fixture');
         }
 
-        return $raw;
+        return notamAixmFixtureWithActiveValidityWindow($raw);
     }
 
     /**
