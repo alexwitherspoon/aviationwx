@@ -49,12 +49,12 @@ reviews:
         set -euo pipefail, quoting, idempotency, and no secrets.
     - path: "docker/**"
       instructions: |
-        CD surface. Verify pinned base image, no secrets baked in, and that
-        docker-compose.prod.yml stays consistent with docker-compose.yml.
+        Container surface. Verify pinned base image and no secrets baked in,
+        and that the self-host compose files stay consistent with each other.
     - path: ".github/workflows/**"
       instructions: |
         CI/CD. Require pinned action SHAs with version comments and minimal permissions
-        blocks, and keep deploy-docker.yml rollback and health-check guarantees intact.
+        blocks, and keep the GHCR image build and weekly release guarantees intact.
 
   tools:
     shellcheck: { enabled: true }

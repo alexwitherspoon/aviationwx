@@ -4,7 +4,6 @@ Real-time aviation weather and conditions for participating airports. A modern, 
 
 [![Test and Lint](https://github.com/alexwitherspoon/aviationwx/actions/workflows/test.yml/badge.svg)](https://github.com/alexwitherspoon/aviationwx/actions/workflows/test.yml)
 [![Quality Assurance Tests](https://github.com/alexwitherspoon/aviationwx/actions/workflows/quality-assurance-tests.yml/badge.svg)](https://github.com/alexwitherspoon/aviationwx/actions/workflows/quality-assurance-tests.yml)
-[![Deploy to Production](https://github.com/alexwitherspoon/aviationwx/actions/workflows/deploy-docker.yml/badge.svg)](https://github.com/alexwitherspoon/aviationwx/actions/workflows/deploy-docker.yml)
 
 ## What is AviationWX?
 
@@ -19,7 +18,7 @@ AviationWX.org provides real-time, localized weather data specifically designed 
 
 - 🚀 **[Getting Started](docs/LOCAL_SETUP.md)** - Local development setup (mock data or real API keys)
 - 🧪 **[Testing Guide](docs/TESTING.md)** - Test strategy, running tests, mock mode
-- 🖥️ **[Deploy to Production](docs/DEPLOYMENT.md)** - Complete deployment guide
+- 🖥️ **[Deployment Guide](docs/DEPLOYMENT.md)** - Run your own instance
 - 📖 **[Configure Airports](docs/CONFIGURATION.md)** - Add and configure airports
 - 🏗️ **[Architecture](docs/ARCHITECTURE.md)** - System design and components
 - 🔌 **[API Documentation](docs/API.md)** - API endpoints reference
