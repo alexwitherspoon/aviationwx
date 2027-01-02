@@ -28,7 +28,9 @@ function loadStationPowerCache(string $airportId): ?array
 }
 
 /**
- * Whether cached data is fresh enough to render (fetched_at within product retention).
+ * Whether cached data is fresh enough to render: fetched_at within product
+ * retention and a usable observation time present. A reading that cannot be
+ * dated is the raw value nobody can check, so the row is not displayable.
  *
  * @param array<string,mixed> $cache Canonical cache
  */
@@ -39,6 +41,12 @@ function stationPowerCacheIsDisplayable(array $cache): bool
     }
     $fetched = (int) $cache['fetched_at'];
     if ($fetched <= 0) {
+        return false;
+    }
+    if (!isset($cache['sample_time_ms']) || !is_numeric($cache['sample_time_ms'])) {
+        return false;
+    }
+    if ((int) $cache['sample_time_ms'] <= 0) {
         return false;
     }
     return (time() - $fetched) <= STATION_POWER_CACHE_MAX_DISPLAY_AGE_SECONDS;
