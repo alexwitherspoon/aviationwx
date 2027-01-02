@@ -569,13 +569,13 @@ jobs:
           
           echo "✓ Dockerfile checks passed"
       
-      - name: Check docker-compose files
+      - name: Check docker-compose file
         run: |
-          if [ ! -f "docker/docker-compose.yml" ] || [ ! -f "docker/docker-compose.prod.yml" ]; then
-            echo "❌ Docker Compose files missing"
+          if [ ! -f "docker/docker-compose.yml" ]; then
+            echo "❌ Docker Compose file missing"
             exit 1
           fi
-          echo "✓ Docker Compose files present"
+          echo "✓ Docker Compose file present"
 
   build-docker-image:
     name: Build Docker Image

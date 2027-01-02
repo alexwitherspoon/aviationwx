@@ -5,8 +5,8 @@
  * Scheduler and scripts cannot use APCu populated by FPM, so they call HTTP endpoints
  * (e.g. metrics flush, weather refresh). The base URL must match where Apache listens.
  *
- * Reuses WEATHER_REFRESH_URL so production docker-compose sets one variable for both
- * weather refresh and metrics flush (see docker-compose.prod.yml).
+ * Reuses WEATHER_REFRESH_URL so one environment variable drives both weather
+ * refresh and metrics flush.
  */
 
 /**

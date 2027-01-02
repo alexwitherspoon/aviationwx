@@ -7,20 +7,18 @@ require_once dirname(__DIR__, 2) . '/lib/nginx-server-block-extract.php';
 class NginxPageHostTest extends TestCase
 {
     /**
-     * Both the production vhosts and the self-host template serve pages
-     * through a proxy hop, so the generic PHP location must forward the
-     * public Host and scheme. Otherwise page scripts behind nginx see the
-     * wrong canonical identity (links, redirects, cache keys).
+     * The self-host template serves pages through a proxy hop, so the
+     * generic PHP location must forward the public Host and scheme.
+     * Otherwise page scripts behind nginx see the wrong canonical identity
+     * (links, redirects, cache keys).
      *
-     * X-Forwarded-For differs by edge. Production sits behind Cloudflare and
-     * appends to the incoming chain. The self-host template is a direct
-     * edge, so it replaces the chain with the observed peer: clients must
-     * not be able to pick the identity the Public API rate limiter keys on.
+     * The self-host template is a direct edge, so it replaces the
+     * X-Forwarded-For chain with the observed peer: clients must not be
+     * able to pick the identity the Public API rate limiter keys on.
      */
     public function testGenericPhpLocation_BehindProxy_ForwardsPublicHostAndScheme(): void
     {
         $cases = [
-            ['docker/nginx-prod.conf', '$proxy_add_x_forwarded_for'],
             ['docker/nginx.conf', '$remote_addr'],
         ];
         foreach ($cases as [$rel, $xff]) {

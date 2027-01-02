@@ -776,12 +776,10 @@ final class DeployDrainTest extends TestCase
         $scheduler = file_get_contents(dirname(__DIR__, 2) . '/scripts/scheduler.php');
         $health = file_get_contents(dirname(__DIR__, 2) . '/scripts/scheduler-health-check.php');
         $entrypoint = file_get_contents(dirname(__DIR__, 2) . '/docker/docker-entrypoint.sh');
-        $workflow = file_get_contents(dirname(__DIR__, 2) . '/.github/workflows/deploy-docker.yml');
 
         $this->assertIsString($scheduler);
         $this->assertIsString($health);
         $this->assertIsString($entrypoint);
-        $this->assertIsString($workflow);
 
         $this->assertStringContainsString("require_once __DIR__ . '/../lib/deploy-drain.php';", $scheduler);
         $this->assertStringContainsString('scheduler-work-registry.php', $scheduler);
@@ -810,8 +808,6 @@ final class DeployDrainTest extends TestCase
 
         $this->assertStringContainsString('deploy-drain.flag', $entrypoint);
         $this->assertStringContainsString('deploy-drain.done', $entrypoint);
-
-        $this->assertStringContainsString('deploy-drain-workers.sh', $workflow);
     }
 
     public function testHostDrainHelper_RunsPhpInsideWebContainer(): void

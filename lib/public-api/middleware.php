@@ -288,7 +288,7 @@ function publicApiQueryNameFoldsToApiKey(string $rawName): bool
  * This is the complete redaction for the endpoint field of the public API
  * request log. It does not cover the whole application log: the rate-limit
  * path separately logs a truncated partner identifier for rate-limited
- * requests. The nginx access-log maps (docker/nginx-main.conf) cover the
+ * requests. The nginx access-log maps a deployment uses cover the
  * literal name, folded separators, and well-formed bracket suffixes, but
  * nginx cannot percent-decode (so they miss names with encoded letters,
  * %61pi_key), a single map substitution redacts only the last api_key when

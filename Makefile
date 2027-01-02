@@ -14,7 +14,7 @@
 # docker/docker-compose.override.yml.example to it to customize.
 COMPOSE_OVERRIDE := $(if $(wildcard docker/docker-compose.override.yml),-f docker/docker-compose.override.yml,)
 
-.PHONY: help init build build-force build-test-image up down down-prod restart logs shell test test-unit test-integration test-external-apis test-browser test-local test-error-detector metrics-test smoke clean config config-check config-example dev update-leaflet test-up test-down test-shell test-logs test-e2e test-clean test-docker test-docker-http test-docker-shell smoke-test station-power-fetch check-builtin-aviation-links verify-wmm-coefficients update-wmm-coefficients
+.PHONY: help init build build-force build-test-image up down restart logs shell test test-unit test-integration test-external-apis test-browser test-local test-error-detector metrics-test smoke clean config config-check config-example dev update-leaflet test-up test-down test-shell test-logs test-e2e test-clean test-docker test-docker-http test-docker-shell smoke-test station-power-fetch check-builtin-aviation-links verify-wmm-coefficients update-wmm-coefficients
 
 help: ## Show this help message
 	@echo ''
@@ -22,7 +22,7 @@ help: ## Show this help message
 	@echo '============================'
 	@echo ''
 	@echo '\033[1;33mDevelopment:\033[0m'
-	@grep -E '^(dev|up|down|down-prod|restart|logs|shell|station-power-fetch):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^(dev|up|down|restart|logs|shell|station-power-fetch):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
 	@echo ''
 	@echo '\033[1;33mTesting:\033[0m'
 	@grep -E '^(test|test-ci|test-unit|test-integration|test-external-apis|test-e2e|test-browser|test-local|test-docker|test-docker-http|test-docker-shell|metrics-test|smoke|smoke-test|check-builtin-aviation-links|verify-wmm-coefficients|update-wmm-coefficients):.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -107,9 +107,6 @@ up: build ## Start containers (local development)
 
 down: ## Stop local development containers
 	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) down
-
-down-prod: ## Stop production containers
-	@docker compose -f docker/docker-compose.prod.yml down
 
 restart: ## Restart containers (quick restart, doesn't pick up env var changes)
 	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) restart
@@ -341,14 +338,6 @@ smoke: ## Smoke test main endpoints (requires running containers)
 clean: ## Remove containers and volumes
 	@docker compose -f docker/docker-compose.local.yml $(COMPOSE_OVERRIDE) down -v
 	@docker system prune -f
-
-# Production commands
-deploy-prod: ## Deploy to production
-	@echo "Deploying to production..."
-	@docker compose -f docker/docker-compose.prod.yml up -d --build
-
-logs-prod: ## View production logs
-	@docker compose -f docker/docker-compose.prod.yml logs -f
 
 # Quick development workflow
 dev: init up logs ## Start development environment

@@ -213,15 +213,13 @@ RUN echo "LogFormat \"[apache_access] %h %l %u %t \\\"%r\\\" %>s %O \\\"%{Refere
 # This is critical for containers that spawn multiple background processes
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 
-# Expose port 80 by default (for local/CI with bridge networking)
-# Production will use port 8080 bound to 127.0.0.1 (configured via entrypoint)
+# Expose port 80, where Apache listens inside the container. The compose
+# file maps a host port to it (APP_PORT, default 8080).
 EXPOSE 80
 
 # Health check
 # Note: start-period is 15s to allow time for all services to initialize
 # (cron, ProFTPD, sshd, fail2ban, then Apache)
-# Production docker-compose.prod.yml overrides this to 20s for extra safety
-# Default healthcheck uses port 80 (local/CI), production overrides to port 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
     CMD curl -f http://localhost/ || exit 1
 

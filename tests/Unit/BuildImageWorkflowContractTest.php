@@ -226,20 +226,15 @@ class BuildImageWorkflowContractTest extends TestCase
 
     /**
      * The published image must be built from the same Dockerfile and root
-     * context the deploy and QA jobs use, and the same ones the production
-     * compose file builds from. Each check pins the exact Dockerfile path,
-     * so a suffixed path (e.g. Dockerfile.selfhost) fails instead of
-     * passing on a prefix match, and the context is asserted on all four
-     * files, not just the build workflow's. The prod compose build block
-     * is the path self-hosters actually run, so drift there ships a
-     * different image than production.
+     * context the QA job builds and tests from. Each check pins the exact
+     * Dockerfile path, so a suffixed path (e.g. Dockerfile.selfhost) fails
+     * instead of passing on a prefix match, and the context is asserted on
+     * both files, not just the build workflow's.
      */
-    public function testWorkflow_BuildsSameDockerfileAsDeployQaAndProd(): void
+    public function testWorkflow_BuildImageAndQaUseSameDockerfile(): void
     {
         $build = $this->readRepoFile('.github/workflows/build-image.yml');
         $qa = $this->readRepoFile('.github/workflows/quality-assurance-tests.yml');
-        $deploy = $this->readRepoFile('.github/workflows/deploy-docker.yml');
-        $prodCompose = $this->readRepoFile('docker/docker-compose.prod.yml');
 
         $this->assertMatchesRegularExpression('/^\s*context:\s*\.\s*$/m', $build);
         $this->assertMatchesRegularExpression(
@@ -253,27 +248,6 @@ class BuildImageWorkflowContractTest extends TestCase
         // QA's context is asserted too: a subdirectory context there would
         // test a different tree than the published image builds from.
         $this->assertMatchesRegularExpression('/^\s*context:\s*\.\s*$/m', $qa);
-        // Deploy's pre-deploy check must build from the root context, not
-        // just reference the same Dockerfile. The line-start anchor rejects
-        // a commented-out check, and the lookahead rejects a suffixed path
-        // (docker/Dockerfile.selfhost) the way the file: guards above
-        // reject it.
-        $this->assertMatchesRegularExpression(
-            '/^[ \t]*docker build -f docker\/Dockerfile(?![\w.\/-])[^\n]*\s\.\s*$/m',
-            $deploy
-        );
-        // The prod compose build block is the fourth build path: the
-        // Dockerfile and the root context (.. relative to docker/) must
-        // match the published image's. Line-anchored, so a commented-out
-        // block does not satisfy it.
-        $this->assertMatchesRegularExpression(
-            '/^[ \t]+dockerfile:[ \t]+docker\/Dockerfile[ \t]*$/m',
-            $prodCompose
-        );
-        $this->assertMatchesRegularExpression(
-            '/^[ \t]+context:[ \t]+\.\.[ \t]*$/m',
-            $prodCompose
-        );
     }
 
     /**
