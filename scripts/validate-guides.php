@@ -55,17 +55,27 @@ foreach ($files as $file) {
         continue;
     }
     
-    // Check naming pattern: ##-guide-name.md
+    // Check naming pattern: ##-guide-name.md OR faq-*.md / reference-*.md for non-install content
     if (!preg_match('/^(\d+)-(.+)\.md$/i', $file, $matches)) {
-        $invalidFiles[] = $file;
-        continue;
+        // Allow unnumbered files with recognized prefixes for FAQ/reference content
+        if (preg_match('/^(faq|reference)-/i', $file)) {
+            // Valid non-install guide - skip number extraction but still validate readability/parsing
+            $guides[] = [
+                'file' => $file,
+                'number' => null, // Non-numbered content
+                'slug' => preg_replace('/\.md$/i', '', $file)
+            ];
+        } else {
+            $invalidFiles[] = $file;
+            continue;
+        }
+    } else {
+        $guides[] = [
+            'file' => $file,
+            'number' => intval($matches[1]),
+            'slug' => preg_replace('/\.md$/i', '', $file)
+        ];
     }
-    
-    $guides[] = [
-        'file' => $file,
-        'number' => intval($matches[1]),
-        'slug' => preg_replace('/\.md$/i', '', $file)
-    ];
     
     // Validate file is readable
     $filePath = $guidesDir . '/' . $file;
