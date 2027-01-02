@@ -275,7 +275,7 @@ docker compose down && docker compose up -d
 docker compose exec web ps aux | grep -E "(scheduler|cron)"
 
 # Manually run unified webcam worker for single camera
-docker compose exec -T web php scripts/unified-webcam-worker.php --worker kspb 0
+docker compose exec -T web php scripts/unified-webcam-worker.php --single kspb 0
 
 # Check cache directory
 docker compose exec web ls -la /var/www/html/cache/webcams/kspb/0/
