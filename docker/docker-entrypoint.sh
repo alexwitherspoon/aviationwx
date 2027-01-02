@@ -832,6 +832,16 @@ if [ -z "${APACHE_LISTEN_ADDR}" ]; then
     LISTEN_LINE="Listen 80"
     VHOST_LINE="<VirtualHost *:80>"
 else
+    # Validate the raw value before parsing: it lands in sed replacements
+    # (| is the delimiter, & and \ are special there) and in Apache config
+    # lines, so a stray metacharacter must fail here with a clear message
+    # instead of corrupting a command further down. Allowed: a bare port,
+    # or an IPv4 address, hostname, IPv6 in brackets, or * followed by :port.
+    APACHE_LISTEN_ADDR_RE='^([0-9]+|\[[0-9A-Fa-f:]+\]|[*A-Za-z0-9._-]+):[0-9]+$|^[0-9]+$'
+    if [[ ! "${APACHE_LISTEN_ADDR}" =~ ${APACHE_LISTEN_ADDR_RE} ]]; then
+        echo "ERROR: APACHE_LISTEN_ADDR='${APACHE_LISTEN_ADDR}' is not a valid bare port or addr:port (IPv4, hostname, [IPv6], or * allowed)" >&2
+        exit 1
+    fi
     case "${APACHE_LISTEN_ADDR}" in
         *:*)
             # Split on the last colon so IPv6 forms like [::]:8080 parse.

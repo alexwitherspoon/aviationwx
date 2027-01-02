@@ -95,6 +95,13 @@ class ContainerEnvContractTest extends TestCase
     {
         $entrypoint = $this->readRepoFile('docker/docker-entrypoint.sh');
 
+        // The raw value gets a whitelist-regex charset gate before parsing:
+        // sed metacharacters (| & \), spaces, quotes, and newlines must
+        // never reach a sed replacement or an Apache config line.
+        $this->assertStringContainsString('APACHE_LISTEN_ADDR_RE=', $entrypoint);
+        $this->assertStringContainsString('[[ ! "${APACHE_LISTEN_ADDR}" =~ ${APACHE_LISTEN_ADDR_RE} ]]', $entrypoint);
+        $this->assertStringContainsString('is not a valid bare port or addr:port', $entrypoint);
+
         // Non-numeric port and missing-address cases must both name the
         // variable and exit non-zero; a silent fallback to a default bind
         // would hide an operator typo.
