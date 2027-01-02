@@ -1,6 +1,6 @@
 # Operations Guide
 
-Production operations for AviationWX.org: logging, monitoring, and troubleshooting.
+Operating your AviationWX deployment: logging, monitoring, and troubleshooting. Commands here assume the root Docker Compose file, run from the repository root. For setup and first start, see the [Deployment Guide](DEPLOYMENT.md).
 
 ## Quick Reference
 
@@ -8,22 +8,22 @@ Production operations for AviationWX.org: logging, monitoring, and troubleshooti
 
 ```bash
 # View logs
-docker compose -f docker/docker-compose.prod.yml exec web tail -f /var/log/aviationwx/app.log
+docker compose exec web tail -f /var/log/aviationwx/app.log
 
 # Check container health
-docker compose -f docker/docker-compose.prod.yml ps
+docker compose ps
 
 # Restart application
-docker compose -f docker/docker-compose.prod.yml restart
+docker compose restart
 
 # Check scheduler status
-docker compose -f docker/docker-compose.prod.yml exec web cat /tmp/scheduler.lock | jq
+docker compose exec web cat /tmp/scheduler.lock | jq
 
 # Clear config cache (scheduler auto-clears on config changes)
 # Restarting `web` reruns docker-entrypoint.sh, which restarts Apache,
-# the scheduler, and flushes persisted circuit-breaker state (docker-entrypoint.sh:277-293).
+# the scheduler, and clears persisted circuit-breaker state.
 # Reserve this for recovery, not routine cache clearing.
-docker compose -f docker/docker-compose.prod.yml restart web
+docker compose restart web
 ```
 
 ---
@@ -32,7 +32,7 @@ docker compose -f docker/docker-compose.prod.yml restart web
 
 ### Log Files
 
-All logs are in `/var/log/aviationwx/` inside the container (mounted from `/var/aviationwx/logs` on host, persists across reboots):
+All application logs live in `/var/log/aviationwx/` inside the container:
 
 | File | Description |
 |------|-------------|
@@ -40,33 +40,40 @@ All logs are in `/var/log/aviationwx/` inside the container (mounted from `/var/
 | `apache-access.log` | HTTP access logs |
 | `apache-error.log` | HTTP error logs |
 | `php-error.log` | PHP runtime errors |
-| `cron-heartbeat.log` | Cron daemon status |
-| `cleanup-push-upload-debris.log` | Hourly push FTP/SFTP inbox debris cleanup (stdout) |
-| `cleanup-cache.log` | Daily full cache cleanup (stdout) |
-| `scheduler-health-check.log` | Scheduler health checks |
+| `cron-heartbeat.log` | Cron daemon status, written every minute |
+| `scheduler-health-check.log` | Scheduler watchdog checks |
+| `memory-sampler.log` | Memory sampler output |
+| `cleanup-push-upload-debris.log` | Hourly push FTP/SFTP inbox debris cleanup |
+| `cleanup-cache.log` | Daily full cache cleanup (04:00 UTC) |
+| `service-watchdog.log` | Upload service watchdog and restart actions |
+| `upload-probe.log` | Upload health probe runner output |
+| `sshd.log` | Container SFTP daemon log |
 
-Root-only cron logs under `/var/lib/aviationwx/` (not in the table above):
+Root-only logs live under `/var/lib/aviationwx/`:
 
 | File | Description |
 |------|-------------|
 | `set-cache-permissions.log` | Nightly cache/FTP/SFTP chroot permission repair (`set-cache-permissions.sh`, 01:00 UTC) |
+| `upload-endpoints-refresh.log` | Upload endpoint cache refresh wrapper |
 
-**Log rotation**: 1 rotated file, 100MB max per file.
+**Log rotation**: logrotate runs inside the container. Logs rotate daily and keep one compressed rotated file; there is no size cap. Container stdout and stderr (Apache in the foreground, the scheduler, cron) are captured by the compose `json-file` driver (10 MB x 10 files) and are available with `docker compose logs web`.
+
+The single-container compose does not mount a host log directory, so file logs do not survive container removal. If you need them to, mount a volume over `/var/log/aviationwx` or collect container stdout with your log stack.
 
 ### Viewing Logs
 
 ```bash
 # Live tail application logs
-docker compose -f docker/docker-compose.prod.yml exec web tail -f /var/log/aviationwx/app.log
+docker compose exec web tail -f /var/log/aviationwx/app.log
 
 # View with JSON formatting
-docker compose -f docker/docker-compose.prod.yml exec web cat /var/log/aviationwx/app.log | jq .
+docker compose exec web cat /var/log/aviationwx/app.log | jq .
 
 # Filter errors only
-docker compose -f docker/docker-compose.prod.yml exec web cat /var/log/aviationwx/app.log | jq 'select(.level == "error")'
+docker compose exec web cat /var/log/aviationwx/app.log | jq 'select(.level == "error")'
 
 # Filter by airport
-docker compose -f docker/docker-compose.prod.yml exec web cat /var/log/aviationwx/app.log | jq 'select(.context.airport == "kspb")'
+docker compose exec web cat /var/log/aviationwx/app.log | jq 'select(.context.airport == "kspb")'
 ```
 
 ### Log Format
@@ -91,7 +98,7 @@ Spot them with `jq 'select(.encode_error != null)'`.
 
 ### Status Page
 
-**URL**: `https://status.aviationwx.org` or `/status.php`
+**URL**: `/status.php` on your domain (also served at `/status`).
 
 Shows:
 - System health (Config, Cache, APCu, Logging, Error Rate)
@@ -124,12 +131,12 @@ The runway list and the wind diagram read a computed artifact, `cache/runways/ru
 
 **Status page:** the **Runway display** consumer under **Reference data** reports the inventory's health (`runway_fusion` source): age, rebuild-pending reasons, airport count, and the NASR cycle the official rows come from.
 
-**Data discrepancies.** The UI presents the inventory as AviationWX.org facts; it does not show per-field source attribution. Provenance lives in the artifact itself (`source` per pair, `field_sources` per field, `nasr_effective_date` for the cycle). When an operator spots a wrong value:
+**Data discrepancies.** The UI presents the inventory without per-field source attribution. Provenance lives in the artifact itself (`source` per pair, `field_sources` per field, `nasr_effective_date` for the cycle). When an operator spots a wrong value:
 
 1. Find the pair in the artifact and read where each field came from:
 
    ```bash
-   docker compose -f docker/docker-compose.prod.yml exec -T web \
+   docker compose exec -T web \
      php -r '$d=json_decode(file_get_contents("/var/www/html/cache/runways/runway_fusion.json"),true); var_export($d["airports"]["42b"]??null);'
    ```
 
@@ -149,46 +156,34 @@ The runway list and the wind diagram read a computed artifact, `cache/runways/ru
 
 | Endpoint | Purpose |
 |----------|---------|
-| `/health.php` | Health check (nginx rewrites to `/health/health.php`; returns JSON `{"ok":true,"time":...}`) |
-| `/ready.php` | Readiness check (config readable, cache directories writable) |
+| `/health.php` | Health check (`.htaccess` routes it to `health/health.php`; returns JSON `{"ok":true,"time":...}`) |
+| `/ready.php` | Readiness check (`.htaccess` routes it to `health/ready.php`; config readable, cache directories writable) |
 
-### External probes (GitHub Actions)
+### Scheduled CI workflows
 
-Scheduled checks from GitHub Actions runners:
-
-- **Weekly Link Check** (`weekly-link-check.yml`) - sitemap, airport dashboards, and external links (`scripts/link-check.php`). See [LINK_CHECK.md](LINK_CHECK.md).
-- **Weekly upstream API probes** - third-party weather API reachability.
-- **Built-in aviation links** - `scripts/check-builtin-aviation-links.php` (also in the weekly link workflow; **`make check-builtin-aviation-links`** locally).
-
-Post-deploy verification runs **on the production host over SSH** (container health, `curl` to internal routes). That is the authoritative deploy gate, not runner-origin HTTPS probes.
+The repo ships scheduled GitHub Actions workflows that run in the repo's CI: a weekly link check (sitemap, airport dashboards, and external links; see [LINK_CHECK.md](LINK_CHECK.md)), weekly third-party weather API reachability probes, and a built-in aviation links check (`scripts/check-builtin-aviation-links.php`, also runnable locally with `make check-builtin-aviation-links`). They exercise the project's public deployment; adapt them if you want the same checks against your own.
 
 ### Scheduler Verification
 
 **Startup model:** the `web` container **entrypoint** starts one `scripts/scheduler.php` process after cache permissions are ready. **Cron** runs `scripts/scheduler-health-check.php` every minute as a **watchdog**: it checks the lock file and `/proc`, and starts a replacement only when recovery is needed (for example missing PID, lock health not healthy, or stale lock with no live daemon). It is not meant to compete with the entrypoint for a routine second start when one healthy daemon is already running.
 
-**Deploy worker drain:** CD pauses registered scheduler work before recreating the web container while Apache keeps serving. Behavior (registry gating, ProcessPool wait, force and abandon windows, entrypoint clear) is documented under [Scheduler System](ARCHITECTURE.md#scheduler-system). Operators inspect markers on the host cache mount:
+The scheduler work registry also supports a deploy drain, which pauses registered scheduler work while a container is recreated; the entrypoint clears drain markers at startup. The mechanism is documented under [Scheduler System](ARCHITECTURE.md#scheduler-system).
 
 ```bash
 # Check scheduler is running
-docker compose -f docker/docker-compose.prod.yml exec web ps aux | grep scheduler
+docker compose exec web ps aux | grep scheduler
 
 # Check lock file (shows PID and start time)
-docker compose -f docker/docker-compose.prod.yml exec web cat /tmp/scheduler.lock | jq
+docker compose exec web cat /tmp/scheduler.lock | jq
 
-# Inspect deploy drain markers (via web container PHP; host has no PHP)
-docker compose -f docker/docker-compose.prod.yml exec -T web php scripts/deploy-drain.php status
-
-# Or inspect files on the shared host cache mount
-ls -la /tmp/aviationwx-cache/deploy-drain.* 2>/dev/null || echo 'no drain markers'
-
-# Force restart scheduler (watchdog may restart within about 60s when drain is not active)
-docker compose -f docker/docker-compose.prod.yml exec web pkill -f scheduler.php
+# Force restart scheduler (watchdog may restart within about 60s)
+docker compose exec web pkill -f scheduler.php
 ```
 
 **Duplicate daemons:** if `app.log` reports multiple scheduler processes, gather facts before sending signals (killing the wrong PID can leave the lock path pointing at the wrong inode). Read-only summary:
 
 ```bash
-docker compose -f docker/docker-compose.prod.yml exec -T web php scripts/diagnose-scheduler-duplicates.php
+docker compose exec -T web php scripts/diagnose-scheduler-duplicates.php
 ```
 
 After a code fix, prefer a single clean `web` container restart so only the entrypoint-started daemon remains.
@@ -202,17 +197,17 @@ Live counters live in APCu (per PHP-FPM worker). Each worker appends one JSON li
 - **Spill root**: `cache/metrics/spill/`
 - **Aggregator telemetry**: `cache/metrics/aggregator_last_run.json`
 
-Merge cadence is `METRICS_SPILL_MERGE_INTERVAL_SECONDS` (scheduler starts `scripts/aggregate-metrics-spills.php` as a fire-and-forget worker). When spills were merged, that worker calls `metrics_status_bundle_mirror_refresh_via_http()` so PHP-FPM rebuilds the status bundle from disk and repopulates the APCu mirror (`METRICS_STATUS_BUNDLE_MIRROR_TTL_SECONDS`). Web requests also warm the mirror on a cold read. Variant-health APCu counters are flushed by `scripts/flush-variant-health.php` on `METRICS_FLUSH_INTERVAL_SECONDS` because CLI cannot see FPM APCu. Daily/weekly aggregate, metrics cleanup, metrics health logging, and weather/NOTAM health flush are likewise background workers registered on the scheduler work registry (paused during deploy drain). Metrics disk health uses free-byte floors (`METRICS_DISK_CRITICAL_FREE_BYTES`, `METRICS_DISK_LOW_FREE_BYTES`) plus used-percent so large cache volumes with tens of gigabytes free are not marked critical on percent alone.
+Merge cadence is `METRICS_SPILL_MERGE_INTERVAL_SECONDS` (scheduler starts `scripts/aggregate-metrics-spills.php` as a fire-and-forget worker). When spills were merged, that worker calls `metrics_status_bundle_mirror_refresh_via_http()` so PHP-FPM rebuilds the status bundle from disk and repopulates the APCu mirror (`METRICS_STATUS_BUNDLE_MIRROR_TTL_SECONDS`). Web requests also warm the mirror on a cold read. Variant-health APCu counters are flushed by `scripts/flush-variant-health.php` on `METRICS_FLUSH_INTERVAL_SECONDS` because CLI cannot see FPM APCu. Daily/weekly aggregate, metrics cleanup, metrics health logging, and weather/NOTAM health flush are likewise background workers registered on the scheduler work registry. Metrics disk health uses free-byte floors (`METRICS_DISK_CRITICAL_FREE_BYTES`, `METRICS_DISK_LOW_FREE_BYTES`) plus used-percent so large cache volumes with tens of gigabytes free are not marked critical on percent alone.
 
-**Tracked metrics:** (unchanged) airport page views, weather requests, webcam serves, map tiles, browser format support, cache hit/miss, etc.
+**Tracked metrics:** airport page views, weather requests, webcam serves, map tiles, browser format support, cache hit/miss, and more.
 
-Manual variant-health flush (localhost only; same security model as before):
+Manual variant-health flush (run inside the container; the endpoint accepts only loopback `REMOTE_ADDR`):
 
 ```bash
-curl -sS -H 'X-Scheduler-Request: 1' 'http://127.0.0.1:8080/health/variant-health-flush.php'
+docker compose exec web curl -sS http://127.0.0.1/health/variant-health-flush.php
 ```
 
-Expect JSON with `"success":true` (boolean) and `"results":{"variant_health_flush":true}`. The scheduler uses `getInternalApacheBaseUrl()` (`WEATHER_REFRESH_URL`, typically `http://localhost:8080` in Docker). When `WEATHER_REFRESH_URL` is unset, the fallback is `http://localhost:` plus `APP_PORT`, then `PORT`, then `8080`.
+Expect JSON with `"success":true` (boolean) and `"results":{"variant_health_flush":true}`. The scheduler reaches Apache through `getInternalApacheBaseUrl()`: the root compose sets `WEATHER_REFRESH_URL=http://localhost`, so in-container calls land on Apache's default port 80. When `WEATHER_REFRESH_URL` is unset, the fallback is `http://localhost:` plus `APP_PORT`, then `PORT`, then `8080`. If you move Apache off port 80 with `APACHE_LISTEN_ADDR`, set `WEATHER_REFRESH_URL` to match (for example `http://localhost:9090`).
 
 #### Internal endpoint (`health/variant-health-flush.php`)
 
@@ -221,7 +216,7 @@ Security: only `127.0.0.1` and `::1` (`REMOTE_ADDR`; not `X-Forwarded-For`).
 **Success (HTTP 200):**
 
 | Field | Type | Notes |
-|-------|------|--------|
+|-------|------|-------|
 | `success` | bool | `true` only if variant health flush succeeds. |
 | `timestamp` | int | Unix time. |
 | `results.variant_health_flush` | bool | |
@@ -229,7 +224,7 @@ Security: only `127.0.0.1` and `::1` (`REMOTE_ADDR`; not `X-Forwarded-For`).
 **Uncaught exception:**
 
 | Field | Type | Notes |
-|-------|------|--------|
+|-------|------|-------|
 | `success` | bool | `false` |
 | `timestamp` | int | |
 | `results.error` | string | Exception message (duplicate of `flush_endpoint_error`). |
@@ -238,13 +233,13 @@ Security: only `127.0.0.1` and `::1` (`REMOTE_ADDR`; not `X-Forwarded-For`).
 Manual spill merge (operators; runs the same merge pass as the scheduler):
 
 ```bash
-php scripts/aggregate-metrics-spills.php
+docker compose exec -T web php scripts/aggregate-metrics-spills.php
 ```
 
-Manual status-bundle mirror refresh (localhost only; invalidates APCu mirror, rebuilds from `cache/metrics/*`, re-stores APCu):
+Manual status-bundle mirror refresh (localhost only; invalidates the APCu mirror, rebuilds from `cache/metrics/*`, re-stores APCu):
 
 ```bash
-curl -sS -H 'X-Scheduler-Request: 1' 'http://127.0.0.1:8080/health/status-bundle-mirror-refresh.php'
+docker compose exec web curl -sS http://127.0.0.1/health/status-bundle-mirror-refresh.php
 ```
 
 Expect `"success":true`. Same `WEATHER_REFRESH_URL` / Apache requirement as other internal health HTTP calls. On failure (PHP exception during rebuild) the endpoint returns HTTP **500** with JSON `"success":false` and `"error"` carrying the exception message.
@@ -254,7 +249,7 @@ Expect `"success":true`. Same `WEATHER_REFRESH_URL` / Apache requirement as othe
 1. **Permissions on the cache bind mount** (host): `cache/metrics`, `cache/metrics/spill`, and `cache/metrics/hourly` must be writable by `www-data`. Quick check inside the container: `ls -la /var/www/html/cache/metrics`.
 2. **Internal URL (variant health and status bundle mirror refresh)**: `WEATHER_REFRESH_URL` must point at Apache in the same container (same as weather refresh). Wrong port or host means `variant_health_flush_via_http()` and `metrics_status_bundle_mirror_refresh_via_http()` never reach PHP-FPM.
 3. **Aggregator lock**: only one merge process should hold `cache/metrics/aggregator.lock`. If merges stall, inspect `aggregator_last_run.json` and spill journal ages under `cache/metrics/spill/`.
-4. **Application log**: `grep -E 'metrics|variant health|aggregator|status bundle mirror' /var/log/aviationwx/app.log` (paths may vary; see logging section above).
+4. **Application log** (inside the container): `grep -E 'metrics|variant health|aggregator|status bundle mirror' /var/log/aviationwx/app.log`.
 
 ---
 
@@ -264,42 +259,42 @@ Expect `"success":true`. Same `WEATHER_REFRESH_URL` / Apache requirement as othe
 
 ```bash
 # Check container status
-docker compose -f docker/docker-compose.prod.yml ps
+docker compose ps
 
 # View startup logs
-docker compose -f docker/docker-compose.prod.yml logs web
+docker compose logs web
 
 # Full restart
-docker compose -f docker/docker-compose.prod.yml down && docker compose -f docker/docker-compose.prod.yml up -d
+docker compose down && docker compose up -d
 ```
 
 ### Missing Webcam Images
 
 ```bash
 # Check scheduler and cron
-docker compose -f docker/docker-compose.prod.yml exec web ps aux | grep -E "(scheduler|cron)"
+docker compose exec web ps aux | grep -E "(scheduler|cron)"
 
 # Manually run unified webcam worker for single camera
-docker compose -f docker/docker-compose.prod.yml exec -T web php scripts/unified-webcam-worker.php --worker kspb 0
+docker compose exec -T web php scripts/unified-webcam-worker.php --single kspb 0
 
 # Check cache directory
-docker compose -f docker/docker-compose.prod.yml exec web ls -la /var/www/html/cache/webcams/kspb/0/
+docker compose exec web ls -la /var/www/html/cache/webcams/kspb/0/
 
 # Check for orphaned staging files (indicates crashed workers)
-docker compose -f docker/docker-compose.prod.yml exec web find /var/www/html/cache/webcams -name "staging_*.tmp" -ls
+docker compose exec web find /var/www/html/cache/webcams -name "staging_*.tmp" -ls
 
 # Check worker lock files
-docker compose -f docker/docker-compose.prod.yml exec web find /var/www/html/cache/webcams -name "worker.lock" -ls
+docker compose exec web find /var/www/html/cache/webcams -name "worker.lock" -ls
 ```
 
 ### Stale Weather Data
 
 ```bash
 # Check weather cache age
-docker compose -f docker/docker-compose.prod.yml exec web ls -la /var/www/html/cache/weather/
+docker compose exec web ls -la /var/www/html/cache/weather/
 
 # Force weather refresh
-docker compose -f docker/docker-compose.prod.yml exec -T web php scripts/fetch-weather.php --worker kspb
+docker compose exec -T web php scripts/fetch-weather.php --worker kspb
 ```
 
 ### Configuration Issues
@@ -307,51 +302,38 @@ docker compose -f docker/docker-compose.prod.yml exec -T web php scripts/fetch-w
 ```bash
 # Clear config cache (scheduler auto-clears on config changes)
 # Restarting `web` reruns docker-entrypoint.sh, which restarts Apache,
-# the scheduler, and flushes persisted circuit-breaker state (docker-entrypoint.sh:277-293).
+# the scheduler, and clears persisted circuit-breaker state.
 # Reserve this for recovery, not routine cache clearing.
-docker compose -f docker/docker-compose.prod.yml restart web
+docker compose restart web
 
-# Validate config (inside container)
-docker compose -f docker/docker-compose.prod.yml exec web php -r "require 'lib/config.php'; var_dump(validateAirportsJsonStructure(loadAirportsConfig()));"
+# Validate the resolved config (inside container; exit 0 when valid, non-zero on load error)
+docker compose exec web php scripts/config-check.php
 ```
 
 ### High Error Rate
 
 ```bash
 # Count errors by type
-docker compose -f docker/docker-compose.prod.yml exec web cat /var/log/aviationwx/app.log | jq 'select(.level == "error") | .message' | sort | uniq -c | sort -rn
+docker compose exec web cat /var/log/aviationwx/app.log | jq 'select(.level == "error") | .message' | sort | uniq -c | sort -rn
 
 # Recent errors (last 20)
-docker compose -f docker/docker-compose.prod.yml exec web tail -100 /var/log/aviationwx/app.log | jq 'select(.level == "error")' | tail -20
+docker compose exec web tail -100 /var/log/aviationwx/app.log | jq 'select(.level == "error")' | tail -20
 ```
 
 ### FTPS alternate control port (NAT redirect)
 
-Some client networks block non-standard FTP control ports. With host networking, ProFTPD binds `config.network_ports.ftp_control` on the host (default 2121). Add a second inbound TCP port that netfilter REDIRECTs to `ftp_control` before traffic reaches ProFTPD so logs and fail2ban keep the real client source IP (unlike a userspace forward to `127.0.0.1`).
+Some client networks block the configured FTP control port. `config.network_ports.ftps_alt` names an extra inbound TCP port for that case. ProFTPD does not bind it; your host forwards the alternate port to where FTP control is reachable before traffic reaches ProFTPD.
 
-Hostname, credentials, TLS, and passive data ports (`ftp_passive_min` / `ftp_passive_max`) stay as configured; the alternate inbound port is only for the control connection.
+A kernel-level DNAT/REDIRECT rule preserves the real client source IP, so ProFTPD logs and fail2ban bans track the camera. A userspace forwarder to `127.0.0.1` does not: every connection then appears to come from the forwarder. Hostname, credentials, TLS, and passive data ports (`ftp_passive_min` / `ftp_passive_max`) stay as configured; the alternate port carries only the control connection.
 
-**Declarative setup:** On the production host, `~/airports.json` (same file as `CONFIG_PATH`) may include `config.network_ports` (see [Configuration](CONFIGURATION.md#network-configuration)). Set `ftps_alt` to the extra inbound control port; NAT targets `ftp_control`. Each deploy runs `scripts/deploy-configure-firewall.sh` after rsync to apply UFW/iptables and runs `production-ftps-alt-port-nat.sh ensure` with `FTP_CONTROL_PORT` equal to `ftp_control`. If `~/airports.json` is missing, deploy uses built-in port defaults and skips NAT reconciliation.
+`ftps_alt` must differ from `ftp_control`; config validation rejects it otherwise.
 
-**Manual (host, not inside Docker):**
+Where the rule points depends on how the container attaches to the network. With `network_mode: host`, ProFTPD listens on the host's `ftp_control` port and the repo's `scripts/production-ftps-alt-port-nat.sh` (UFW hosts; `install` / `ensure` / `status` / `remove`) reconciles marked REDIRECT blocks in `/etc/ufw/before.rules` and reloads UFW so the rules persist. On a bridge-network compose the control port exists only on the container network; DNAT the alternate port to the container's `ftp_control` address to keep source IPs, or run the container with host networking. Any firewall manager can apply the equivalent rule.
 
-```bash
-sudo ./scripts/production-ftps-alt-port-nat.sh install 8021   # one-time style; prefer ensure + config for CD
-sudo ./scripts/production-ftps-alt-port-nat.sh ensure 8021      # idempotent
-sudo ./scripts/production-ftps-alt-port-nat.sh status
-sudo ./scripts/production-ftps-alt-port-nat.sh remove
-```
-
-The script inserts a marked block into `/etc/ufw/before.rules` and `/etc/ufw/before6.rules`, then runs `ufw reload`, so the rules persist across reloads.
-
-If UFW’s `before.rules` has no `*nat` table (some minimal installs ship filter-only), the script appends a minimal `*nat` block so PREROUTING REDIRECT rules can load. If that still fails, ensure `/etc/ufw/before.rules` is writable and UFW is installed (`sudo ufw status`).
-
-After REDIRECT, ProFTPD still listens on `ftp_control` inside the container. When `ftps_alt` is set, `deploy-configure-firewall.sh` adds `ufw allow` for that port so stale-rule cleanup does not drop it.
-
-From another machine (substitute your hostname and port):
+From another machine (substitute your upload hostname and ports):
 
 ```bash
-openssl s_client -connect upload.example.org:8021 -starttls ftp -servername upload.example.org </dev/null
+openssl s_client -connect upload.example.com:8021 -starttls ftp -servername upload.example.com </dev/null
 ```
 
 ---
@@ -362,7 +344,14 @@ Handles rare cases where browser clients get stuck on old cached versions.
 
 ### Version File
 
-`config/version.json` is generated during deployment:
+The dashboard and the version API report the running build from `config/version.json`, generated by `scripts/deploy-update-cache-version.sh`. The container ships without the file; run the script in your repo clone before building the image if you want accurate build-change detection:
+
+```bash
+./scripts/deploy-update-cache-version.sh
+docker compose up -d --build
+```
+
+The script records the git hash and build timestamp, and reads `dead_man_switch_days` and `stuck_client_cleanup` from `airports.json`:
 
 ```json
 {
@@ -374,6 +363,8 @@ Handles rare cases where browser clients get stuck on old cached versions.
   "stuck_client_cleanup": false
 }
 ```
+
+Without the file, the version API serves a generated fallback (`"_fallback": true`; the hash is `unknown` in the container, which ships without `.git`), and the dashboard falls back to a per-request generated hash. Clients keep working, because the session reload marker caps the reload cost, but build-change detection and stuck-client cleanup need the version file.
 
 ### Client Version Pickup
 
@@ -391,148 +382,44 @@ cleanup (caches, storage, service workers) via the dead man's switch.
 | `dead_man_switch_days` | 7 | Days behind server or without a confirmed version check before full cleanup (0 = disabled) |
 | `stuck_client_cleanup` | false | Inject cleanup for clients stuck on old code |
 
----
-
-## Cloudflare Cache Rules
-
-Cloudflare only auto-caches by file extension, so `.php` endpoints bypass
-the edge unless a Cache Rule makes them eligible. Several internal API
-endpoints publish CDN cache headers (`s-maxage`, `stale-while-revalidate`)
-that take effect only when such a rule exists. These rules live in the
-Cloudflare dashboard (Caching > Cache Rules), not in this repository, so
-they are documented here.
-
-Every rule must use the same settings: **Eligible for cache**, Edge TTL
-**"Use cache-control header if present, bypass cache if not present"**,
-and Browser TTL **"Respect origin TTL"**. Never use a TTL override: the
-endpoints mix cacheable and `no-store` responses on the same path (for
-example the webcam `mtime=1` poller), and only the respect-origin mode
-keeps those uncached.
-
-### Cache-eligible paths
-
-| Path | Origin contract | Notes |
-|------|-----------------|-------|
-| `/webcam.php`, `/api/webcam.php` | `max-age` clamped to frame life; `ts=` busts per frame | `mtime=1` self-excludes via `no-store` |
-| `/api/webcam-history.php` | `s-maxage=60` on frame lists; frames are timestamp-addressed | Player history |
-| `/api/weather.php` | `s-maxage=30, stale-while-revalidate=300` | Highest-traffic endpoint; `_cb=` busts forced refreshes |
-| `/api/notam.php` | `s-maxage=60, stale-while-revalidate=120` on success only | Errors carry no cache headers and bypass |
-| `/api/station-power.php` | `s-maxage=60, stale-while-revalidate=300` on success only | Errors and rate limits stay `no-store` |
-| `/api/map-tiles.php` | `public, max-age=900` (radar) or `max-age=3600` (clouds) on tiles | Airports map overlays; tile URLs are frame- and hour-addressed, errors carry no cache headers |
-| `/api/rainviewer-weather-maps.php` | `public, max-age=300, stale-while-revalidate=600` | Radar frame manifest for the airports map |
-| `api.aviationwx.org/*` (Public API) | Per-endpoint profiles from `lib/public-api/response.php`: weather `s-maxage=60`, airport metadata `s-maxage=3600`, timestamped webcam frames immutable | Same respect-origin rule; `version.php` and other `no-store` responses self-exclude. Cached hits never reach origin, so they do not consume a client's app-level rate limit; `X-RateLimit-*` headers on a cached hit reflect the request that filled the cache |
-
-### Never cache
-
-Dashboard, homepage, and airports directory HTML (live safety data,
-`no-cache` by design), `/api/time.php` (clock skew reference, `no-store`),
-`/api/v1/version.php` (deploy detection, `no-store`), and
-`/api/notam-map.php` (TFR GeoJSON behind a same-origin guard, so the
-response varies by request headers). None of these need an exclusion
-rule as long as no rule makes them eligible or the rule covering them
-respects origin headers.
-
-Versioned static assets (`/public/**.css` and `.js` with `?v=`) need no
-rule at all: Cloudflare caches those extensions by default and respects
-the origin's immutable headers from the versioned-asset nginx rules.
-
-### Verifying a rule
-
-```bash
-# First request misses, second within the TTL hits
-curl -sI "https://kspb.aviationwx.org/api/weather.php?airport=kspb" | grep -i cf-cache-status
-
-# no-store endpoints must stay DYNAMIC even when their path is rule-eligible
-curl -sI "https://kspb.aviationwx.org/webcam.php?id=kspb&cam=0&mtime=1" | grep -i cf-cache-status
-```
-
-### Challenges and the Public API host
-
-Programmatic clients (Java SDKs, curl, server-to-server integrations)
-cannot solve a Cloudflare challenge: any challenge issued on
-`api.aviationwx.org` is a hard failure for the caller, usually surfacing
-as a 403 with challenge HTML. Challenges are reputation-driven (client
-IP, TLS fingerprint), so a partner behind a VPN can be challenged while
-the same request succeeds elsewhere - which makes the breakage look
-intermittent.
-
-Configuration for the API host (Cloudflare dashboard, not this repo):
-
-- A WAF custom rule `(http.host eq "api.aviationwx.org")` with action
-  **Skip**, covering Security Level, Browser Integrity Check, and bot
-  protection products the plan allows skipping. Free-plan Bot Fight Mode
-  cannot be skipped per-host; if Security Events attributes challenges
-  to it, the choice is disabling it zone-wide or upgrading.
-- Any rate limiting or abuse rule that targets the API host must use
-  **Block** (429), never a challenge action. The app already enforces
-  per-client rate limits with `X-RateLimit-*` headers and 429s, which
-  API clients handle correctly.
-- L3/4 and HTTP DDoS managed rulesets stay on regardless; they are
-  independent of challenge settings and only engage under attack
-  patterns.
-
-To diagnose a partner report, ask for the `cf-ray` ID from a failing
-response and look it up under Security > Events, which names the product
-that issued the challenge.
+The version-generation script copies both values into `config/version.json`; the defaults above apply while the file is absent.
 
 ---
 
 ## Fail2ban Management
 
-AviationWX uses dual fail2ban instances for defense in depth. See [Security Guide](SECURITY.md#fail2ban-brute-force-protection) for architecture details.
+The image runs fail2ban to protect the camera upload services (ProFTPD and the SFTP sshd). At container start, when a push camera is configured, the entrypoint rewrites the jail configuration with your configured ports. Your host's own SSH protection is outside the container. See the [Security Guide](SECURITY.md#fail2ban-brute-force-protection) for the policy rationale.
 
-### Host-Level Fail2ban (SSH Protection)
+### Jails
 
-Protects server SSH on port 22 with strict policies (5 failures = 7 day ban).
+| Jail | Protects | Ports (config keys, defaults) |
+|------|----------|-------------------------------|
+| `proftpd` | FTP/FTPS control connections | `config.network_ports.ftp_control` / `ftps_explicit_tls` (2121 / 2122) |
+| `sshd-sftp` | SFTP uploads | `config.network_ports.sftp` (2222) |
 
-```bash
-# Check all jails status
-sudo fail2ban-client status
-
-# Check SSH jail specifically
-sudo fail2ban-client status sshd
-
-# View currently banned IPs
-sudo fail2ban-client status sshd | grep "Banned IP"
-
-# Unban an IP (if needed)
-sudo fail2ban-client set sshd unbanip <IP_ADDRESS>
-
-# View fail2ban logs
-sudo tail -f /var/log/fail2ban.log
-
-# Restart fail2ban service
-sudo systemctl restart fail2ban
-
-# Check fail2ban service status
-sudo systemctl status fail2ban
-```
-
-### Container-Level Fail2ban (Camera Upload Protection)
-
-Protects FTP/SFTP camera uploads with forgiving policies (10 failures in 1 hour = 1 hour ban).
+### Managing Jails
 
 ```bash
 # Check all container jails
-docker compose -f docker/docker-compose.prod.yml exec web fail2ban-client status
+docker compose exec web fail2ban-client status
 
-# Check proftpd jail (ports match config.network_ports.ftp_control / ftps_explicit_tls; defaults 2121/2122)
-docker compose -f docker/docker-compose.prod.yml exec web fail2ban-client status proftpd
+# Check proftpd jail
+docker compose exec web fail2ban-client status proftpd
 
-# Check sshd-sftp jail (port matches config.network_ports.sftp; default 2222)
-docker compose -f docker/docker-compose.prod.yml exec web fail2ban-client status sshd-sftp
+# Check sshd-sftp jail
+docker compose exec web fail2ban-client status sshd-sftp
 
 # View currently banned IPs for proftpd
-docker compose -f docker/docker-compose.prod.yml exec web fail2ban-client status proftpd | grep "Banned IP"
+docker compose exec web fail2ban-client status proftpd | grep "Banned IP"
 
 # Unban a camera IP from proftpd
-docker compose -f docker/docker-compose.prod.yml exec web fail2ban-client set proftpd unbanip <IP_ADDRESS>
+docker compose exec web fail2ban-client set proftpd unbanip <IP_ADDRESS>
 
 # Unban a camera IP from sshd-sftp
-docker compose -f docker/docker-compose.prod.yml exec web fail2ban-client set sshd-sftp unbanip <IP_ADDRESS>
+docker compose exec web fail2ban-client set sshd-sftp unbanip <IP_ADDRESS>
 
 # View ProFTPD authentication log
-docker compose -f docker/docker-compose.prod.yml exec web tail -100 /var/log/proftpd.log | grep -i "fail\|denied"
+docker compose exec web tail -100 /var/log/proftpd.log | grep -i "fail\|denied"
 ```
 
 ### Troubleshooting Camera Bans
@@ -541,12 +428,12 @@ If a legitimate camera is banned:
 
 1. **Check if banned:**
    ```bash
-   docker compose -f docker/docker-compose.prod.yml exec web fail2ban-client status proftpd
+   docker compose exec web fail2ban-client status proftpd
    ```
 
 2. **Unban the IP:**
    ```bash
-   docker compose -f docker/docker-compose.prod.yml exec web fail2ban-client set proftpd unbanip <CAMERA_IP>
+   docker compose exec web fail2ban-client set proftpd unbanip <CAMERA_IP>
    ```
 
 3. **Fix camera configuration:**
@@ -556,7 +443,7 @@ If a legitimate camera is banned:
 
 4. **Monitor logs:**
    ```bash
-   docker compose -f docker/docker-compose.prod.yml exec web tail -f /var/log/proftpd.log
+   docker compose exec web tail -f /var/log/proftpd.log
    ```
 
 **Note:** With forgiving policies (10 failures/hour = 1 hour ban), most configuration issues self-heal quickly.
@@ -574,30 +461,32 @@ fatal: bad ownership or modes for chroot directory "/var/sftp/{username}"
 **Verify:**
 
 ```bash
-docker exec aviationwx-web bash -lc 'namei -l /var/sftp/kspbcam1 /var/sftp/kspbcam1/files'
-docker exec aviationwx-web bash -lc 'grep -i "bad ownership\|kspbcam" /var/log/aviationwx/sshd.log | tail -20'
+docker compose exec web bash -lc 'namei -l /var/sftp/kspbcam1 /var/sftp/kspbcam1/files'
+docker compose exec web bash -lc 'grep -i "bad ownership\|kspbcam" /var/log/aviationwx/sshd.log | tail -20'
 ```
 
 **Repair (run as root in the web container):**
 
 ```bash
-docker exec -u root aviationwx-web /usr/local/libexec/aviationwx/repair-sftp-chroot-permissions.sh
+docker compose exec -u root web /usr/local/libexec/aviationwx/repair-sftp-chroot-permissions.sh
 # or full push sync (also repairs chroots, then syncs users if config changed):
-docker exec -u root aviationwx-web php /var/www/html/scripts/sync-push-config.php
+docker compose exec web php /var/www/html/scripts/sync-push-config.php
 ```
 
-**Prevention:** Deploy applies `www-data` ownership only to cache data directories, not `sftp/{user}/`. Nightly `set-cache-permissions.sh` and every `sync-push-config.php` run call the repair script; both exit non-zero if repair fails (check `set-cache-permissions.log` or deploy sync output). Do not run `chown -R www-data` on `/tmp/aviationwx-cache` on the host without re-running repair afterward.
+**Prevention:** Container startup and the nightly root cron (`set-cache-permissions.sh`, 01:00 UTC) apply `www-data` ownership only to cache data directories, never to `sftp/{user}/`. Every `sync-push-config.php` run, including the entrypoint's startup sync, repairs the chroots first; repair failures exit non-zero (check `set-cache-permissions.log` or `/tmp/sync-push-config.log`). Do not run `chown -R www-data` on the host cache mount (`/tmp/aviationwx-cache`) without re-running repair afterward.
 
 ### Upload health probe and service watchdog
 
-Production can run functional FTPS/SFTP upload probes and restart wedged daemons automatically.
+The container can run functional FTPS/SFTP upload probes and restart wedged daemons automatically.
 
 | Component | Interval | Role |
 |-----------|----------|------|
 | `upload-probe-runner.sh` | `config.upload_health_probe.interval_sec` (default 30s) | Passive upload test, writes heartbeat |
-| `service-watchdog.sh` | 50s loop | Reads heartbeat, restarts ProFTPD or container sshd when unhealthy |
+| `service-watchdog.sh` | 50s loop | Reads heartbeat; restarts ProFTPD, container sshd, or cron when unhealthy |
 
-**Enable:** Set `config.upload_health_probe.enabled` to `true` in production `airports.json` with a **dedicated** probe user (must not match any `push_config.username`). See [Configuration](CONFIGURATION.md#upload-health-probe).
+The entrypoint starts both when a push camera is configured. The probe loop runs only when `config.upload_health_probe.enabled` is `true`; otherwise it idles and writes a disabled heartbeat.
+
+**Enable:** Set `config.upload_health_probe.enabled` to `true` in your `airports.json` with a **dedicated** probe user (must not match any `push_config.username`). See [Configuration](CONFIGURATION.md#upload-health-probe).
 
 **State and logs:**
 
@@ -610,13 +499,13 @@ Production can run functional FTPS/SFTP upload probes and restart wedged daemons
 
 **Recovery policy:** Two consecutive failed or stale probe evaluations per protocol, then at most one restart per 30 minutes per daemon (ProFTPD and container sshd throttled separately). Process death uses the same per-daemon throttle. Missing `jq` or a corrupt heartbeat is treated as unhealthy (fail closed).
 
-**Probe connect host:** Production Docker uses `network_mode: host`. Set `config.upload_health_probe.probe_connect_host` to `127.0.0.1` so on-box probes reach ProFTPD and sshd locally. Leave empty only if probes succeed via `upload_hostname` without hairpin NAT. External cameras still use `upload_hostname`. When the connect host is loopback or a bare IP, FTPS probes set `AVWX_FTPS_SKIP_HOSTNAME_VERIFY` so the public ProFTPD certificate hostname does not fail the on-box check.
+**Probe connect host:** The probe runner runs inside the container, next to ProFTPD and sshd. Set `config.upload_health_probe.probe_connect_host` to `127.0.0.1` to probe both daemons over loopback, independent of published ports and firewall rules. Leave it empty to probe through the public `upload_hostname` via the published upload ports, which exercises the full published path. External cameras always use `upload_hostname`. A loopback or bare-IP connect host cannot match the public ProFTPD certificate SAN, so FTPS probes against it skip certificate hostname verification.
 
 **SFTP host key roster (HTTPS):** Bridge and other SFTP clients can fetch live sshd host key fingerprints from the upload hostname:
 
 ```bash
-UPLOAD_HOST=$(jq -r '.config.upload_hostname // empty' ~/airports.json)
-SFTP_PORT=$(jq -r '.config.network_ports.sftp // 2222' ~/airports.json)
+UPLOAD_HOST=$(jq -r '.config.upload_hostname // empty' config/airports.json)
+SFTP_PORT=$(jq -r '.config.network_ports.sftp // 2222' config/airports.json)
 curl -fsS "https://${UPLOAD_HOST}/.well-known/aviationwx-upload-ssh-host-keys.json" | jq .
 ssh-keyscan -p "${SFTP_PORT}" "${UPLOAD_HOST}" | ssh-keygen -lf -
 ```
@@ -627,12 +516,12 @@ Every `SHA256:` from `ssh-keyscan` must appear in the JSON `sha256[]` array. Fin
 
 ```bash
 # Heartbeat and recent probe log
-docker exec aviationwx-web cat /var/lib/aviationwx/upload-probe.json | jq .
-docker exec aviationwx-web tail -50 /var/log/aviationwx/upload-probe.log
+docker compose exec web cat /var/lib/aviationwx/upload-probe.json | jq .
+docker compose exec web tail -50 /var/log/aviationwx/upload-probe.log
 
 # Watchdog / restarts
-docker exec aviationwx-web tail -50 /var/log/aviationwx/service-watchdog.log
-sudo grep -i 'upload health\|upload probe' /var/aviationwx/logs/app.log | tail -20
+docker compose exec web tail -50 /var/log/aviationwx/service-watchdog.log
+docker compose exec web grep -i 'upload health\|upload probe' /var/log/aviationwx/app.log | tail -20
 ```
 
 ---
@@ -650,7 +539,7 @@ CONFIG_PATH=/path/to/your/airports.json make config-check
 
 `php scripts/validate-airports-json.php path/to/airports.json` runs the same NASR cross-check as step 4 when cache is available.
 
-**Tolerances:** elevation ±2 ft (rounded integers); per-airport magnetic declination ±1.0°. Global `config.magnetic_declination` and WMM are not compared — only explicit per-airport overrides.
+**Tolerances:** elevation ±2 ft (rounded integers); per-airport magnetic declination ±1.0°. Global `config.magnetic_declination` and WMM are not compared; only explicit per-airport overrides are.
 
 **Interpretation:** Per-airport values intentionally override NASR at runtime; warnings flag possible stale config, not deploy blockers. NASR `MAG_VARN_YEAR` may be years old; magnetic warnings are a sanity check, not a substitute for WMM. Refresh NASR with `php scripts/fetch-nasr-apt.php` after parser or cycle updates.
 
@@ -659,7 +548,7 @@ CONFIG_PATH=/path/to/your/airports.json make config-check
 `php scripts/report-runway-fusion-diff.php` (add `--json` for machine-readable output) compares the pre-fusion live runway selection against the fused inventory for every configured, enabled airport. It reads the same inputs as the fusion worker (NASR cache, runways merge cache, airports.json) and writes nothing. Use it to enumerate which airports will show a different runway list or wind diagram after a deploy that introduces the fused read paths, and to review the impact of a config or data change:
 
 ```bash
-docker compose -f docker/docker-compose.prod.yml exec -T web php scripts/report-runway-fusion-diff.php
+docker compose exec -T web php scripts/report-runway-fusion-diff.php
 ```
 
 Per affected airport it lists added/changed/removed list pairs (with the fused source), field-level live-versus-fused values, and derived diagram segments. A removed pair is not automatically a loss. The fused inventory is a union, but the precedence rules can legitimately drop a pair the live list carried: a bare designator at a true-parallel bearing dropped by lettered parallels, or a pair now won by a named config row. The report labels removed pairs "expected when a lettered parallel drops it or a named config row wins it"; the label names both precedence exceptions, not a verdict. Any removed pair that matches neither precedence exception is a bug, not data.
@@ -668,7 +557,7 @@ Per affected airport it lists added/changed/removed list pairs (with the fused s
 
 ## Related Documentation
 
-- [Deployment Guide](DEPLOYMENT.md) - Production deployment
+- [Deployment Guide](DEPLOYMENT.md) - Container setup and your edge
 - [Architecture](ARCHITECTURE.md) - System design
 - [Configuration](CONFIGURATION.md) - Airport configuration
 - [Testing](TESTING.md) - Test strategy
