@@ -328,8 +328,21 @@ cd aviationwx
 
 Create your configuration:
 ```bash
+# Creates config/airports.json from the example and generates a fresh bridge API key.
+# Needs PHP CLI on the host.
+make config-example
+```
+
+No PHP on the host? Copy the example by hand; mock mode works with the placeholder key:
+
+```bash
 cp config/airports.json.example config/airports.json
-nano config/airports.json  # or vim, etc.
+```
+
+Edit the file and set `base_domain` to your domain:
+
+```bash
+nano config/airports.json
 ```
 
 **Single-Airport Mode Auto-Activates** when you have exactly 1 enabled airport:
@@ -381,38 +394,27 @@ See [Guide 12](12-submit-an-airport-to-aviationwx.md) for details on weather sou
 
 ### Step 5: Start the Platform
 
-The self-host stack puts nginx in front of the web container (Apache + PHP).
-nginx serves `docker/nginx.conf`, proxies everything to the app at `web:80`,
-and clears the web container's own port mapping so nothing bypasses the proxy.
+The root compose runs one container, `aviationwx-web`: the Apache + PHP app, the scheduler daemon, cron, and the opt-in camera upload services. It publishes the app on `APP_PORT` (default `8080`), mapped to port 80 inside the container:
 
 ```bash
-cd docker
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build
+# from the repository root
+docker compose up -d --build
 ```
 
-`--build` matters on the first run and after pulling new code; the build takes
-a few minutes. After that, plain `up -d` is enough.
+`--build` matters on the first run and after pulling new code; the build takes a few minutes. After that, plain `up -d` is enough.
 
-The stack serves plain HTTP on port 80. Once DNS points at your server, the
-apex serves the homepage and redirects to your airport dashboard, e.g.
-`http://k0s9.myairport.com`:
+The container serves plain HTTP. A reverse proxy in front of it (Step 6) forwards public 80/443 traffic to the published port. Until the proxy is up, reach the app directly on the published port, for example `http://myairport.com:8080`. Once DNS points at your server, the apex serves the homepage and redirects to your airport dashboard:
 
 - **Single airport:** the apex redirects to your airport dashboard
-- **API docs:** `http://myairport.com/api/docs`
-- **Status:** `http://myairport.com/status.php`
+- **API docs:** `/api/docs`
+- **Status:** `/status.php`
 
-**Embeds:** the iframe embed works as soon as the stack is up, e.g.
-`/?embed&render=1&airport=kspb&style=card`. The web component (`widget.js`)
-reads weather through the Public API, which ships disabled. To use it, set
-`config.public_api.enabled` to `true` in `config/airports.json` and recreate
-the web container (Option 2 Step 1 below has the commands). See
-[docs/EMBED.md](https://github.com/alexwitherspoon/aviationwx/blob/main/docs/EMBED.md);
-federation (Option 2 below) enables the same setting.
+**Embeds:** the iframe embed works as soon as the container is up, e.g. `/?embed&render=1&airport=kspb&style=card`. The web component (`widget.js`) reads weather through the Public API, which ships disabled. To use it, set `config.public_api.enabled` to `true` in `config/airports.json` and recreate the web container (Option 2 Step 1 below has the commands). See [docs/EMBED.md](https://github.com/alexwitherspoon/aviationwx/blob/main/docs/EMBED.md); federation (Option 2 below) enables the same setting.
 
 > `make up` and `make dev` start a local development stack
-> (`docker/docker-compose.local.yml`) with no nginx and no airports.json
-> mount. Use those for tinkering on a laptop; use the stack above for a real
-> deployment.
+> (`docker/docker-compose.local.yml`), a development variant with no
+> airports.json mount. Use those for tinkering on a laptop; use the stack
+> above for a real deployment.
 
 ⚠️ **Security Checklist Before Going Public:**
 - [ ] Firewall configured (only ports 22, 80, 443 open)
@@ -425,97 +427,21 @@ federation (Option 2 below) enables the same setting.
 
 ### Step 6: Enable HTTPS
 
-Let's Encrypt is free and certbot ships in the web image. The nginx template
-proxies `/.well-known/acme-challenge/` to the app, so webroot validation
-works without downtime. HTTPS matters for production and is required for
-federation.
+The container does not terminate TLS; it serves plain HTTP. Put a reverse proxy in front of it for HTTPS and public access, and point the proxy at the published app port (`http://127.0.0.1:8080` by default, or whatever `APP_PORT` you set). HTTPS is required for production and for federation: the API takes partner keys in an `X-API-Key` header, and that header must not travel in the clear.
 
-**1. Mount the certificate directory and open port 443.** Certbot writes to
-`/etc/letsencrypt` inside the container, and that path is ephemeral. In
-`docker/docker-compose.selfhost.yml`, uncomment the two `/etc/letsencrypt`
-volume lines (one under `web`, one under `nginx`) and the `443:443` port line
-under `nginx`.
+The [Deployment Guide](../docs/DEPLOYMENT.md#running-behind-your-own-edge) carries the full edge section, including nginx and Caddy reverse-proxy examples. The short version:
 
-**2. Recreate the containers.** Editing the compose file does not touch the
-running containers, and `exec` does not re-apply YAML. Recreate now so the
-mounts and the 443 port are in place before certbot runs:
+1. **Issue a certificate** covering `myairport.com` and `*.myairport.com`. A wildcard needs a DNS-01 challenge: certbot with your DNS provider's plugin, or Caddy with a DNS challenge plugin. Caddy obtains and renews automatically, which removes renewal cron from this guide entirely.
+2. **Forward the original `Host`** so the app resolves airport subdomains, and forward `X-Forwarded-For` so rate limiting sees the real client.
+3. **Redirect HTTP to HTTPS** at the proxy, and keep the published app port off the public interface so traffic reaches the app only through the proxy. If the proxy runs on the host, bind the published port to loopback in the root compose:
 
-```bash
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
-```
+   ```yaml
+   ports:
+     - "127.0.0.1:${APP_PORT:-8080}:80"
+   ```
 
-**3. Issue the certificate.** From the `docker/` directory:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec web \
-  certbot certonly --webroot -w /var/www/html \
-  -d myairport.com -d k0s9.myairport.com \
-  --email you@example.com --agree-tos --no-eff-email -n
-```
-
-One `-d` per hostname you serve: the apex plus every airport subdomain pilots
-will visit. Certbot names the certificate directory after the first `-d`, so
-this example lands in `/etc/letsencrypt/live/myairport.com/`.
-
-**4. Turn on TLS in nginx.** Edit `docker/nginx.conf`:
-
-- Set `server_name` on the port 80 block to your domain (it defaults to `_`).
-- Uncomment the 443 server block at the bottom. It points at
-  `/etc/letsencrypt/live/myairport.com/` and sets `server_name myairport.com
-  *.myairport.com;`; adjust both to your domain.
-- The 443 block is a stub: move the security headers, exploit blocks, API
-  routing, and proxy locations from the 80 block into it.
-- Strip the 80 block back to ACME plus a redirect. Remove every other
-  location (API routing, `.php` pages, widget assets, the catch-all proxy) so
-  nothing but validation and the redirect answers on plaintext HTTP:
-
-```nginx
-    location / {
-        return 301 https://$host$request_uri;
-    }
-```
-
-The API takes partner keys in an `X-API-Key` header, and that header must not
-travel in the clear. Point API clients at `https://` URLs directly: the
-redirect catches clients that hit HTTP, but a key already sent over HTTP is
-exposed no matter what nginx answers after.
-
-**5. Restart nginx.** Bind-mounted config edits are invisible to `up -d`;
-it only recreates containers when the compose file itself changes. Restart
-nginx so it loads the new config:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart nginx
-```
-
-If nginx fails to start after a config edit, the container exits; check
-`docker compose -f docker-compose.yml -f docker-compose.selfhost.yml logs
-nginx` for the syntax error. The certificate mounts are already in place
-from substeps 1 and 2 above.
-
-**6. Renew.** Certificates last 90 days and renew well before that. Webroot
-renewal needs nginx up, which it is, so a cron entry is enough:
-
-```bash
-crontab -e
-```
-
-Add (adjust the path; if cron cannot find docker, use `which docker` and the
-full binary path):
-
-```
-17 3 * * * cd /path/to/aviationwx/docker && docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec -T web certbot renew --quiet --no-eff-email && docker compose -f docker-compose.yml -f docker-compose.selfhost.yml exec -T nginx nginx -s reload
-```
-
-`certbot renew` only swaps certificates on disk; nginx serves the old ones
-from memory until reloaded, so the chain ends with `nginx -s reload`.
-`--quiet` suppresses certbot's output, and cron mails a job only when it
-produces output, so a healthy renewal stays silent. On a host with no MTA
-nothing is mailed, so a failed renewal passes quietly until the cert
-expires. Check renewal health with `docker compose -f docker-compose.yml
--f docker-compose.selfhost.yml exec web certbot certificates`, which reads
-the durable `/etc/letsencrypt` mount. Certbot's log inside the web container
-is not on a mounted volume and is lost on recreate, so don't rely on it.
+4. **Point API clients at `https://` URLs directly.** The redirect catches clients that hit HTTP, but a key already sent over HTTP is exposed no matter what the proxy answers after.
+5. **Renew at the edge.** With certbot, certificates last 90 days; schedule renewal the way your DNS-01 plugin needs and check health with `certbot certificates`. Caddy renews by itself.
 
 ### Step 7: Traffic & Performance Optimization
 
@@ -531,8 +457,8 @@ vnstat -l  # Live traffic
 # Check Docker container resources
 docker stats
 
-# View access logs
-docker compose logs web | grep "GET /api"
+# View access logs (file-based, inside the container)
+docker compose exec web tail -f /var/log/aviationwx/apache-access.log
 ```
 
 **Traffic estimation:**
@@ -556,15 +482,7 @@ docker compose logs web | grep "GET /api"
    }
    ```
 
-3. **Add Redis caching (optional):**
-   ```yaml
-   services:
-     redis:
-       image: redis:7-alpine
-       restart: unless-stopped
-   ```
-
-4. **Rate limiting:**
+3. **Rate limiting:**
    - Already built-in for API endpoints
    - Adjust in `config/airports.json` if needed
 
@@ -590,14 +508,16 @@ sudo logwatch --detail Med --range today --mailto your@email.com
 ```
 
 **Backup strategy:**
+
+`config/airports.json` holds your API keys and is the only stateful file you own. The cache is ephemeral and rebuilds from your sources; you do not need to back it up.
+
 ```bash
-# Backup config and data
+# Back up the config
 mkdir -p /backup
-cp -r /path/to/aviationwx/config /backup/
-cp -r /path/to/aviationwx/cache /backup/
+cp /path/to/aviationwx/config/airports.json /backup/airports.json.backup
 
 # Automated daily backups (cron)
-0 2 * * * rsync -av /path/to/aviationwx/config /backup/
+0 2 * * * rsync -a /path/to/aviationwx/config/ /backup/aviationwx-config/
 ```
 
 **Monitoring recommendations:**
@@ -606,7 +526,7 @@ cp -r /path/to/aviationwx/cache /backup/
 - **Log aggregation:** Loki, or cloud provider's log service
 - **Alerts:** Set up email/SMS for downtime or errors
 
-See [docs/DEPLOYMENT.md](https://github.com/alexwitherspoon/aviationwx/blob/main/docs/DEPLOYMENT.md) for additional production deployment details.
+See [docs/DEPLOYMENT.md](https://github.com/alexwitherspoon/aviationwx/blob/main/docs/DEPLOYMENT.md) for additional deployment details.
 
 ---
 
@@ -643,15 +563,10 @@ Update your `config/airports.json`:
 }
 ```
 
-Recreate `web` so it re-reads the file (from the `docker/` directory). An
-editor can replace `airports.json` with a new file, and the container's
-single-file bind mount keeps the old inode until the container is
-recreated; a plain `up -d` or `restart` will not do it. Restart nginx too:
-it cached the old `web` address at startup and would serve 502s (see Common
-Issues).
+Recreate `web` so it re-reads the file. An editor can replace `airports.json` with a new file, and the container's single-file bind mount keeps the old inode until the container is recreated; a plain `up -d` or `restart` will not do it.
+
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --force-recreate web
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart nginx
+docker compose up -d --force-recreate web
 ```
 
 ### Step 2: Create Federation API Key
@@ -825,8 +740,7 @@ Your airport will appear on:
 
 ### Monitoring Your Install
 
-Check health over your public HTTPS hostname (after Step 6; on plain HTTP
-port 80 these requests only reach the ACME location and the redirect):
+Check health through your public hostname (after Step 6), or directly on the published port before the proxy is up:
 ```bash
 # System status
 curl https://myairport.com/status.php
@@ -835,36 +749,39 @@ curl https://myairport.com/status.php
 curl https://myairport.com/api/v1/airports/k0s9/weather
 
 # Recent logs (from the repo root)
-docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml logs --tail=100
+docker compose logs --tail=100
 ```
 
 ### Common Issues
 
 Commands below run from the repo root.
 
-**Problem:** 502 or 504 after an update or container restart
+**Problem:** 502 or 504 from your proxy after an update or container restart
+
+The container recreates during an update; give it a few seconds, then check health:
+
 ```bash
-# nginx resolves "web" once at startup and caches that IP. If the web
-# container was recreated onto a new IP, nginx keeps sending traffic to the
-# dead one until it restarts.
-docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml restart nginx
+docker compose ps                 # web should report healthy
+curl -I http://127.0.0.1:8080/    # your APP_PORT if you changed it
 ```
+
+If the container is healthy but the proxy still 502s, check the proxy's own logs and its upstream address (`http://127.0.0.1:8080` by default).
 
 **Problem:** Webcams not updating
 ```bash
-# Check fetch logs
-docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml logs web | grep webcam
+# Check fetch logs (application log, inside the container)
+docker compose exec web grep -i webcam /var/log/aviationwx/app.log | tail -20
 
 # Manual fetch test: one camera, by airport id and camera index.
 # Exit 0 means fetched; 2 means skipped (fresh cache or circuit breaker),
 # which is not a failure.
-docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml exec web php scripts/unified-webcam-worker.php --single k0s9 0
+docker compose exec web php scripts/unified-webcam-worker.php --single k0s9 0
 ```
 
 **Problem:** Weather data stale
 ```bash
 # Check weather logs
-docker compose -f docker/docker-compose.yml -f docker/docker-compose.selfhost.yml logs web | grep weather
+docker compose exec web grep -i weather /var/log/aviationwx/app.log | tail -20
 
 # Verify API key
 curl "https://api.tempest.earth/...?token=YOUR_KEY"
@@ -872,9 +789,9 @@ curl "https://api.tempest.earth/...?token=YOUR_KEY"
 
 **Problem:** High memory usage
 ```bash
-# Restart the web container (from the `docker/` directory). `up -d` is a
-# no-op when nothing changed; `restart` always cycles the process.
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart web
+# Restart the web container. `up -d` is a no-op when nothing changed;
+# `restart` always cycles the process.
+docker compose restart web
 
 # Check image processing limits
 # Edit config/airports.json: webcam_variant_heights
@@ -886,12 +803,8 @@ docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart web
 # Pull latest code
 git pull origin main
 
-# Rebuild and restart (from the `docker/` directory)
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build
-
-# nginx caches the web container's IP at startup, so restart it too after
-# web is recreated onto a new one, or it serves 502s (see Common Issues)
-docker compose -f docker-compose.yml -f docker-compose.selfhost.yml restart nginx
+# Rebuild and restart (from the repository root)
+docker compose up -d --build
 
 # Check for breaking changes
 cat CHANGELOG.md  # If we add one
@@ -997,7 +910,7 @@ Your local install continues working normally.
 
 **Self-hosting questions:**
 - [docs/LOCAL_SETUP.md](https://github.com/alexwitherspoon/aviationwx/blob/main/docs/LOCAL_SETUP.md) - set up a local copy for development and testing
-- [docs/DEPLOYMENT.md](https://github.com/alexwitherspoon/aviationwx/blob/main/docs/DEPLOYMENT.md) - deploy to a production server
+- [docs/DEPLOYMENT.md](https://github.com/alexwitherspoon/aviationwx/blob/main/docs/DEPLOYMENT.md) - deploy the container and put your edge in front
 - [docs/FEDERATION_ARCHITECTURE.md](https://github.com/alexwitherspoon/aviationwx/blob/main/docs/FEDERATION_ARCHITECTURE.md) - how self-hosted airports federate into the main platform
 - GitHub Issues: https://github.com/alexwitherspoon/aviationwx/issues
 
