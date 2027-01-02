@@ -39,6 +39,10 @@ services:
       - APACHE_DOCUMENT_ROOT=/var/www/html
       - DOMAIN=${DOMAIN:-localhost}
       - CONFIG_PATH=${CONFIG_PATH:-/var/www/html/config/airports.json}
+      # The image defaults APP_ENV to production; local dev opts out so
+      # `make dev` keeps its non-production behavior. Override to run a
+      # different mode, e.g. APP_ENV=testing.
+      - APP_ENV=${APP_ENV:-development}
       - WEATHER_REFRESH_URL=http://localhost
       - GIT_SHA=${GIT_SHA:-}
       # PHP runtime overrides (optional). Baked defaults in the image are low
@@ -49,7 +53,10 @@ services:
       - PHP_UPLOAD_MAX_FILESIZE=${PHP_UPLOAD_MAX_FILESIZE:-}
       - PHP_POST_MAX_SIZE=${PHP_POST_MAX_SIZE:-}
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost/"]
+      # Probe the port the entrypoint recorded (80 unless APACHE_LISTEN_ADDR
+      # moved the bind). $$ escapes compose interpolation; the container shell
+      # expands the command substitution at probe time.
+      test: ["CMD-SHELL", "curl -f http://localhost:$$(cat /var/run/aviationwx-http-port 2>/dev/null || echo 80)/ || exit 1"]
       interval: 30s
       timeout: 3s
       retries: 3

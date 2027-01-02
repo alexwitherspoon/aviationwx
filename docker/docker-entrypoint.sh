@@ -1,6 +1,14 @@
 #!/bin/bash
 set -e
 
+# APP_ENV defaults to production: this image ships a real site, not a demo.
+# Override it (APP_ENV=development, APP_ENV=testing, ...) for local work; the
+# compose files pin the value that fits their stack. APP_ENV only drives the
+# application's production checks (isProduction() in lib/config.php). It does
+# not decide where Apache binds; that is APACHE_LISTEN_ADDR, near the bottom.
+APP_ENV="${APP_ENV:-production}"
+export APP_ENV
+
 # Ensure config directory exists (needed for other config files)
 CONFIG_DIR="/var/www/html/config"
 if [ ! -d "${CONFIG_DIR}" ]; then
@@ -806,66 +814,77 @@ fi
 trap "kill $WATCHDOG_PID $FAIL2BAN_PID 2>/dev/null || true" EXIT
 fi
 
-# Configure Apache port and bind address based on environment
-# Production (APP_ENV=production): Listen on 127.0.0.1:8080 (internal, behind nginx)
-# Local/CI: Listen on 0.0.0.0:80 (bridge networking with port mapping)
-if [ "${APP_ENV:-}" = "production" ]; then
-    echo "Configuring Apache for production (127.0.0.1:8080)..."
-    # Configure Apache to listen on 127.0.0.1:8080 (localhost only, not 0.0.0.0)
-    # This ensures port 8080 is only accessible from localhost (nginx can proxy)
-    # Try exact match first, then fallback to more specific pattern
-    if grep -q "^Listen 80$" /etc/apache2/ports.conf 2>/dev/null; then
-        sed -i 's/^Listen 80$/Listen 127.0.0.1:8080/' /etc/apache2/ports.conf
-    elif grep -q "^Listen " /etc/apache2/ports.conf 2>/dev/null; then
-        # Only replace the first Listen directive (default one)
-        sed -i '0,/^Listen /s/^Listen .*/Listen 127.0.0.1:8080/' /etc/apache2/ports.conf
-    else
-        echo "Listen 127.0.0.1:8080" >> /etc/apache2/ports.conf
-    fi
-    
-    # Configure VirtualHost - try exact match first
-    if grep -q "<VirtualHost \*:80>" /etc/apache2/sites-available/000-default.conf 2>/dev/null; then
-        sed -i 's/<VirtualHost \*:80>/<VirtualHost 127.0.0.1:8080>/' /etc/apache2/sites-available/000-default.conf
-    elif grep -q "<VirtualHost \*:" /etc/apache2/sites-available/000-default.conf 2>/dev/null; then
-        # Only replace the first VirtualHost directive (default one)
-        sed -i '0,/<VirtualHost \*:/s/<VirtualHost \*:[0-9]*>/<VirtualHost 127.0.0.1:8080>/' /etc/apache2/sites-available/000-default.conf
-    fi
-    
-    # Validate configuration
-    if apache2ctl configtest > /dev/null 2>&1; then
-        echo "✓ Apache configured for production (127.0.0.1:8080)"
-    else
-        echo "⚠️  Warning: Apache configuration test failed, but continuing..."
-        apache2ctl configtest 2>&1 | head -5 || true
-    fi
+# Configure where Apache binds, from APACHE_LISTEN_ADDR (addr:port form).
+#
+# Unset (the default): listen on all interfaces, port 80. This reproduces the
+# image's built-in config (Listen 80 + <VirtualHost *:80>) and is what bridge
+# networking and the published port mapping expect.
+#
+# Set it when something else owns the front door: a reverse proxy on the host,
+# host networking, or a non-80 publish. Example for a loopback-only backend
+# behind a proxy: APACHE_LISTEN_ADDR=127.0.0.1:8080. A bare port (APACHE_LISTEN_ADDR=8080)
+# listens on all interfaces at that port.
+#
+# APP_ENV no longer influences the bind; it only sets the app's environment.
+APACHE_LISTEN_ADDR="${APACHE_LISTEN_ADDR:-}"
+if [ -z "${APACHE_LISTEN_ADDR}" ]; then
+    LISTEN_PORT="80"
+    LISTEN_LINE="Listen 80"
+    VHOST_LINE="<VirtualHost *:80>"
 else
-    echo "Configuring Apache for local/CI (0.0.0.0:80)..."
-    # Ensure Apache listens on 0.0.0.0:80 for bridge networking
-    # Try exact match first (from production config)
-    if grep -q "^Listen 127\.0\.0\.1:8080$" /etc/apache2/ports.conf 2>/dev/null; then
-        sed -i 's/^Listen 127\.0\.0\.1:8080$/Listen 80/' /etc/apache2/ports.conf
-    elif grep -q "^Listen " /etc/apache2/ports.conf 2>/dev/null; then
-        # Only replace the first Listen directive
-        sed -i '0,/^Listen /s/^Listen .*/Listen 80/' /etc/apache2/ports.conf
-    else
-        echo "Listen 80" >> /etc/apache2/ports.conf
+    case "${APACHE_LISTEN_ADDR}" in
+        *:*)
+            # Split on the last colon so IPv6 forms like [::]:8080 parse.
+            LISTEN_HOST="${APACHE_LISTEN_ADDR%:*}"
+            LISTEN_PORT="${APACHE_LISTEN_ADDR##*:}"
+            ;;
+        *)
+            # Bare port: listen on all interfaces at that port.
+            LISTEN_HOST="*"
+            LISTEN_PORT="${APACHE_LISTEN_ADDR}"
+            ;;
+    esac
+    case "${LISTEN_PORT}" in
+        ''|*[!0-9]*)
+            echo "ERROR: APACHE_LISTEN_ADDR='${APACHE_LISTEN_ADDR}' is not a valid addr:port (or port) value" >&2
+            exit 1
+            ;;
+    esac
+    if [ -z "${LISTEN_HOST}" ]; then
+        echo "ERROR: APACHE_LISTEN_ADDR='${APACHE_LISTEN_ADDR}' has no address before the port" >&2
+        exit 1
     fi
-    
-    # Configure VirtualHost - try exact match first (from production config)
-    if grep -q "<VirtualHost 127\.0\.0\.1:8080>" /etc/apache2/sites-available/000-default.conf 2>/dev/null; then
-        sed -i 's/<VirtualHost 127\.0\.0\.1:8080>/<VirtualHost *:80>/' /etc/apache2/sites-available/000-default.conf
-    elif grep -q "<VirtualHost \*:" /etc/apache2/sites-available/000-default.conf 2>/dev/null; then
-        # Only replace the first VirtualHost directive
-        sed -i '0,/<VirtualHost \*:/s/<VirtualHost \*:[0-9]*>/<VirtualHost *:80>/' /etc/apache2/sites-available/000-default.conf
-    fi
-    
-    # Validate configuration
-    if apache2ctl configtest > /dev/null 2>&1; then
-        echo "✓ Apache configured for local/CI (0.0.0.0:80)"
-    else
-        echo "⚠️  Warning: Apache configuration test failed, but continuing..."
-        apache2ctl configtest 2>&1 | head -5 || true
-    fi
+    LISTEN_LINE="Listen ${APACHE_LISTEN_ADDR}"
+    # Bare ports listen on all interfaces, so the vhost needs the *:port form
+    # ("<VirtualHost 9090>" would parse 9090 as an address and fail configtest).
+    VHOST_LINE="<VirtualHost ${LISTEN_HOST}:${LISTEN_PORT}>"
+fi
+
+PORTS_CONF="/etc/apache2/ports.conf"
+DEFAULT_VHOST="/etc/apache2/sites-available/000-default.conf"
+
+# Point the first Listen directive at the chosen address (or add one).
+if grep -q "^Listen " "${PORTS_CONF}" 2>/dev/null; then
+    sed -i "0,/^Listen /s|^Listen .*|${LISTEN_LINE}|" "${PORTS_CONF}"
+else
+    echo "${LISTEN_LINE}" >> "${PORTS_CONF}"
+fi
+
+# Point the default VirtualHost at the same address so the vhost matches.
+if grep -q "<VirtualHost " "${DEFAULT_VHOST}" 2>/dev/null; then
+    sed -i "0,/<VirtualHost /s|<VirtualHost [^>]*>|${VHOST_LINE}|" "${DEFAULT_VHOST}"
+fi
+
+# Record the effective HTTP port so the health checks (image HEALTHCHECK and
+# compose overrides) probe the right port when the knob is not 80.
+echo "${LISTEN_PORT}" > /var/run/aviationwx-http-port
+
+# Validate configuration
+if apache2ctl configtest > /dev/null 2>&1; then
+    echo "✓ Apache configured (${LISTEN_LINE})"
+else
+    echo "⚠️  Warning: Apache configuration test failed, but continuing..."
+    apache2ctl configtest 2>&1 | head -5 || true
 fi
 
 # Execute Apache entrypoint (starts Apache in foreground)
