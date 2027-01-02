@@ -1,711 +1,315 @@
 # Deployment Guide
 
-Complete guide for deploying AviationWX.org to production. This guide covers everything from initial server setup to automated deployments.
+AviationWX runs as a single Docker container. It serves the airport dashboard, its subdomains, the API, and the embed widget for one airport, or a small group of airports, from a domain you control. This guide covers getting that container running: creating the config, starting it, and putting your own TLS edge in front of it.
+
+The container speaks plain HTTP on port 80. It does not ship an nginx layer, TLS termination, or a deploy pipeline. You bring the DNS, a reverse proxy for HTTPS, and the `airports.json` holding your API keys.
 
 ## Table of Contents
 
-1. [Prerequisites](#prerequisites)
-2. [Initial Server Setup](#initial-server-setup)
-3. [DNS Configuration](#dns-configuration)
-4. [SSL Certificates](#ssl-certificates)
-5. [Application Deployment](#application-deployment)
-6. [GitHub Actions CI/CD](#github-actions-cicd-optional)
-7. [Maintenance](#maintenance)
-8. [Troubleshooting](#troubleshooting)
+1. [What you are deploying](#what-you-are-deploying)
+2. [Prerequisites](#prerequisites)
+3. [Quick start](#quick-start)
+4. [Configuration](#configuration)
+5. [Ports and networking](#ports-and-networking)
+6. [Running behind your own edge](#running-behind-your-own-edge)
+7. [Scheduler and cron](#scheduler-and-cron)
+8. [Maintenance](#maintenance)
+9. [Troubleshooting](#troubleshooting)
+10. [Security notes](#security-notes)
+
+## What you are deploying
+
+One container (`aviationwx-web`) runs everything:
+
+- The Apache + PHP app: dashboard, airport subdomains, status page, sitemap, and the internal and public APIs.
+- The scheduler daemon: refreshes weather, webcam, and NOTAM data. It starts automatically when the container boots.
+- Cron: runs the per-minute jobs (scheduler health, push-webcam processing, cache permission repair).
+- Opt-in camera upload services (FTP/FTPS through ProFTPD, SFTP through sshd). These only start when a configured camera is a push camera.
+
+Cache, logs, and the SFTP chroot live inside the container or on an ephemeral host mount. There is no host cron to install and no log directory to create.
 
 ## Prerequisites
 
-- **Ubuntu 22.04 LTS** (or 20.04 LTS) VPS
-- **Root or sudo access** (only for initial setup: Docker installation, SSL certificates)
-- **Domain name** with DNS control
-- **GitHub repository access**
-- **Your `airports.json`** with real API keys (created once on the host; see [Application Deployment](#application-deployment))
+- A Linux host. 1 GB RAM and 1 vCPU is a practical floor for a single airport.
+- Docker Engine with the Compose v2 plugin (v2.20.0 or newer).
+- A domain you control, with DNS access for the apex and a wildcard (`*.example.com`) so airport subdomains resolve.
+- PHP CLI on the host, only for `make config-example` to generate the bridge API key. See [Quick start](#quick-start).
+- Your `airports.json`: the airport list plus API keys for your weather sources. It is never committed.
 
-## Minimal Host Customization
-
-This deployment requires **minimal host customization**:
-- ✅ **No log directory setup** - CD creates `/var/aviationwx/logs` on host; logs persist across reboots
-- ✅ **Cache and SFTP host paths** - CD creates `/tmp/aviationwx-cache` subdirectories matching `ensureAllCacheDirs()` in `lib/cache-paths.php` (e.g. `weather/history`, `webcams`, `ftp`, `notam`, `partners`, `partners/lum`, `rate_limits`, `metrics/*`, `peak_gusts`, `temp_extremes`, `runways`, `map_tiles`) plus `sftp` for the `/var/sftp` bind mount. Deploy chown applies to cache data dirs only (not `sftp/{user}/` chroots); `sync-push-config.php` and nightly `set-cache-permissions.sh` repair SFTP chroot ownership (`root:root` on `{user}/`, `ftp:www-data` on `files/`)
-- ✅ **Partner logos directory** - CD creates `/home/aviationwx/partner-logos`; logo files are deployed alongside `airports.json`
-- ✅ **No cron job setup** - Cron jobs run automatically inside container
-- ✅ **No recurring airports.json setup** - One host file, placed by your deploy pipeline (or copied by hand once, see below)
-- ✅ **No sudo required for application** - Only needed for initial Docker/SSL setup
-- ✅ **No Docker cleanup setup** - Weekly cleanup cron auto-deployed via CD
-
-**One-time setup only**: After initial configuration, the application runs with minimal host dependencies.
-
-## Initial Server Setup
-
-### 1. Create and Access VPS
-
-Create a new Ubuntu LTS VPS (minimum 1GB RAM, 1 vCPU). SSH into the server:
+## Quick start
 
 ```bash
-ssh root@YOUR_SERVER_IP
-```
-
-### 2. Update System
-
-```bash
-# Update package list and upgrade system
-apt update && apt upgrade -y
-
-# Install essential tools
-apt install -y curl wget git nano ufw jq
-```
-
-### 3. Create Application User
-
-```bash
-# Create dedicated user for the application
-useradd -m -s /bin/bash aviationwx
-
-# Add user to sudo group (only needed for initial setup)
-usermod -aG sudo aviationwx
-```
-
-### 4. Configure Firewall
-
-```bash
-# Allow SSH (current connection)
-ufw allow OpenSSH
-
-# Allow HTTP and HTTPS
-ufw allow 80/tcp
-ufw allow 443/tcp
-
-# Enable firewall
-ufw --force enable
-
-# Verify status
-ufw status
-```
-
-**FTP/SFTP:** The initial rules above only open SSH, HTTP, and HTTPS. Automated deployment runs `scripts/deploy-configure-firewall.sh`, which opens FTP control, SFTP, and the passive port range from `config.network_ports` in `~/airports.json` (defaults: 2121, 2222, 50000--51000). If you need FTP/SFTP open before the first successful deploy (for example manual testing), add:
-
-```bash
-ufw allow 2121/tcp
-ufw allow 2222/tcp
-ufw allow 50000:51000/tcp
-ufw reload
-```
-
-### 5. Install Docker & Docker Compose
-
-```bash
-# Install Docker using official convenience script
-curl -fsSL https://get.docker.com -o get-docker.sh
-sh get-docker.sh
-
-# Verify installation
-docker --version
-
-# Install Docker Compose plugin (Compose v2)
-apt install -y docker-compose-plugin
-
-# Verify installation
-docker compose version
-
-# Add aviationwx user to docker group
-usermod -aG docker aviationwx
-
-# Switch to application user to verify Docker access
-su - aviationwx
-docker ps  # Should work without sudo
-
-# Switch back to root
-exit
-```
-
-**Rootful Docker (recommended for production):** After install, confirm you are using Docker Engine as root, not rootless mode:
-
-```bash
-docker info | grep -E 'Docker Root Dir|rootless'
-```
-
-`Docker Root Dir` should be `/var/lib/docker`. If you see `rootless: true`, bind mounts and permissions will not match this guide; install Docker Engine from Docker’s Ubuntu package instructions (same as `get.docker.com`) so the daemon runs rootful.
-
-## DNS Configuration
-
-Before continuing, configure DNS for your domain:
-
-1. **Add A Records** in your DNS provider:
-   - `@` → Your VPS IP address (for `aviationwx.org`)
-   - `*` → Your VPS IP address (for `*.aviationwx.org` wildcard subdomains)
-
-2. **Wait for DNS propagation** (5-60 minutes typically)
-
-3. **Verify DNS**:
-   ```bash
-   # Check DNS resolution
-   dig aviationwx.org +short
-   dig kspb.aviationwx.org +short  # Replace with your airport code
-   ```
-
-### Cloudflare DNS (Recommended)
-
-If using Cloudflare:
-
-1. Log into Cloudflare Dashboard
-2. Select your domain
-3. Go to DNS → Records
-4. Add two A records:
-   - **Record 1**: `@` → YOUR_SERVER_IP
-   - **Record 2**: `*` → YOUR_SERVER_IP
-5. Choose proxy status:
-   - **DNS only (gray cloud)**: Direct connection - better for dynamic content
-   - **Proxied (orange cloud)**: Cloudflare CDN - adds caching and DDoS protection
-6. **Optional:** For extra edge blocking on the internal TFR map layer, add a **Cloudflare WAF** custom rule: URI Path equals `/api/notam-map.php` and `Sec-Fetch-Site` equals `cross-site` (return 403). Origin PHP already enforces map-only access (`lib/notam/map-api-access.php`); production **nginx** matches the same `Sec-Fetch-Site` check (see `docker/nginx-prod.conf`).
-
-## SSL Certificates
-
-**Note**: If using GitHub Actions for deployment, wildcard certificate generation is **automated**. The deployment workflow will automatically generate certificates if they don't exist (see [GitHub Actions CI/CD](#github-actions-cicd-optional) section). Manual setup is only needed if deploying without GitHub Actions.
-
-### Automated Certificate Generation (GitHub Actions)
-
-When using GitHub Actions for deployment:
-- Certificates are **automatically generated** if they don't exist
-- Requires `CLOUDFLARE_API_TOKEN` GitHub secret (see [GitHub Secrets](#1-configure-github-secrets))
-- No manual certificate setup needed for first deployment
-- Certificates are automatically renewed by certbot timer (systemd)
-
-### Manual Certificate Setup (Without GitHub Actions)
-
-If deploying manually or if automated generation fails, follow these steps:
-
-### Option A: Wildcard Certificate (Recommended)
-
-For wildcard certificates (`*.aviationwx.org`), use DNS challenge:
-
-#### 1. Install Certbot with Cloudflare Plugin
-
-```bash
-# Install Certbot and Cloudflare DNS plugin
-apt install -y certbot python3-certbot-dns-cloudflare
-```
-
-#### 2. Create Cloudflare API Token
-
-1. Log in to Cloudflare Dashboard
-2. Go to "My Profile" → "API Tokens"
-3. Create token with:
-   - Permissions: `Zone → DNS → Edit` and `Zone → Zone → Read`
-   - Resources: `Include → Specific zone → aviationwx.org`
-
-#### 3. Store Token Securely
-
-```bash
-# Switch to application user
-su - aviationwx
-
-# Create secrets directory
-mkdir -p ~/.secrets
-
-# Store token (replace YOUR_TOKEN with actual token)
-printf 'dns_cloudflare_api_token = %s\n' 'YOUR_TOKEN' > ~/.secrets/cloudflare.ini
-chmod 600 ~/.secrets/cloudflare.ini
-
-# Switch back to root
-exit
-```
-
-#### 4. Generate Wildcard Certificate
-
-```bash
-# As root
-certbot certonly \
-  --dns-cloudflare \
-  --dns-cloudflare-credentials ~/.secrets/cloudflare.ini \
-  -d aviationwx.org \
-  -d '*.aviationwx.org' \
-  --non-interactive \
-  --agree-tos \
-  -m your@email.com
-```
-
-### Option B: HTTP Challenge (Simpler, but no wildcard)
-
-```bash
-# Stop any web server running on ports 80/443 first
-# Then run:
-certbot certonly --standalone \
-  -d aviationwx.org \
-  -d kspb.aviationwx.org \
-  --non-interactive \
-  --agree-tos \
-  -m your@email.com
-```
-
-### Copy Certificates to Application Directory
-
-```bash
-# Switch to application user
-su - aviationwx
-
-# Create application directory (if not already cloned)
+# 1. Clone and enter the repository
 git clone https://github.com/alexwitherspoon/aviationwx.git
 cd aviationwx
 
-# Create SSL directory
-mkdir -p ssl
+# 2. Create the config file from the example
+make config-example
 
-# Copy certificates (requires sudo)
-sudo cp /etc/letsencrypt/live/aviationwx.org/fullchain.pem ssl/
-sudo cp /etc/letsencrypt/live/aviationwx.org/privkey.pem ssl/
+# 3. Edit it: set base_domain to your domain, add your airports and API keys.
+#    See the Configuration Guide for every field.
+${EDITOR:-nano} config/airports.json
 
-# Set correct ownership and permissions
-sudo chown -R aviationwx:aviationwx ssl/
-chmod 644 ssl/fullchain.pem
-chmod 600 ssl/privkey.pem
+# 4. Build the image and start the container (the first build takes a few minutes)
+docker compose up -d --build
 
-# Verify certificates are in place
-ls -lh ssl/
+# 5. Verify
+docker compose ps                         # web should report "healthy"
+curl -I  http://localhost:8080            # 200 (default APP_PORT)
+curl    http://localhost:8080/health.php  # health endpoint
 ```
 
-### Set Up Automatic Certificate Renewal
+`make config-example` needs PHP CLI to generate a fresh `bridges[].api_key`. Without PHP, copy the example by hand; mock mode works with the placeholder key:
 
 ```bash
-# As root, test renewal
-certbot renew --dry-run
-
-# Set up automatic renewal (Certbot creates systemd timer automatically)
-# Verify it's enabled:
-systemctl status certbot.timer
-
-# If not enabled, enable it:
-systemctl enable certbot.timer
-systemctl start certbot.timer
+cp config/airports.json.example config/airports.json
 ```
 
-#### Create Renewal Hook
+If you run `docker compose up` before `config/airports.json` exists, Docker creates the mount source as an empty directory and the container refuses to start: the entrypoint exits 1 and prints the fix. Create the file first. `make config-example` detects that case and tells you how to clear it.
 
-Create a renewal hook to automatically copy renewed certificates and reload Nginx:
+## Configuration
+
+`config/airports.json` is the single source of truth. It is bind-mounted read-only into the container, and the app fails fast if it is missing. The fields that matter most for deployment:
+
+- `base_domain`: your domain, for example `example.com`. Airport subdomains, the sitemap, and canonical URLs are all derived from it. Nothing is hardcoded to a particular domain.
+- `airports`: the airport or airports you serve, each with its identifier and data sources.
+- API keys for your weather sources, NOTAM provider, and any cloud layer.
+
+The scheduler picks up `airports.json` changes automatically. Restart the container if you want to be sure:
 
 ```bash
-# Create renewal hook script
-sudo nano /etc/letsencrypt/renewal-hooks/deploy/update-app-certs.sh
+docker compose restart web
 ```
 
-Add this content:
+Full field reference: [Configuration Guide](CONFIGURATION.md). For the self-hosting decision, hardware sizing, and federation, see [Guide 14](../guides/14-self-hosting-and-federation.md).
+
+## Ports and networking
+
+### Application port
+
+The root compose publishes the app through `APP_PORT` (default `8080`), mapped to container port 80 where Apache listens by default:
+
+```yaml
+ports:
+  - "${APP_PORT:-8080}:80"
+```
+
+Set `APP_PORT` in your environment or a `.env` file to change the host port. A reverse proxy on the same host forwards to the published port, `http://127.0.0.1:8080` by default.
+
+By default the published port is reachable on every host interface. If you want the app reachable only through your reverse proxy, bind the published port to loopback in the compose mapping:
+
+```yaml
+ports:
+  - "127.0.0.1:${APP_PORT:-8080}:80"
+```
+
+### Advanced: moving the Apache bind
+
+`APACHE_LISTEN_ADDR` changes where Apache binds inside the container. Leave it unset for the common case above. It is an advanced knob for host-network deployments or binding a specific interface:
+
+- Unset (default): all interfaces, port 80.
+- `APACHE_LISTEN_ADDR=9090`: a bare port listens on all interfaces at 9090.
+- `APACHE_LISTEN_ADDR=127.0.0.1:8080`: loopback only. This suits a container that shares a network namespace with your proxy, such as `network_mode: host`, where the proxy reaches `127.0.0.1:8080` directly.
+
+If you move Apache off container port 80, update the container side of the compose mapping (the number after the colon) so it matches the new port. The container healthcheck probes whichever port the entrypoint recorded, so it stays accurate. Environment changes take effect on the next `docker compose up -d`, which recreates the container.
+
+### Camera upload ports (optional)
+
+If your cameras push uploads to this site, publish the upload ports. They are commented out in the root compose by default, so a dashboard-only deployment does not open them:
+
+```yaml
+# - "12121:2121"  # FTP / FTPS control
+# - "12222:2222"  # SFTP
+```
+
+FTP passive mode needs its port range published as well. Set `config.network_ports.ftp_passive_min` and `ftp_passive_max` in `airports.json`, then map the same range here. Open these ports in your firewall only for the hosts that will upload. The in-container ProFTPD/SSHD cluster only starts when a configured camera is a push camera.
+
+## Running behind your own edge
+
+The container serves plain HTTP. Put a reverse proxy in front of it for TLS and public access, and point the proxy at the published app port (`http://127.0.0.1:8080` by default). The proxy should:
+
+1. Terminate TLS for your apex and wildcard.
+2. Forward the original `Host` so the app can resolve airport subdomains.
+3. Forward `X-Forwarded-For` so the rate limiter sees the real client.
+
+### TLS
+
+Issue a certificate that covers `example.com` and `*.example.com`. A wildcard needs a DNS-01 challenge. Certbot with your DNS provider's plugin, or Caddy with a DNS challenge plugin, both work. The container does not manage certificates.
+
+### Reverse proxy examples
+
+nginx:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name example.com *.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;  # your APP_PORT if you changed it
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+server {
+    listen 80;
+    server_name example.com *.example.com;
+    return 301 https://$host$request_uri;
+}
+```
+
+Caddy, which obtains and renews certificates automatically:
+
+```
+example.com, *.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+### Real client IP
+
+The rate limiter reads `X-Forwarded-For`, so forwarding that header is what makes rate limiting correct behind a proxy.
+
+Application logs record `REMOTE_ADDR`, which behind a proxy is the proxy's address, not the client's. If you need the real client IP in those logs, enable Apache's `mod_remoteip` so it rebuilds `REMOTE_ADDR` from the forwarded header. The image does not enable the module by default, so you add it through an Apache config in the container, for example a thin image derived from this one:
+
+```apache
+RemoteIPHeader X-Forwarded-For
+RemoteIPInternalProxy <proxy-address>
+```
+
+Set `RemoteIPInternalProxy` to the address your proxy connects from: `127.0.0.1` when the proxy shares the container's network namespace, otherwise the Docker gateway or the proxy container's address on your network. Trust only your own proxy here, and make sure your edge sets the client address rather than passing a client-supplied `X-Forwarded-For` through unchanged, so a client cannot spoof it. See the Apache `mod_remoteip` documentation for the full directive set.
+
+### Embeds and Content Security Policy
+
+The embed widget is loaded in iframes on other sites. If your site, or a proxy in front of it, sets a Content Security Policy or framing headers, allow the origins that embed you. The directives and examples live in the [Embed Guide](EMBED.md#content-security-policy-csp).
+
+## Scheduler and cron
+
+The scheduler daemon starts automatically when the container boots; there is no host-side setup. It refreshes weather, webcam, and NOTAM data on the intervals you configure, reloads config changes without a restart, and the in-container cron keeps it running and processes push-webcam uploads.
+
+To confirm it is running:
 
 ```bash
-#!/bin/bash
-# Copy renewed certificates to application directory
-cp /etc/letsencrypt/live/aviationwx.org/fullchain.pem /home/aviationwx/aviationwx/ssl/
-cp /etc/letsencrypt/live/aviationwx.org/privkey.pem /home/aviationwx/aviationwx/ssl/
-chown -R aviationwx:aviationwx /home/aviationwx/aviationwx/ssl/
-chmod 644 /home/aviationwx/aviationwx/ssl/fullchain.pem
-chmod 600 /home/aviationwx/aviationwx/ssl/privkey.pem
-
-# Restart Nginx container to pick up new certificates
-docker compose -f /home/aviationwx/aviationwx/docker-compose.prod.yml restart nginx
+docker compose exec web ps aux | grep -i scheduler
+curl http://localhost:8080/status.php
 ```
-
-Make it executable:
-
-```bash
-sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/update-app-certs.sh
-```
-
-## Application Deployment
-
-### 1. Clone Repository
-
-```bash
-# As aviationwx user
-cd ~
-git clone https://github.com/alexwitherspoon/aviationwx.git
-cd aviationwx
-```
-
-### 2. Configure airports.json
-
-**IMPORTANT**: `airports.json` is **NOT in the repository** - it holds your API keys and lives only on the host.
-
-**Setup**:
-
-```bash
-# Create from the example, then edit with your API keys and credentials
-cp config/airports.json.example /home/aviationwx/airports.json
-nano /home/aviationwx/airports.json
-```
-
-The prod compose file bind-mounts `/home/aviationwx/airports.json` read-only into the container, and the application fails fast if the file is missing in production. Update it in place and restart the web container to pick up changes.
-
-If you run automated deploys, your pipeline is what places and updates this file on the host. CI never sees it: workflows run in GitHub's cloud against test fixtures.
-
-See [Configuration Guide](CONFIGURATION.md) for detailed configuration options.
-
-**Deployment checklist** – Ensure `airports.json` includes keys for full functionality:
-- Weather sources (Open-Meteo, AviationWX API, etc.)
-- Magnetic declination uses bundled offline WMM when lat/lon are set; optional per-airport or global `magnetic_declination` overrides (see [CONFIGURATION.md](CONFIGURATION.md#magnetic-declination))
-- NOTAM API credentials (if using NOTAMs)
-- OpenWeatherMap API key (if using cloud layer)
-
-### 3. Start Application
-
-```bash
-# As aviationwx user, in ~/aviationwx directory
-
-# Build and start containers
-docker compose -f docker/docker-compose.prod.yml up -d --build
-
-# Verify containers are running
-docker compose -f docker/docker-compose.prod.yml ps
-
-# Check logs (view inside container)
-docker compose -f docker/docker-compose.prod.yml exec web tail -f /var/log/aviationwx/app.log
-```
-
-### 4. Verify Deployment
-
-```bash
-# Test from server
-# Note: Port 8080 is internal (Apache behind nginx proxy)
-# External access should go through nginx on port 80/443
-curl -I http://localhost:8080  # Internal Apache check
-curl -I https://aviationwx.org  # External access via nginx
-
-# Test airport subdomain
-curl -I https://kspb.aviationwx.org  # Replace with your airport code
-
-# Test health endpoint
-curl https://aviationwx.org/health.php
-```
-
-**Nginx / Public API v1:** Production loads **`docker/nginx-prod.conf`** from the deployed repository (CD rsyncs the repo; the prod compose bind-mounts it for the nginx container). Routing layout and embed checks: [Nginx and `embed.aviationwx.org` (CD)](#nginx-and-embedaviationwxorg-cd).
-
-### 5. Scheduler Daemon (Automatic)
-
-**The scheduler daemon is automatically started on container boot** - no host-side setup required!
-
-The Docker container includes:
-- **Scheduler daemon**: Starts automatically on container boot, handles all data refresh tasks
-- **Scheduler health check**: Runs every minute via cron to ensure scheduler stays running
-- **Push webcam processing**: Runs every minute via cron to process uploaded images
-
-The scheduler supports:
-- **Sub-minute refresh intervals**: Minimum 5 seconds, 1-second granularity
-- **Configurable intervals**: Per-airport or global defaults via `airports.json`
-- **Automatic config reload**: Configuration changes take effect without restart
-- **Weather, webcam, and NOTAM updates**: All handled by the scheduler
-
-**Verification**: To verify scheduler is running:
-
-```bash
-# Check scheduler process
-docker compose -f docker/docker-compose.prod.yml exec web ps aux | grep scheduler
-
-# Check scheduler lock file
-docker compose -f docker/docker-compose.prod.yml exec web cat /tmp/scheduler.lock
-
-# Check scheduler status via status page
-curl https://aviationwx.org/status.php
-```
-
-## GitHub Actions CI/CD (Optional)
-
-For automated deployments, set up GitHub Actions:
-
-### 1. Configure GitHub Secrets
-
-In your GitHub repository (Settings → Secrets and variables → Actions), add the following secrets:
-
-#### Required Secrets
-
-1. **`SSH_PRIVATE_KEY`** - Private SSH key for server access
-   - **Purpose**: Authenticates GitHub Actions to your server for deployment
-   - **How to create**:
-     ```bash
-     # On your local machine, generate SSH key pair
-     ssh-keygen -t ed25519 -C "github-actions" -f ~/.ssh/github-actions
-     
-     # Copy private key content to GitHub Secrets (SSH_PRIVATE_KEY)
-     cat ~/.ssh/github-actions
-     
-     # Add public key to server
-     ssh-copy-id -i ~/.ssh/github-actions.pub aviationwx@YOUR_SERVER_IP
-     ```
-   - **Security**: Never commit this key to the repository. Store only in GitHub Secrets.
-
-2. **`USER`** - Server username
-   - **Value**: `aviationwx` (or your application user)
-   - **Purpose**: Username for SSH connections during deployment
-
-3. **`HOST`** - Server IP address or hostname
-   - **Value**: Your server's IP address or hostname (e.g., `123.45.67.89` or `server.example.com`)
-   - **Purpose**: Target server for deployment
-
-4. **`CLOUDFLARE_API_TOKEN`** - Cloudflare API token for DNS management
-   - **Purpose**: Automatically generates wildcard SSL certificates during deployment
-   - **How to create**:
-     1. Log in to [Cloudflare Dashboard](https://dash.cloudflare.com/)
-     2. Go to "My Profile" → "API Tokens"
-     3. Click "Create Token"
-     4. Use "Edit zone DNS" template or create custom token with:
-        - **Permissions**: 
-          - `Zone` → `DNS` → `Edit`
-          - `Zone` → `Zone` → `Read`
-        - **Zone Resources**: 
-          - `Include` → `Specific zone` → `aviationwx.org`
-     5. Click "Continue to summary" → "Create Token"
-     6. Copy the token immediately (it's only shown once)
-     7. Paste into GitHub Secrets as `CLOUDFLARE_API_TOKEN`
-   - **Security**: This token can modify DNS records. Keep it secure and rotate if compromised.
-   - **Scope**: Should be scoped only to your domain zone
-
-5. **`LETSENCRYPT_EMAIL`** - Email address for Let's Encrypt certificate generation
-   - **Purpose**: Required email address for Let's Encrypt certificate generation and expiration notifications
-   - **Value**: Your email address (e.g., `your-email@example.com`)
-   - **How to set**: Add as a GitHub Secret with your preferred email address
-   - **Note**: 
-     - This email is used by Let's Encrypt for certificate expiration warnings
-     - Let's Encrypt requires an email address when generating certificates
-     - Use an email address you monitor regularly to receive renewal reminders
-     - The email is not used for account management, only notifications
-
-### How to Add Secrets to GitHub
-
-1. Go to your repository on GitHub
-2. Navigate to **Settings** → **Secrets and variables** → **Actions**
-3. Click **"New repository secret"**
-4. Enter the secret name (e.g., `CLOUDFLARE_API_TOKEN`)
-5. Paste the secret value
-6. Click **"Add secret"**
-7. Repeat for all required secrets
-
-### Secret Security Best Practices
-
-- ✅ **DO**: Store all secrets in GitHub Secrets (encrypted at rest)
-- ✅ **DO**: Use minimal permissions for Cloudflare API token (zone-scoped only)
-- ✅ **DO**: Rotate secrets periodically or if compromised
-- ✅ **DO**: Use different SSH keys for different purposes
-- ❌ **DON'T**: Commit secrets to the repository (even in `.gitignore` files)
-- ❌ **DON'T**: Share secrets in chat, email, or documentation
-- ❌ **DON'T**: Use overly broad Cloudflare API tokens (use zone-scoped tokens)
-
-### Verifying Secrets Are Set
-
-After adding secrets, you can verify they're configured by checking the deployment workflow logs. The workflow will:
-- Use `SSH_PRIVATE_KEY` to connect to the server
-- Use `USER` and `HOST` to identify the deployment target
-- Use `CLOUDFLARE_API_TOKEN` to generate certificates (if needed)
-- Use `LETSENCRYPT_EMAIL` for certificate notifications (optional)
-
-### 2. Push to Trigger Deployment
-
-```bash
-# Push to main branch
-git push origin main
-
-# GitHub Actions will automatically:
-# - Run tests
-# - Deploy to server via SSH
-# - Set up directories and permissions
-# - Start/restart containers
-```
-
-See `.github/workflows/deploy-docker.yml` for workflow details.
-
-Before recreating the `web` container, CD runs `scripts/deploy-drain-workers.sh`, which executes `deploy-drain.php` inside the live web container (host has no PHP) so the scheduler pauses registered work and drains ProcessPool workers while Apache continues serving. Behavior is documented under [Scheduler System](ARCHITECTURE.md#scheduler-system).
-
-### Nginx and `embed.aviationwx.org` (CD)
-
-CD **rsyncs** the repository to `~/aviationwx/`; the prod compose (`docker/docker-compose.prod.yml`) bind-mounts `docker/nginx-main.conf`, `docker/nginx-prod-http.conf`, and `docker/nginx-prod.conf` into the nginx container. **`embed.aviationwx.org`** routing ships with application commits; nginx does not read `airports.json`. **Quality Assurance** CI runs **`tests/Unit/NginxEmbedVhostConfigTest.php`** against `docker/nginx-prod.conf` and the self-host template `docker/nginx.conf`. Deploy runs **`scripts/verify-embed-nginx-conf.php`** **inside the `web` container** after `docker compose up --build` (same pattern as **`docker compose exec` PHP** for `sync-push-config.php`), against **`/var/www/html/docker/nginx-prod.conf`** in the built image. The embed server block keeps Public API v1 on-host (rewrite + `location /v1/`) so browsers get CORS on the first hop for `/api/v1/...` requests.
-
-### Nginx and operator console (pass-through)
-
-The operator console runs in a separate compose project on `127.0.0.1:8091`. Main-site nginx exposes a dedicated server block that `proxy_pass`es to that loopback port. The operator vhost also serves `/robots.txt` (`Disallow: /`) and `X-Robots-Tag: noindex, nofollow` on all proxied responses. Do not add Authelia or `auth_request` to this vhost; authentication belongs in the operator stack. CI runs `tests/Unit/NginxOpsVhostConfigTest.php`; deploy runs `scripts/verify-ops-nginx-conf.php` in the web container after build.
 
 ## Maintenance
 
-### Update Application
-
-**Manual Update**:
-```bash
-cd ~/aviationwx
-git pull origin main
-docker compose -f docker/docker-compose.prod.yml up -d --build
-```
-
-**Via GitHub Actions** (Automatic):
-- Push to `main` branch triggers automatic deployment
-
-### Monitor Logs
-
-Logs are written to `/var/log/aviationwx/` inside the container (mounted from `/var/aviationwx/logs` on host, persists across reboots). Logrotate handles rotation (1 rotated file, 100MB max per file).
+### Updating
 
 ```bash
-# Application logs (PHP - JSONL format)
-docker compose -f docker/docker-compose.prod.yml exec web tail -f /var/log/aviationwx/app.log
-
-# Apache access logs
-docker compose -f docker/docker-compose.prod.yml exec web tail -f /var/log/aviationwx/apache-access.log
-
-# Apache error logs
-docker compose -f docker/docker-compose.prod.yml exec web tail -f /var/log/aviationwx/apache-error.log
-
-# Filter by log type (using jq)
-docker compose -f docker/docker-compose.prod.yml exec web cat /var/log/aviationwx/app.log | jq 'select(.log_type == "app")'
-
-# View only errors/warnings
-docker compose -f docker/docker-compose.prod.yml exec web cat /var/log/aviationwx/app.log | jq 'select(.level == "error" or .level == "warning")'
+cd aviationwx
+git pull
+docker compose up -d --build
 ```
 
-See [Operations Guide](OPERATIONS.md) for detailed logging and monitoring information.
+The rebuild picks up code changes. `config/airports.json` is not touched by an update.
 
-### Backup Configuration
+### Logs
+
+Logs live inside the container under `/var/log/aviationwx/` and rotate daily (one rotated file, 100 MB cap):
 
 ```bash
-# Backup airports.json (contains API keys)
-cp /home/aviationwx/airports.json ~/airports.json.backup
+# Application log (JSON Lines)
+docker compose exec web tail -f /var/log/aviationwx/app.log
 
-# Backup SSL certificates (already backed up by Let's Encrypt, but useful to have local copy)
-cp -r ~/aviationwx/ssl ~/ssl.backup
+# Apache access and error
+docker compose exec web tail -f /var/log/aviationwx/apache-access.log
+docker compose exec web tail -f /var/log/aviationwx/apache-error.log
 ```
 
-### Docker Cleanup
+Container stdout and stderr (Apache in the foreground, scheduler, cron) are captured by the compose `json-file` driver (10 MB x 10 files) and are available with:
 
-Docker images and build cache are cleaned up using a "belt and suspenders" approach:
-
-#### Automatic Cleanup (CD Workflow - "Belt")
-During each deployment, if disk usage exceeds 40%, the CD workflow runs `scripts/deploy-docker-cleanup.sh` which:
-- Cleans build cache (keeps last 24 hours)
-- Removes dangling images
-- Anchors the newest rollback image so pruning cannot delete it (issue #485)
-- Removes unused images older than 7 days
-- Removes unused volumes and networks
-
-#### Weekly Cleanup (Host Cron - "Suspenders")
-A weekly host-level cron job runs every Sunday at 2:00 AM UTC to aggressively clean unused Docker resources, keeping the current image and the newest rollback image:
-
-**Files deployed by CD:**
-- `/etc/cron.d/aviationwx-docker-cleanup` - Weekly cron schedule
-- `/etc/logrotate.d/docker-cleanup-weekly` - Log rotation (4 week retention)
-
-**Cleanup script:**
-- `/home/aviationwx/aviationwx/scripts/docker-cleanup-weekly.sh`
-
-**Log file:**
-- `/var/log/docker-cleanup-weekly.log`
-
-**Manual execution:**
 ```bash
-# Run cleanup manually
-sudo /home/aviationwx/aviationwx/scripts/docker-cleanup-weekly.sh
-
-# View cleanup logs
-cat /var/log/docker-cleanup-weekly.log
-
-# Verify cron job is installed
-cat /etc/cron.d/aviationwx-docker-cleanup
-
-# Check next scheduled run
-grep docker /etc/cron.d/* 2>/dev/null
+docker compose logs -f web
 ```
 
-**Note**: The weekly cleanup prunes stopped containers, unused networks, build cache, and dangling images, then removes every unused tagged image except the current deploy image (`aviationwx:latest`) and the newest `aviationwx:rollback-*` image. This ensures disk space is reclaimed even during periods of low deployment activity while keeping the automatic rollback path intact (issue #485).
+These paths are inside the container. If you want logs to survive container removal or to ship them elsewhere, mount a volume over `/var/log/aviationwx` or collect stdout with your proxy or log stack. See the [Operations Guide](OPERATIONS.md) for monitoring detail.
+
+### Backups
+
+Back up `config/airports.json`. It holds your API keys and is the only stateful file you own:
+
+```bash
+cp config/airports.json ~/airports.json.backup
+```
+
+The cache (`/tmp/aviationwx-cache` by default) is ephemeral and rebuilds from your sources; you do not need to back it up.
+
+### Disk cleanup
+
+There is no bundled cleanup cron. Reclaim Docker disk manually when you need to:
+
+```bash
+docker system prune -f   # stopped containers, unused networks, dangling images
+docker builder prune -f  # build cache
+```
 
 ## Troubleshooting
 
-### Containers Not Starting
+### Container will not start
+
+The most common cause is a missing or malformed `config/airports.json`. If Docker created the mount source as a directory (because the file was absent at the first `up`), the entrypoint exits 1 and prints the fix:
 
 ```bash
-# Check container status
-docker compose -f docker/docker-compose.prod.yml ps
-
-# Check container logs (startup issues)
-docker compose -f docker/docker-compose.prod.yml logs web
-
-# Restart containers
-docker compose -f docker/docker-compose.prod.yml restart
+docker compose logs web
+# Remove the directory Docker created, then recreate the file:
+sudo rm -rf config/airports.json
+make config-example
+docker compose up -d
 ```
 
-### SSL Certificate Issues
+### Health and readiness
 
 ```bash
-# Check certificate status
-sudo certbot certificates
-
-# Test renewal
-sudo certbot renew --dry-run
-
-# Verify certificate location
-ls -lh /etc/letsencrypt/live/aviationwx.org/
+docker compose ps                       # HEALTH column
+curl http://localhost:8080/health.php   # health check
+curl http://localhost:8080/ready.php    # readiness: config and cache dirs
 ```
 
-### DNS Issues
+### DNS
+
+Airport subdomains resolve through the wildcard record. Confirm the apex and a subdomain point at your host:
 
 ```bash
-# Test DNS resolution
-dig aviationwx.org +short
-dig kspb.aviationwx.org +short
-
-# Check from different locations
-curl -I https://aviationwx.org
+dig example.com +short
+dig kspb.example.com +short
 ```
 
-### Missing Webcam Images
+### Missing webcam images
 
 ```bash
-# Confirm cron is running inside container
-docker compose -f docker/docker-compose.prod.yml exec web ps aux | grep cron
+# Cron is running inside the container
+docker compose exec web ps aux | grep -i cron
 
-# Manually test webcam fetcher
-docker compose -f docker/docker-compose.prod.yml exec -T web php scripts/unified-webcam-worker.php --all
-
-# Check webcam images exist
-# Cache structure: webcams/{airport}/{cam}/{YYYY-MM-DD}/{HH}/*.jpg
-ls -lh /tmp/aviationwx-cache/webcams/*/*/
+# Webcam cache layout: webcams/{airport}/{cam}/{YYYY-MM-DD}/{HH}/*.jpg
+docker compose exec web ls -R /var/www/html/cache/webcams
 ```
 
-### Bridge / SFTP uploads stopped after deploy
+### Camera uploads not arriving
 
-If push cameras or AviationWX Bridge devices fail SFTP after deployment but passwords are correct, see [Bridge / SFTP uploads fail (chroot permissions)](OPERATIONS.md#bridge--sftp-uploads-fail-chroot-permissions). Quick repair:
+Uploads need the FTP/FTPS/SFTP ports published and open (see [Camera upload ports](#camera-upload-ports-optional)) and a configured push camera. Check the upload services inside the container and the SFTP chroot permissions covered in the [Operations Guide](OPERATIONS.md).
 
-```bash
-docker exec -u root aviationwx-web /usr/local/libexec/aviationwx/repair-sftp-chroot-permissions.sh
-```
+## Security notes
 
-### View Logs
+- `config/airports.json` holds API keys. Keep it out of version control, mount it read-only (the compose already does), and back it up securely.
+- Publish upload ports only if you have push cameras, and firewall them to the uploading hosts.
+- Keep the host and Docker updated, and rebuild the image regularly to pick up base-image patches.
+- Terminate TLS at your edge and redirect HTTP to HTTPS there.
 
-```bash
-# Application logs (PHP - JSONL format)
-docker compose -f docker/docker-compose.prod.yml exec web tail -f /var/log/aviationwx/app.log
-
-# Apache access logs
-docker compose -f docker/docker-compose.prod.yml exec web tail -f /var/log/aviationwx/apache-access.log
-
-# All logs
-docker compose -f docker/docker-compose.prod.yml exec web tail -f /var/log/aviationwx/*.log
-```
-
-## Security Best Practices
-
-1. **Keep system updated**:
-   ```bash
-   apt update && apt upgrade -y
-   ```
-
-2. **Use SSH keys instead of passwords**
-3. **Keep Docker and containers updated**
-4. **Rotate API keys regularly**
-5. **Monitor logs for suspicious activity**
-6. **Use strong passwords for API keys and webcam credentials**
-7. **Restrict file permissions**:
-   ```bash
-   # airports.json permissions are managed by GitHub Actions deployment
-   # SSL private key permissions
-   chmod 600 ~/aviationwx/ssl/privkey.pem
-   ```
-
-See [Security Guide](SECURITY.md) for detailed security information.
+See the [Security Guide](SECURITY.md) for the full picture.
 
 ## Next Steps
 
-- Configure monitoring and alerts
-- Set up automated backups
-- Add additional airports (see [Configuration Guide](CONFIGURATION.md))
-- Customize webcam refresh intervals
-
-For local development, see [Local Development Setup](LOCAL_SETUP.md).
+- Add more airports and tune refresh intervals: [Configuration Guide](CONFIGURATION.md)
+- Wire up monitoring and alerts: [Operations Guide](OPERATIONS.md)
+- Embed a widget on your site: [Embed Guide](EMBED.md)
+- Understand the self-hosting and federation trade-offs: [Guide 14](../guides/14-self-hosting-and-federation.md)
+- Run a local development server: [Local Setup](LOCAL_SETUP.md)
