@@ -191,11 +191,11 @@ RUN echo "memory_limit = 256M" >> /usr/local/etc/php/conf.d/custom.ini \
     && echo "error_reporting = E_ALL & ~E_DEPRECATED & ~E_STRICT" >> /usr/local/etc/php/conf.d/security.ini \
     && echo "error_log = /var/log/aviationwx/php-error.log" >> /usr/local/etc/php/conf.d/security.ini
 
-# Configure Apache to listen on port 80 by default (for local/CI with bridge networking)
-# Production will reconfigure to port 8080 bound to 127.0.0.1 via entrypoint script
-# This allows local/CI to use bridge networking (port mapping) while production uses host networking
-# Note: Entrypoint script handles dynamic configuration based on APP_ENV
-# We just ensure the default config exists (Apache base image should already have this)
+# Ensure the default Listen directive exists. The entrypoint rewrites it at
+# startup from APACHE_LISTEN_ADDR (unset by default: all interfaces, port 80,
+# which is what bridge networking and the port mapping expect). Deployments
+# behind a proxy or on host networking point the bind somewhere else, e.g.
+# APACHE_LISTEN_ADDR=127.0.0.1:8080.
 RUN if ! grep -q "^Listen 80" /etc/apache2/ports.conf 2>/dev/null; then \
         echo "Listen 80" >> /etc/apache2/ports.conf; \
     fi
@@ -213,13 +213,17 @@ RUN echo "LogFormat \"[apache_access] %h %l %u %t \\\"%r\\\" %>s %O \\\"%{Refere
 # This is critical for containers that spawn multiple background processes
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 
-# Expose port 80, where Apache listens inside the container. The compose
-# file maps a host port to it (APP_PORT, default 8080).
+# Expose port 80, the default where Apache listens inside the container
+# (APACHE_LISTEN_ADDR can move it; EXPOSE is metadata, not a restriction).
+# The compose file maps a host port to it (APP_PORT, default 8080).
 EXPOSE 80
 
 # Health check
 # Note: start-period is 15s to allow time for all services to initialize
-# (cron, ProFTPD, sshd, fail2ban, then Apache)
+# (cron, ProFTPD, sshd, fail2ban, then Apache). The entrypoint records the
+# effective HTTP port in /var/run/aviationwx-http-port (80 unless
+# APACHE_LISTEN_ADDR says otherwise), so a non-default bind is still probed
+# on the right port. Falls back to 80 if the file is not there yet.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
-    CMD curl -f http://localhost/ || exit 1
+    CMD curl -f "http://localhost:$(cat /var/run/aviationwx-http-port 2>/dev/null || echo 80)/" || exit 1
 
