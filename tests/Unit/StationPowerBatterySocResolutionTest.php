@@ -322,7 +322,8 @@ final class StationPowerBatterySocResolutionTest extends TestCase
     /**
      * A non-finite reported value is garbage, not a reading: treated as
      * missing, so the estimate branch handles it. Only overrides trigger a
-     * TTG recompute, so VRM's display stays.
+     * TTG recompute, so VRM's display would pass through, but the plausibility
+     * gate clears it: 240h cannot be supported by this bank at 250W.
      */
     public function testNonFiniteReportedSocIsTreatedAsMissing(): void
     {
@@ -333,7 +334,58 @@ final class StationPowerBatterySocResolutionTest extends TestCase
 
         $this->assertEqualsWithDelta(35.833, $out['battery_soc_percent'], 0.01);
         $this->assertNull($out['battery_soc_reported_percent']);
-        $this->assertSame('240', $out['time_to_go_display']);
+        $this->assertNull(
+            $out['time_to_go_display'],
+            'the plausibility gate clears 240h: this bank lasts 9.6h at 250W'
+        );
+    }
+
+    /**
+     * The plausibility gate runs at the tail of resolution, so a time-to-go
+     * the bank cannot support never reaches the cache even when the SOC
+     * decision passes VRM's row through untouched. A healthy 85% site (no
+     * override) carrying VRM's bogus 240h at a 30W load is cleared; the SOC
+     * stands.
+     */
+    public function testImplausiblePassthroughTtgIsCleared(): void
+    {
+        $out = VrmStationPowerProvider::applyBatterySocResolution(
+            $this->canonicalRow(85.0, 26.6, 30.0, '240'),
+            self::LIFOPO4_24_100
+        );
+
+        $this->assertSame(85.0, $out['battery_soc_percent'], 'the gate does not touch the SOC');
+        $this->assertNull($out['time_to_go_display'], '2400Wh at 30W is an 80h ceiling, not 240h');
+    }
+
+    /**
+     * The load floor: a plausible-looking time-to-go is still cleared when the
+     * load is below a realistic minimum, because there is no operating load to
+     * sanity-check it against.
+     */
+    public function testLowLoadClearsPassthroughTtg(): void
+    {
+        $out = VrmStationPowerProvider::applyBatterySocResolution(
+            $this->canonicalRow(85.0, 26.6, 3.0, '12'),
+            self::LIFOPO4_24_100
+        );
+
+        $this->assertSame(85.0, $out['battery_soc_percent']);
+        $this->assertNull($out['time_to_go_display'], '3W is below the load floor, so the TTG is unverifiable');
+    }
+
+    /**
+     * The 4d2 shape at the resolution layer: a null load leaves nothing to
+     * check the time-to-go against, so the hours figure is cleared.
+     */
+    public function testNullLoadClearsPassthroughTtg(): void
+    {
+        $out = VrmStationPowerProvider::applyBatterySocResolution(
+            $this->canonicalRow(1.5, 20.6, null, '240'),
+            self::LIFOPO4_24_100
+        );
+
+        $this->assertNull($out['time_to_go_display'], 'null load means the TTG cannot be vouched for');
     }
 
     /**

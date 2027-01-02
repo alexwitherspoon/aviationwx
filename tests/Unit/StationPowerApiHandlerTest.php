@@ -69,10 +69,41 @@ final class StationPowerApiHandlerTest extends TestCase
         $this->assertSame(200, $code);
         $this->assertTrue($body['success']);
         $this->assertTrue($body['displayable']);
+        $this->assertTrue($body['current'], 'a fresh fetch is current');
         $this->assertIsArray($body['station_power']);
         $this->assertSame(200, $body['station_power']['solar_total_watts'] ?? null);
         $this->assertArrayHasKey('poll_interval_seconds', $body);
         $this->assertGreaterThanOrEqual(60, (int) $body['poll_interval_seconds']);
+    }
+
+    /**
+     * A cache row fetched beyond the currency window still displays (within
+     * the 30-day retention) but is no longer current: the endpoint reports
+     * displayable true and current false, so the dashboard suppresses the
+     * time-to-go while keeping the diagnostic trail.
+     */
+    public function testBuildResponse_Spfx_StaleFetch_DisplayableButNotCurrent(): void
+    {
+        if (!is_dir(CACHE_STATION_POWER_DIR)) {
+            @mkdir(CACHE_STATION_POWER_DIR, 0755, true);
+        }
+        $this->cacheFile = getStationPowerCachePath('spfx');
+        $now = time();
+        $payload = [
+            'provider' => 'vrm',
+            'fetched_at' => $now - STATION_POWER_CURRENCY_WINDOW_SECONDS - 60,
+            'sample_time_ms' => ($now - STATION_POWER_CURRENCY_WINDOW_SECONDS - 60) * 1000,
+            'battery_soc_percent' => 12.5,
+            'load_watts' => 30,
+            'time_to_go_display' => '9',
+        ];
+        $this->assertNotFalse(file_put_contents($this->cacheFile, json_encode($payload)));
+
+        [$code, $body] = stationPowerApiBuildResponse('spfx');
+        $this->assertSame(200, $code);
+        $this->assertTrue($body['displayable'], 'within the 30-day retention the row still displays');
+        $this->assertFalse($body['current'], 'fetched past the currency window is not current');
+        $this->assertIsArray($body['station_power']);
     }
 
     public function testBuildResponse_Spfx_StripsRawReportedSoc(): void
@@ -154,6 +185,7 @@ final class StationPowerApiHandlerTest extends TestCase
         $this->assertSame(200, $code);
         $this->assertTrue($body['success']);
         $this->assertFalse($body['displayable']);
+        $this->assertFalse($body['current']);
         $this->assertNull($body['station_power']);
     }
 

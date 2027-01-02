@@ -819,6 +819,14 @@ if (!defined('STATION_POWER_FETCH_INTERVAL_SECONDS')) {
 if (!defined('STATION_POWER_CACHE_MAX_DISPLAY_AGE_SECONDS')) {
     define('STATION_POWER_CACHE_MAX_DISPLAY_AGE_SECONDS', 30 * SECONDS_PER_DAY);
 }
+// How recently the cache must have been fetched for the row to still count as
+// current (keeps publishing a time-to-go). Past this the row is a last-known
+// trail: voltage/SOC stay visible, the time-to-go drops. Anchors on fetched_at
+// because a failed fetch does not rewrite the cache, so it freezes at the last
+// success while sample_time_ms oscillates with provider ring bucketing.
+if (!defined('STATION_POWER_CURRENCY_WINDOW_SECONDS')) {
+    define('STATION_POWER_CURRENCY_WINDOW_SECONDS', 45 * SECONDS_PER_MINUTE);
+}
 /** Default dashboard poll interval for station power JSON (seconds); overridable via config. */
 if (!defined('STATION_POWER_DEFAULT_REFRESH_SECONDS')) {
     define('STATION_POWER_DEFAULT_REFRESH_SECONDS', 15 * SECONDS_PER_MINUTE);

@@ -99,6 +99,14 @@ final class BatterySocEstimator
     private const CURRENT_FLOW_FALLBACK_WATTS = 30.0;
 
     /**
+     * Minimum load, in watts, at which a time-to-go is worth publishing.
+     * About one camera without other equipment running: below this the load
+     * reading is idle draw or a broken sensor, not an operating load, and any
+     * hours figure computed against it is meaningless.
+     */
+    private const MIN_REALISTIC_LOAD_WATTS = 5.0;
+
+    /**
      * Resolve the SOC to publish.
      *
      * Trusts the reported value when the measured voltage can support it, and
@@ -366,6 +374,57 @@ final class BatterySocEstimator
         // is strict: PHP_INT_MAX widens to 2^63 as a float, so a result
         // landing exactly on 2^63 already wraps the cast.
         return (is_finite($hours) && $hours < PHP_INT_MAX) ? $hours : null;
+    }
+
+    /**
+     * Whether a time-to-go is physically plausible for this bank and load.
+     *
+     * Two guards. The load floor: below MIN_REALISTIC_LOAD_WATTS, or with no
+     * usable load, there is nothing to sanity-check the hours against, so the
+     * figure fails closed rather than publishing an unverifiable number. The
+     * ceiling: the hours a fully charged bank would last at this load,
+     * capacity_Wh / load, the same recompute at SOC 100. An honest recompute
+     * at SOC <= 100 can reach the ceiling but never exceed it, so a figure
+     * above it is one physics cannot support.
+     *
+     * The ceiling needs both a nominal voltage and a capacity_ah; a site with
+     * no battery config skips the ceiling but keeps the load floor.
+     *
+     * @param float|null $ttgHours       Time-to-go in hours; null, non-finite,
+     *                                   or non-positive is not a reading
+     * @param float|null $loadWatts      Steady load in watts
+     * @param int|null   $nominalVoltage Nominal pack voltage in volts
+     * @param float|null $capacityAh     Bank capacity in amp-hours
+     */
+    public static function isTtgPlausible(
+        ?float $ttgHours,
+        ?float $loadWatts,
+        ?int $nominalVoltage,
+        ?float $capacityAh
+    ): bool {
+        if ($ttgHours === null || !is_finite($ttgHours) || $ttgHours <= 0.0) {
+            return false;
+        }
+
+        if ($loadWatts === null || !is_finite($loadWatts)
+            || $loadWatts < self::MIN_REALISTIC_LOAD_WATTS) {
+            return false;
+        }
+
+        if ($nominalVoltage !== null && $nominalVoltage > 0
+            && $capacityAh !== null && is_finite($capacityAh) && $capacityAh > 0.0) {
+            $ceiling = self::recomputeTtgHours(100.0, $nominalVoltage, $capacityAh, $loadWatts);
+            // A null ceiling means the configured bank is too large to bound
+            // (the product overflows); there is nothing to check against, so
+            // the figure stands. The +0.5 is whole-hour display rounding
+            // slack: an honest recompute can land up to half an hour above the
+            // exact ceiling and must not be false-positived.
+            if ($ceiling !== null && $ttgHours > $ceiling + 0.5) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
