@@ -522,7 +522,7 @@ jobs:
       
       - name: Check docker-compose file
         run: |
-          if [ ! -f "docker/docker-compose.yml" ]; then
+          if [ ! -f "docker-compose.yml" ]; then
             echo "❌ Docker Compose file missing"
             exit 1
           fi

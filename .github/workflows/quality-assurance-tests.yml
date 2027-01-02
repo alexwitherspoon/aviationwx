@@ -571,7 +571,7 @@ jobs:
       
       - name: Check docker-compose file
         run: |
-          if [ ! -f "docker/docker-compose.yml" ]; then
+          if [ ! -f "docker-compose.yml" ]; then
             echo "❌ Docker Compose file missing"
             exit 1
           fi
@@ -818,8 +818,8 @@ jobs:
         env:
           APP_ENV: testing
         run: |
-          docker compose -f docker/docker-compose.yml up -d
-          docker compose -f docker/docker-compose.yml ps
+          docker compose -f docker-compose.yml up -d
+          docker compose -f docker-compose.yml ps
       
       - name: Wait for health check
         run: |
@@ -844,7 +844,7 @@ jobs:
       - name: Cleanup
         if: always()
         run: |
-          docker compose -f docker/docker-compose.yml down
+          docker compose -f docker-compose.yml down
       
       - name: Upload E2E Test Results
         if: always()
@@ -940,7 +940,7 @@ jobs:
       
       - name: Start Docker containers
         run: |
-          docker compose -f docker/docker-compose.yml up -d
+          docker compose -f docker-compose.yml up -d
       
       - name: Wait for health check
         run: |
@@ -965,7 +965,7 @@ jobs:
       - name: Cleanup
         if: always()
         run: |
-          docker compose -f docker/docker-compose.yml down
+          docker compose -f docker-compose.yml down
       
       - name: Upload Smoke Test Results
         if: always()
@@ -1093,8 +1093,8 @@ jobs:
       
       - name: Start Docker containers
         run: |
-          docker compose -f docker/docker-compose.yml up -d
-          docker compose -f docker/docker-compose.yml ps
+          docker compose -f docker-compose.yml up -d
+          docker compose -f docker-compose.yml ps
       
       - name: Wait for service to be ready
         run: |
@@ -1129,4 +1129,4 @@ jobs:
       - name: Cleanup
         if: always()
         run: |
-          docker compose -f docker/docker-compose.yml down
+          docker compose -f docker-compose.yml down

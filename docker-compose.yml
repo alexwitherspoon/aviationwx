@@ -1,27 +1,81 @@
-# AviationWX root compose entry point.
+# AviationWX root compose: the single-container deployment.
 #
-# `docker compose up` from the repo root boots the app via
-# docker/docker-compose.yml, which mounts config/airports.json into the
-# container. Create that file first:
+# `docker compose up` from the repo root builds and runs the whole app in one
+# container: Apache + PHP, the scheduler and cron, and the opt-in camera
+# upload services (FTP/FTPS/SFTP). Create the airport config first:
 #
 #   make config-example
 #
 # If config/airports.json does not exist, Docker creates the mount source as
 # an empty directory and the container refuses to start: the entrypoint exits
-# 1 and prints the fix. Create the file first; see docs/LOCAL_SETUP.md for
-# the full entry-point options.
+# 1 and prints the fix. See docs/LOCAL_SETUP.md for the full entry-point
+# options.
 #
 # For live-reload development (source mounts, secrets paths) use the Makefile
 # path instead: copy docker/docker-compose.override.yml.example to
-# docker/docker-compose.override.yml, then `make dev`. That override also
-# documents how to expose the FTP/SFTP upload ports for camera fleets.
+# docker/docker-compose.override.yml, then `make dev`.
+#
+# The project name (aviationwx) and container name (aviationwx-web) are pinned
+# so the deploy scripts and health checks can reach the container by name. The
+# local Makefile flows (make up / make dev) use separate names
+# (aviationwx-local), so they do not collide as projects.
 
 name: aviationwx
 
-# This entry pins the compose project name (aviationwx) for the app defined
-# in docker/docker-compose.yml. The local Makefile flows (make up / make dev)
-# use separate names (aviationwx-local), so they do not collide as projects.
-
-# `include:` requires Docker Compose v2.20.0 (July 2023) or newer.
-include:
-  - docker/docker-compose.yml
+services:
+  web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: aviationwx
+    container_name: aviationwx-web
+    ports:
+      - "${APP_PORT:-8080}:80"
+      # Camera upload services are opt-in. The in-container ProFTPD/SSHD
+      # cluster only starts when a configured camera is a push camera; these
+      # mappings just make it reachable from the network. Host ports are
+      # non-standard to avoid clashing with system FTP/SSH. Uncomment when
+      # cameras push uploads to this site:
+      # - "12121:2121"  # FTP / FTPS control
+      # - "12222:2222"  # SFTP
+      # FTP passive mode needs its port range published as well. Set
+      # config.network_ports.ftp_passive_min/max and map the same range here.
+    volumes:
+      # Mount airports.json from the repo root (read-only)
+      - ./config/airports.json:/var/www/html/config/airports.json:ro
+      # Mount cache directory from /tmp (ephemeral, cleared on reboot)
+      - /tmp/aviationwx-cache:/var/www/html/cache
+      # SFTP chroot directory - must be at /var/sftp/ inside container
+      # because SSH chroot requires ALL parent directories to be root-owned
+      - /tmp/aviationwx-cache/sftp:/var/sftp
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_NICE
+    environment:
+      - APACHE_DOCUMENT_ROOT=/var/www/html
+      - DOMAIN=${DOMAIN:-localhost}
+      - CONFIG_PATH=${CONFIG_PATH:-/var/www/html/config/airports.json}
+      - APP_ENV=${APP_ENV:-}
+      - WEATHER_REFRESH_URL=http://localhost
+      - GIT_SHA=${GIT_SHA:-}
+      # PHP runtime overrides (optional). Baked defaults in the image are low
+      # (memory_limit 256M) so small single-airport hosts stay within reach;
+      # raise them here if your cameras push large frames.
+      - PHP_MEMORY_LIMIT=${PHP_MEMORY_LIMIT:-}
+      - PHP_MAX_EXECUTION_TIME=${PHP_MAX_EXECUTION_TIME:-}
+      - PHP_UPLOAD_MAX_FILESIZE=${PHP_UPLOAD_MAX_FILESIZE:-}
+      - PHP_POST_MAX_SIZE=${PHP_POST_MAX_SIZE:-}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "10"
+        tag: "{{.Name}}/{{.ID}}"

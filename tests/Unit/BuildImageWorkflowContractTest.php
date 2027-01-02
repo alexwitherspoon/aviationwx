@@ -14,9 +14,9 @@
  *      sha- tags and the 'edge' dev tip.
  *   3. 'edge' only moves on a build of main, so a manual dispatch from
  *      another branch can never re-point edge at unreviewed code.
- *   4. The image is built from the same Dockerfile and root context the
- *      deploy and QA jobs use and the production compose file builds
- *      from, or self-hosters pull a different image than production runs.
+ *   4. The image is built from the same Dockerfile and root context the QA
+ *      job builds and tests from, or self-hosters pull a different image
+ *      than the repo tests.
  *   5. Builds queue rather than cancel, so every push to main yields a
  *      pullable image even in bursts.
  *   6. The build job holds only contents: read and packages: write, the

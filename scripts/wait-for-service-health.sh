@@ -49,10 +49,10 @@ if [ "$http_ready" != "true" ]; then
     echo "Container diagnostics:"
     if command -v docker >/dev/null 2>&1; then
         echo "Container status:"
-        docker compose -f docker/docker-compose.yml ps 2>/dev/null || docker ps | grep aviationwx || echo "  (docker not available or containers not found)"
+        docker compose -f docker-compose.yml ps 2>/dev/null || docker ps | grep aviationwx || echo "  (docker not available or containers not found)"
         echo ""
         echo "Container logs (last 50 lines):"
-        docker compose -f docker/docker-compose.yml logs web 2>/dev/null | tail -50 || echo "  (could not retrieve logs)"
+        docker compose -f docker-compose.yml logs web 2>/dev/null | tail -50 || echo "  (could not retrieve logs)"
     fi
     exit 1
 fi
@@ -126,17 +126,17 @@ if [ "$config_ready" != "true" ]; then
     echo "Diagnostics:"
     if command -v docker >/dev/null 2>&1; then
         echo "Container status:"
-        docker compose -f docker/docker-compose.yml ps 2>/dev/null || echo "  (could not check status)"
+        docker compose -f docker-compose.yml ps 2>/dev/null || echo "  (could not check status)"
         echo ""
         echo "Testing API response:"
         API_RESPONSE=$(curl -s --max-time 5 "${BASE_URL}/api/weather.php?airport=kspb" 2>&1 || echo "curl failed")
         echo "  Response: ${API_RESPONSE:0:200}"
         echo ""
         echo "Container logs (last 30 lines):"
-        docker compose -f docker/docker-compose.yml logs web 2>/dev/null | tail -30 || echo "  (could not retrieve logs)"
+        docker compose -f docker-compose.yml logs web 2>/dev/null | tail -30 || echo "  (could not retrieve logs)"
         echo ""
         echo "Config file check:"
-        docker compose -f docker/docker-compose.yml exec -T web ls -la /var/www/html/config/ 2>/dev/null || echo "  (could not check config)"
+        docker compose -f docker-compose.yml exec -T web ls -la /var/www/html/config/ 2>/dev/null || echo "  (could not check config)"
     fi
     
     # For CI, we might want to continue even if config isn't fully loaded
