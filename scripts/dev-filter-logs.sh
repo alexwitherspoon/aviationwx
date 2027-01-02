@@ -6,7 +6,7 @@
 set -euo pipefail
 
 LOG_TYPE="${1:-all}"
-COMPOSE_FILE="${COMPOSE_FILE:-docker/docker-compose.yml}"
+COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}"
 
 # Colors for output
 RED='\033[0;31m'
@@ -120,7 +120,7 @@ case "$LOG_TYPE" in
         echo "  $0 all             # Show all log types"
         echo ""
         echo "Environment variables:"
-        echo "  COMPOSE_FILE       # Docker compose file (default: docker/docker-compose.yml)"
+        echo "  COMPOSE_FILE       # Docker compose file (default: docker-compose.yml)"
         exit 1
         ;;
 esac

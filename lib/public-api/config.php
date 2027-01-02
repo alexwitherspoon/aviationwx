@@ -54,9 +54,8 @@ function getPublicApiVersion(): string
  * Optional `config.public_api.canonical_base_url` in `airports.json` overrides the default. Values must be absolute
  * `http://` or `https://` URLs; validation is in `validatePublicApiConfig()`. Otherwise returns DEFAULT_CANONICAL_PUBLIC_API_V1_BASE_URL.
  *
- * The running vhost should stay aligned with `canonical_base_url` when set. Deployment may generate or install nginx
- * configuration from the same `airports.json` as the application. The committed `docker/nginx.conf` is the generic
- * self-host template (single domain, Public API served on the same origin).
+ * The running vhost should stay aligned with `canonical_base_url` when set. Deployment may generate or install
+ * reverse-proxy configuration from the same `airports.json` as the application.
  *
  * @return string Base URL for appending v1 paths (e.g. `/airports/...`)
  */

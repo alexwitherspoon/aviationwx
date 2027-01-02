@@ -6,7 +6,7 @@
  * Curl from the Docker host to a published port often appears as a bridge IP (not localhost), so you may
  * see HTTP 403. Run these tests from inside the web container so the client is localhost:
  *
- *   docker compose -f docker/docker-compose.yml exec web \
+ *   docker compose -f docker-compose.yml exec web \
  *     php vendor/bin/phpunit tests/Integration/MetricsInternalHealthEndpointsIntegrationTest.php
  *
  * Or set TEST_API_URL to a URL where Apache sees the client as localhost. If nothing is listening,
