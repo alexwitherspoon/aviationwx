@@ -214,7 +214,7 @@ The rebuild picks up code changes. `config/airports.json` is not touched by an u
 
 ### Logs
 
-Logs live inside the container under `/var/log/aviationwx/` and rotate daily (one rotated file, 100 MB cap):
+Logs live inside the container under `/var/log/aviationwx/` and rotate daily (one compressed rotated file kept, no size cap):
 
 ```bash
 # Application log (JSON Lines)
