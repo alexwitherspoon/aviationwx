@@ -105,9 +105,11 @@ aviationwx.org/
 
 ## Core Components
 
-### HTTP edge (`docker/nginx-prod.conf`)
+### HTTP edge (operator-managed)
 
-TLS terminates in nginx. **`api.aviationwx.org`** exposes Public API v1; **`embed.aviationwx.org`** serves the embed generator and forwards `/api/v1/...` to **`api/v1/router.php`** on that host so `fetch()` from the embed origin receives CORS on the first hop. **`aviationwx.org`** and **`*.aviationwx.org`** serve the dashboard. The committed **`docker/nginx-prod.conf`** is bind-mounted in production (see **`docs/DEPLOYMENT.md`**). Self-hosters get a generic single-domain template instead: **`docker/nginx.conf`**, mounted by `docker/docker-compose.selfhost.yml`, which proxies to the web container. The template's CSP `frame-ancestors` map keys on the `render` argument alone, so framing is relaxed for any request carrying `render=1`, not only routes PHP serves as embeds; the proxy enforces no route restriction.
+The container's Apache serves the dashboard, Public API, and embed pages on a single origin: port 80 inside the container, published through `APP_PORT` by the root compose. TLS termination, hostnames, and any CORS or framing policy live at the operator's edge; see [DEPLOYMENT.md](DEPLOYMENT.md#running-behind-your-own-edge). The app sets no `X-Frame-Options` or Content-Security-Policy headers of its own, so embeds are framable by default; aviationwx.org's production edge adds its own policy per host, and that configuration lives outside this repository.
+
+Self-hosters get same-origin embeds for free: `widget.js` fetches `/api/v1/airports/{id}/embed` on the page's own origin, so `fetch()` from embedded contexts needs no CORS. Operators who split the embed generator and the API across hosts must serve `/api/v1/...` on the embed origin so the widget's fetches stay same-origin.
 
 Bridge appliances authenticate to Public API `/v1/bridge/*` with required `awxb_` keys (`lib/bridge/`). Partner `ak_*` keys remain optional for other v1 routes. Fleet ops cache lives under `cache/bridges/`; weather publish requires an explicit cache-backed `weather_sources` row such as `davis_weatherlink_live` (see [CONFIGURATION.md](CONFIGURATION.md) and [DATA_FLOW.md](DATA_FLOW.md#aviationwx-bridge-push)).
 
@@ -175,7 +177,7 @@ Part of the **Internal API** (see [API.md](API.md)): JSON for the web dashboard;
 - New gated work is added by registering a pool and/or tick; ungated paths stay outside the registry (stuck-worker heartbeat cleanup remains in-process control-plane work)
 
 **Deploy worker drain (`lib/deploy-drain.php`)**: Pause new registered work before container recreate
-- CD writes `cache/deploy-drain.flag` on the shared cache volume (via `scripts/deploy-drain-workers.sh` running `deploy-drain.php` inside the live web container; host has no PHP) while Apache continues serving clients
+- A deploy process (or an operator) writes `cache/deploy-drain.flag` on the shared cache volume (via `scripts/deploy-drain-workers.sh` running `deploy-drain.php` inside the live web container; the host has no PHP) while Apache continues serving clients
 - The scheduler stops running registered enqueue ticks; in-flight ProcessPool workers may finish
 - When pools are idle, the scheduler writes `cache/deploy-drain.done` so CD can proceed
 - After `DEPLOY_WORKER_DRAIN_MAX_SECONDS`, remaining **live** pool workers are force-terminated (`ProcessPool::cleanup`: SIGTERM, brief wait, then SIGKILL); **reference** pools may continue until idle or `DEPLOY_WORKER_DRAIN_REFERENCE_MAX_SECONDS`, then remaining pools are force-terminated the same way and `.done` is written
@@ -227,7 +229,7 @@ Part of the **Internal API** (see [API.md](API.md)): JSON for the web dashboard;
 - Formats times in airport local timezone
 - Includes official FAA NOTAM links
 
-**`api/notam-map.php`**: Internal GeoJSON for the **airports directory map** only (aggregated TFR layer). **Not** a general integration surface: production enforces browser-oriented access (`lib/notam/map-api-access.php`); nginx returns 403 when `Sec-Fetch-Site` is `cross-site` (`docker/nginx-prod.conf`; the self-host template carries the same guard). Non-production and test mode stay open for local and CI. The map uses a **tap or click popup** for restriction copy (no hover tooltip) so touch UIs avoid duplicate overlays. Serve builds a **map-ready display projection** from the unified airspace store: overlapping circles and polygons that share vertical limits may collapse into one draw feature while the store retains every source record. The directory map signals airspace to research; it is not an authoritative airspace product.
+**`api/notam-map.php`**: Internal GeoJSON for the **airports directory map** only (aggregated TFR layer). **Not** a general integration surface: production enforces browser-oriented access (`lib/notam/map-api-access.php`); your edge can add the usual hardening, e.g. returning 403 when `Sec-Fetch-Site` is `cross-site`. Non-production and test mode stay open for local and CI. The map uses a **tap or click popup** for restriction copy (no hover tooltip) so touch UIs avoid duplicate overlays. Serve builds a **map-ready display projection** from the unified airspace store: overlapping circles and polygons that share vertical limits may collapse into one draw feature while the store retains every source record. The directory map signals airspace to research; it is not an authoritative airspace product.
 
 **`lib/notam/`**: NOTAM processing library
 - **`auth.php`**: NMS API OAuth authentication (bearer token with auto-refresh)
@@ -826,8 +828,8 @@ Pipeline specifics (merge order, staleness nulling, DA precedence) remain in [DA
 
 Reference-catalog classification, status-page grouping, and health-check rollup rules are in [Data Classification and Observability](#data-classification-and-observability) above. Platform endpoints and logs:
 
-- **Logging**: Comprehensive file-based logging via `lib/logger.php` (writes to `/var/log/aviationwx/`, persisted on host at `/var/aviationwx/logs`)
-- **Log Rotation**: Logrotate handles rotation (1 rotated file, 100MB max per file)
+- **Logging**: Comprehensive file-based logging via `lib/logger.php` (writes to `/var/log/aviationwx/` inside the container; the directory is not a mounted volume, so file logs do not survive container recreation)
+- **Log Rotation**: Logrotate runs daily, keeps 1 rotated file, and compresses it; there is no per-file size cap
 - **Metrics**: Application metrics via operator console and status page
 - **Health Checks**: `/health.php` for uptime monitoring
 - **Status Page**: `/status.php` for system and reference-catalog health (see [OPERATIONS.md](OPERATIONS.md#status-page))

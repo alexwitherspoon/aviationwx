@@ -29,7 +29,7 @@ make shell
 
 # Inside container, you can run PHP scripts:
 cd /var/www/html
-php scripts/unified-webcam-worker.php --worker kspb 0
+php scripts/unified-webcam-worker.php --single kspb 0
 ```
 
 ### 3. Check Weather API
@@ -40,7 +40,7 @@ curl -s 'http://localhost:8080/api/weather.php?airport=kspb' | python3 -m json.t
 ### 4. View Cached Images
 ```bash
 # List cached webcam images
-docker compose -f docker/docker-compose.yml exec web ls -lh /var/www/html/cache/webcams/*/
+docker compose -f docker/docker-compose.local.yml exec web ls -lh /var/www/html/cache/webcams/*/
 ```
 
 ### 5. Test Full Page
@@ -65,16 +65,16 @@ The scheduler daemon runs automatically inside the Docker container and handles 
 
 ```bash
 # Check scheduler status
-docker compose -f docker/docker-compose.yml exec web cat /tmp/scheduler.lock | jq
+docker compose -f docker/docker-compose.local.yml exec web cat /tmp/scheduler.lock | jq
 
 # Manually trigger webcam update for specific airport/camera
-docker compose -f docker/docker-compose.yml exec -T web php scripts/unified-webcam-worker.php --worker kspb 0
+docker compose -f docker/docker-compose.local.yml exec -T web php scripts/unified-webcam-worker.php --single kspb 0
 ```
 
 ## 📁 Directory Structure
 
 ```
-aviationwx.org/
+aviationwx/
 ├── index.php                    # Main router
 ├── pages/airport.php            # Airport page template
 ├── api/weather.php              # Weather API fetcher
@@ -98,13 +98,13 @@ aviationwx.org/
 **Webcam images not showing?**
 ```bash
 # Check if scheduler is running
-docker compose -f docker/docker-compose.yml exec web ps aux | grep scheduler
+docker compose -f docker/docker-compose.local.yml exec web ps aux | grep scheduler
 
 # Check scheduler lock file
-docker compose -f docker/docker-compose.yml exec web cat /tmp/scheduler.lock
+docker compose -f docker/docker-compose.local.yml exec web cat /tmp/scheduler.lock
 
 # Manually trigger webcam fetch
-docker compose -f docker/docker-compose.yml exec -T web php scripts/unified-webcam-worker.php --worker kspb 0
+docker compose -f docker/docker-compose.local.yml exec -T web php scripts/unified-webcam-worker.php --single kspb 0
 ```
 
 **Weather data not loading?**
@@ -116,7 +116,7 @@ curl 'http://localhost:8080/api/weather.php?airport=kspb'
 **Container not running?**
 ```bash
 # Check container status
-docker compose -f docker/docker-compose.yml ps
+docker compose -f docker/docker-compose.local.yml ps
 
 # View logs
 make logs

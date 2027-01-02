@@ -342,12 +342,12 @@ Configure the server's public network identity for FTP/SFTP services and URL gen
 | `public_ip` | string | Optional: explicit IPv4 for FTP passive mode (use only if DNS unavailable at startup) |
 | `public_ipv6` | string | Optional static IPv6 override for upload endpoint cache |
 | `upload_hostname` | string | Hostname for FTP/SFTP uploads |
-| `network_ports` | object | Optional object defining TCP ports for self-hosted production (all port values must be JSON **numbers**, not strings). `deploy-configure-firewall.sh` applies host UFW/iptables/NAT; the web container entrypoint sets **ProFTPD** `Port` from **`ftp_control`** only (passive range from the map), **sshd** (SFTP on `sftp`), and **fail2ban** jails. Omitted keys use defaults: `http` 80, `https` 443, `ftp_control` 2121, `ftps_explicit_tls` 2122, `sftp` 2222, `ftp_passive_min`/`max` 50000–51000, `ssh` 22, `ftps_alt` null. **`ftps_explicit_tls`** is used for host firewall/fail2ban when that inbound port differs from `ftp_control`; ProFTPD still binds a single control port (`ftp_control`). **`ssh`** opens the host admin SSH port in UFW only. **`ftps_alt`**: optional extra inbound control port on the host; NAT REDIRECT targets **`ftp_control`**. |
+| `network_ports` | object | Optional object defining TCP ports for the upload cluster (all port values must be JSON **numbers**, not strings). The container entrypoint applies **ProFTPD** `Port` from **`ftp_control`** only (passive range from the map), **sshd** (SFTP on `sftp`), and the **fail2ban** jail port list (`ftp_control` plus `ftps_explicit_tls`, deduplicated when equal). Omitted keys use defaults: `http` 80, `https` 443, `ftp_control` 2121, `ftps_explicit_tls` 2122, `sftp` 2222, `ftp_passive_min`/`max` 50000–51000, `ssh` 22, `ftps_alt` null. **`ftps_explicit_tls`**: when it differs from `ftp_control` it joins the fail2ban jail's port list; ProFTPD still binds a single control port (`ftp_control`). **`http`**, **`https`**, **`ssh`**, and **`ftps_alt`** are validated and reported at container start but not applied inside the container; they document the operator's host firewall and NAT setup (see the note below). |
 | `dynamic_dns_refresh_seconds` | integer | Re-resolve DNS periodically (0=disabled, min 60 when enabled). Enforced by root cron + `/usr/local/libexec/aviationwx/maybe-run-refresh-upload-endpoints.sh` in the container (sources under `scripts/` in the repo). |
 | `dynamic_dns_accelerated_refresh_seconds` | integer | Optional faster refresh while upload probe is unhealthy (0=use baseline only, min 60 when enabled). |
 | `upload_daemon` | object | Optional ProFTPD connection limits. OSS defaults: `max_instances` 50, `max_clients` 40, `max_clients_per_user` 2. Production at scale should set explicit values (for example `max_instances` 800 for ~1000 cameras). Written to `/etc/proftpd/conf.d/runtime.conf` at container start. |
 
-**Network ports (`network_ports`):** When `network_ports` is present, it must be a JSON **object** (not an array), and each set port field must be a JSON **number** (not a quoted string); config validation, `deploy-configure-firewall.sh`, and `docker-entrypoint.sh` enforce this. On deploy, `deploy-configure-firewall.sh` reads `~/airports.json` (or `AIRPORTS_JSON`). At container start, `docker-entrypoint.sh` reads `config.network_ports` from `CONFIG_PATH` / `config/airports.json` and configures **ProFTPD** with a **single** control listener on **`ftp_control`** (plus passive ports), **sshd** (SFTP on `sftp`), and **fail2ban**. Host-facing ports such as **`ftps_explicit_tls`** and **`ftps_alt`** are for UFW/NAT/fail2ban when inbound ports differ from the container bind; they do not add a second ProFTPD listener. **Nginx** uses `docker/nginx.conf` (the self-host template; production loads `docker/nginx-prod.conf`). **Apache** listens on `127.0.0.1:8080` behind nginx and is not configured through `network_ports`. `network_ports.http`/`network_ports.https` drive host firewall rules only; they do not reconfigure nginx. The self-host template listens on container port 80 and `docker/docker-compose.selfhost.yml` maps it as `80:80` (the `443:443` mapping stays commented until TLS is enabled). To move the public ports, keep nginx listening on container port 80 and change the host side of the mapping, or update the Compose mapping and the template's `listen` directives together.
+**Network ports (`network_ports`):** When `network_ports` is present, it must be a JSON **object** (not an array), and each set port field must be a JSON **number** (not a quoted string); config validation and `docker-entrypoint.sh` enforce this. At container start, `docker-entrypoint.sh` reads `config.network_ports` from `CONFIG_PATH` / `config/airports.json` and configures **ProFTPD** with a **single** control listener on **`ftp_control`** (plus passive ports), **sshd** (SFTP on `sftp`), and the **fail2ban** jail port list. Host-facing keys such as **`http`**, **`https`**, **`ssh`**, and **`ftps_alt`** change nothing inside the container: they are validated, echoed at start, and describe the operator's host firewall and NAT. `ftps_alt` must differ from `ftp_control` when set (config validation enforces this); an extra inbound control port is host-level NAT work, see [Operations](OPERATIONS.md#ftps-alternate-control-port-nat-redirect). The app's Apache listens on port 80 inside the container (`APACHE_LISTEN_ADDR` can move it), and the root compose publishes it as `${APP_PORT:-8080}:80`; `network_ports.http`/`https` do not reconfigure the app. To move the published port, change `APP_PORT` or the compose mapping.
 
 **FTP Passive Mode Resolution Priority:**
 
@@ -358,13 +358,13 @@ Configure the server's public network identity for FTP/SFTP services and URL gen
 
 ### Upload health probe
 
-Production-only functional checks for FTPS and SFTP upload paths. When enabled, `upload-probe-runner.sh` uploads a small test file every `interval_sec` (default 30). `service-watchdog.sh` evaluates the heartbeat every 50 seconds and may restart **ProFTPD** or the container **sshd** after consecutive failures (at most once per 30 minutes per daemon).
+Functional checks for the FTPS and SFTP upload paths. When enabled, `upload-probe-runner.sh` uploads a small test file every `interval_sec` (default 30). `service-watchdog.sh` evaluates the heartbeat every 50 seconds and may restart **ProFTPD** or the container **sshd** after consecutive failures (at most once per 30 minutes per daemon).
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `enabled` | boolean | Must be `true` to activate (not `1` or `"true"`) |
 | `interval_sec` | integer | Probe period in seconds (15-300, default 30) |
-| `probe_connect_host` | string | Connect host for on-box probes. Empty uses `upload_hostname`. Production Docker (`network_mode: host`) should use `127.0.0.1` so probes hit local ProFTPD/sshd without hairpin NAT through the public IP |
+| `probe_connect_host` | string | Connect host for probes. Empty uses `upload_hostname`. Use `127.0.0.1` so probes hit the in-container ProFTPD/sshd listeners directly instead of hairpinning through the public IP |
 | `ftps` | object | `username` and `password` for FTPS probe (passive TLS upload) |
 | `sftp` | object | `username` and `password` for SFTP probe (upload under `files/`) |
 
@@ -377,7 +377,7 @@ Credential shape matches push cameras: `username` is alphanumeric, max 14 charac
 - Apache container health does not reflect upload health; use heartbeat and logs under [Operations](OPERATIONS.md#upload-health-probe-and-service-watchdog).
 - Heartbeat `ftps.duration_sec` / `sftp.duration_sec` report probe wall time in seconds (not milliseconds).
 
-**Production Docker:** The web container uses host networking. Set `probe_connect_host` to `127.0.0.1` so functional probes connect to local listeners on `network_ports.ftp_control` and `network_ports.sftp`. Cameras still use `upload_hostname` as usual.
+**Docker:** The probe runs inside the web container, next to ProFTPD and sshd. Set `probe_connect_host` to `127.0.0.1` so functional probes connect to the local listeners on `network_ports.ftp_control` and `network_ports.sftp`. Cameras still use `upload_hostname` as usual.
 
 FTPS probes to loopback or bare IP addresses skip TLS certificate hostname verification via `AVWX_FTPS_SKIP_HOSTNAME_VERIFY` in `pasv-probe.py` because the ProFTPD certificate SAN matches the public hostname, not `127.0.0.1`. Before each upload, probes remove any prior on-disk `aviationwx-probe-healthcheck.txt` under the probe account directory so a leftover file owned by another uid cannot wedge the check. Health does not depend on a remote FTP delete after upload; FTPS and SFTP both use that local clear plus overwrite of the fixed probe filename.
 
@@ -1170,7 +1170,7 @@ For cameras that upload images to the server:
 - FTP/FTPS: control port from `config.network_ports.ftp_control` (default 2121), same host as SFTP
 - **SSH host key roster:** `GET https://{upload_hostname}/.well-known/aviationwx-upload-ssh-host-keys.json` returns live SHA256 fingerprints from the container sshd host keys (`/etc/ssh/ssh_host_*_key.pub`). Responses use aggressive no-store cache headers (`no-store`, `max-age=0`, `s-maxage=0`). Clients can compare against `ssh-keyscan -p {sftp_port} {upload_hostname}`.
 - **Both protocols enabled**: Each push camera gets FTP and SFTP with the same credentials
-- Restricted client networks: set `config.network_ports.ftps_alt` for an extra inbound control port (NAT to `ftp_control`); `deploy-configure-firewall.sh` applies UFW and NAT on deploy. See [FTPS alternate control port (NAT redirect)](OPERATIONS.md#ftps-alternate-control-port-nat-redirect).
+- Restricted client networks: `config.network_ports.ftps_alt` names an extra inbound control port on your host; the container does not apply it, and the NAT redirect to `ftp_control` is host-level work you configure. See [FTPS alternate control port (NAT redirect)](OPERATIONS.md#ftps-alternate-control-port-nat-redirect).
 
 **Upload paths:**
 - **FTP**: Upload to `/` (ProFTPD `DefaultRoot ~` chroots to the user homedir)
@@ -1779,7 +1779,7 @@ Standard links auto-generate from best identifier. Override when needed:
 
 ## SSL Certificate Setup (FTPS)
 
-FTPS requires the wildcard certificate (`*.aviationwx.org`).
+The upload cluster's FTPS listener needs a TLS certificate for the upload hostname. The ProFTPD TLS config the container generates points at `/etc/letsencrypt/live/aviationwx.org/fullchain.pem` and `privkey.pem` (hardcoded in `lib/upload-endpoints.php`; `scripts/enable-upload-ftps.sh` checks the same paths), so the shipped flow assumes aviationwx.org's wildcard certificate layout. Generalizing this to per-domain certificates for self-hosters is tracked in #610.
 
 ### Quick Check
 
@@ -1789,20 +1789,13 @@ ls -la /etc/letsencrypt/live/aviationwx.org/
 openssl x509 -in /etc/letsencrypt/live/aviationwx.org/fullchain.pem -noout -dates
 
 # Check ProFTPD TLS status
-docker compose -f docker/docker-compose.prod.yml exec web grep TLSEngine /etc/proftpd/conf.d/tls.conf
+docker compose exec web grep TLSEngine /etc/proftpd/conf.d/tls.conf
 
-# Enable SSL manually if needed
-docker compose -f docker/docker-compose.prod.yml exec web enable-upload-ftps.sh
+# Re-sync TLS config from upload capabilities and reload ProFTPD
+docker compose exec web enable-upload-ftps.sh
 ```
 
-### Certificate Chain
-
-1. Generate wildcard cert: `certbot certonly --dns-cloudflare -d aviationwx.org -d '*.aviationwx.org'`
-2. Mount in Docker: `/etc/letsencrypt:/etc/letsencrypt:rw`
-3. Container validates and enables SSL on startup
-4. Restart container after renewal
-
-See [DEPLOYMENT.md](DEPLOYMENT.md) for full certificate setup.
+Issuance and renewal are manual: `/etc/letsencrypt` is not mounted by default (add a volume for it so certificates survive container recreation), and nothing in the image renews certificates. After any renewal, re-run the sync command above. See [DEPLOYMENT.md](DEPLOYMENT.md) for edge background.
 
 ---
 
@@ -1930,7 +1923,7 @@ When `config.public_api.enabled` is true, the Public API and weather history fea
 |--------|---------|-------------|
 | `canonical_base_url` | `https://api.aviationwx.org/v1` | Optional. Absolute `http://` or `https://` base URL for Public API v1 with no trailing slash. Used by `getCanonicalPublicApiV1BaseUrl()` and the API docs page. Omit to use this default. Set when your deployment’s public API origin differs (self-hosted). |
 
-**Nginx:** On **api.aviationwx.org**, `/api/v1/` redirects must target the same host and path prefix as this value. CD installs **`docker/nginx-prod.conf`** from the repository (see `docker/docker-compose.prod.yml`). Any manual nginx overlay must preserve **`embed.aviationwx.org`** on-host Public API v1 routing (rewrite + `/v1/` → `api/v1/router.php`) so cross-origin `fetch()` to `/api/v1` on the embed host does not hit an off-host redirect before CORS. Deploy runs **`scripts/verify-embed-nginx-conf.php`** in the **`web` container** after image build (not on the bare host). CI covers the same rules via **`tests/Unit/NginxEmbedVhostConfigTest.php`**.
+**Edge note:** `canonical_base_url` should match the origin your edge actually serves the Public API from. If you split the embed generator and the API across hosts, serve `/api/v1/...` on the embed origin without an off-host redirect, so the widget's `fetch()` receives CORS headers on the first hop. The single container serves the API and embeds from one origin; self-hosters usually only need to set this to their own domain. See [DEPLOYMENT.md](DEPLOYMENT.md#running-behind-your-own-edge).
 
 ### Partner API keys
 
@@ -2030,8 +2023,8 @@ The validator uses strict checking: unknown fields are rejected.
 make dev
 
 # Validate config (inside container)
-docker compose -f docker/docker-compose.yml exec web \
-  php -r "require 'lib/config.php'; var_dump(validateAirportsJsonStructure(loadAirportsConfig()));"
+docker compose -f docker/docker-compose.local.yml exec web \
+  php scripts/config-check.php
 
 # Test API endpoint
 curl http://localhost:8080/api/weather.php?airport=kspb

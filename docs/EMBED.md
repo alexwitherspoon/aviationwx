@@ -321,7 +321,7 @@ GET /api/v1/airports/{id}/embed?refresh=1
 
 **CORS:** Responses include permissive `Access-Control-Allow-Origin` for third-party embedding.
 
-**Embed host routing:** `widget.js` calls the Public API on **`embed.aviationwx.org`** (same origin as the script). Nginx maps `/api/v1/...` on that host to `api/v1/router.php` without redirecting the browser to **`api.aviationwx.org`** first, so the initial response carries CORS headers required by `fetch()` from embedded contexts. Configuration lives in **`docker/nginx-prod.conf`** (embed `server` block).
+**Embed host routing:** `widget.js` calls the Public API on the page's own origin (`window.location.origin`), same-origin by design: the container serves the embed pages, the widget assets, and `/api/v1/...` from one Apache, so `fetch()` from embedded contexts needs no CORS. For aviationwx.org the embed generator runs on a dedicated edge host; the edge maps `/api/v1/...` on that host to the app so the widget's fetches stay same-origin (edge configuration lives outside this repository). Self-hosters get same-origin embeds and API with no extra setup.
 
 ## Local Development
 
@@ -341,11 +341,13 @@ http://localhost:8080/?embed&render=1&airport=kspb&style=card&theme=light
 http://localhost:8080/public/widget-demo.html
 ```
 
-## Nginx Configuration
+## Edge Configuration
 
-Production: **`docker/nginx-prod.conf`**. The **`embed.aviationwx.org`** `server` block relaxes framing (`frame-ancestors *`, no `X-Frame-Options`) and CSP compared to the main site so widgets load in third-party iframes. Public API v1 paths use internal rewrite + **`location /v1/`** so embed-origin `fetch()` stays on the embed host (see [Embed API JSON](#embed-api-json)). Production deploy bind-mounts this file from the repository (see **`docs/DEPLOYMENT.md`**).
+The application serves the embed pages, the widget assets, and `/api/v1/...` from one Apache on one origin. It sets no framing headers (`X-Frame-Options`, CSP `frame-ancestors`), so widgets load in third-party iframes by default.
 
-Self-hosting: the generic template in **`docker/nginx.conf`**, mounted by `docker/docker-compose.selfhost.yml`, serves one domain and needs no embed subdomain. It relaxes framing for any request carrying `render=1` (the widget lives at `/?embed&render=1&...`), gated by a `map` on `$arg_render`, and serves `/api/v1/` on the same origin, which keeps the web component's `fetch()` same-origin. See [Guide 14](../guides/14-self-hosting-and-federation.md).
+Self-hosting: forward traffic to the container with any reverse proxy and you are done; the web component's `fetch()` is same-origin with no extra configuration. If you add a CSP at your edge, allow framing from the sites that embed you. See [Guide 14](../guides/14-self-hosting-and-federation.md) and [DEPLOYMENT.md](DEPLOYMENT.md#running-behind-your-own-edge).
+
+aviationwx.org's production edge adds its own CSP and framing policy per host (that configuration lives outside this repository); its embed host serves `/api/v1/...` on the embed origin so the widget's `fetch()` stays same-origin (see [Embed API JSON](#embed-api-json)).
 
 ## Content Security Policy (CSP)
 
@@ -368,6 +370,8 @@ frame-src ... https://embed.aviationwx.org;
 ```
 
 Sites without CSP (e.g., most WordPress, Squarespace) work without changes. Add these only if the widget fails to load and your console shows CSP violations.
+
+The hosts above are for aviationwx.org widgets. For a self-hosted install, use your own domain instead: the embed pages, the widget assets, and the Public API are served from the same origin.
 
 ## Caching and Updates
 
