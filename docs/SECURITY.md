@@ -116,7 +116,7 @@ AviationWX uses a **dual fail2ban architecture** for defense in depth:
 
 ```
 Protected Services:
-- ProFTPD: one control listener inside the container (`listen_port` = `ftp_control`; FTP and explicit FTPS/STARTTLS on that port). `ftps_explicit_tls` in `network_ports` is for host UFW/fail2ban when you expose a distinct inbound port for explicit-TLS clients; it is not a second ProFTPD bind (same instance as `ftp_control`; use `ftps_alt` NAT for extra inbound ports).
+- ProFTPD: one control listener inside the container (`listen_port` = `ftp_control`; FTP and explicit FTPS/STARTTLS on that port). `ftps_explicit_tls` in `network_ports` joins the container jail's port list when it differs from `ftp_control` (deduplicated when equal); it is not a second ProFTPD bind (same instance as `ftp_control`).
 - sshd-sftp (SFTP) on `sftp` from `config.network_ports` (default 2222)
 
 Ban Policy (Forgiving):
@@ -125,14 +125,14 @@ Ban Policy (Forgiving):
 - Still prevents brute force attacks
 ```
 
-`config.network_ports.ftps_alt` adds another host TCP port that REDIRECTs to `ftp_control` (same ProFTPD instance; client source IP preserved for logging and bans). Defaults: `ftp_control` 2121, `ftps_alt` unset. See [FTPS alternate control port (NAT redirect)](OPERATIONS.md#ftps-alternate-control-port-nat-redirect).
+`config.network_ports.ftps_alt` names an extra inbound control port on your host; config validation requires it to differ from `ftp_control`, but nothing inside the container applies it. The NAT redirect to `ftp_control` (same ProFTPD instance; client source IP preserved for logging and bans) is host-level work you configure, and your host firewall must allow the port. Defaults: `ftp_control` 2121, `ftps_alt` unset. See [FTPS alternate control port (NAT redirect)](OPERATIONS.md#ftps-alternate-control-port-nat-redirect).
 
 **Rationale:** Cameras may have temporary misconfigurations, network issues, or power cycles. We don't want to permanently ban legitimate equipment during setup.
 
 ### Host Fail2ban (Strict - Server SSH)
 
 **Purpose:** Protect server management SSH access  
-**Configuration:** `config/host-fail2ban.d/aviationwx-sshd.conf`  
+**Configuration:** `config/host-fail2ban.d/aviationwx-sshd.conf` (ships with the repository; install it on the host yourself, nothing applies it automatically)  
 **Policy:** Strict protection for server access
 
 ```
@@ -171,75 +171,27 @@ See [Operations Guide](OPERATIONS.md#fail2ban-management) for fail2ban managemen
 
 ## Content Security Policy (CSP)
 
-AviationWX implements a Content Security Policy to prevent XSS attacks and unauthorized resource loading.
+The application does not set a Content-Security-Policy or framing headers. It serves the dashboard, API, and embed pages with no CSP and no `X-Frame-Options`, so embeds are framable by default, and any policy a browser enforces comes from the operator's edge: reverse proxy, CDN, or WAF.
 
-### Current CSP Configuration
+For aviationwx.org, the production edge sets the policy (outside this repository). For reference, it allows:
 
-The CSP is configured in `docker/nginx-prod.conf` with different policies for different subdomains:
-
-**Main Site & Airport Pages** (`aviationwx.org`, `*.aviationwx.org`):
-```
-default-src 'self';
-img-src 'self' data: blob: https:;
-script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com;
-style-src 'self' 'unsafe-inline';
-connect-src 'self' https://cloudflareinsights.com https://api.rainviewer.com https://tilecache.rainviewer.com https://tile.openweathermap.org;
-worker-src 'self' blob:;
-frame-ancestors 'self';
-base-uri 'self';
-form-action 'self';
-```
-
-**Embed Subdomain** (`embed.aviationwx.org`):
-- Same as main site but with `frame-ancestors *` to allow embedding anywhere
-
-### Cloudflare Integration
-
-The CSP explicitly allows:
 - ✅ **Cloudflare Web Analytics** (`static.cloudflareinsights.com`, `cloudflareinsights.com`)
-- ✅ **Cloudflare Email Obfuscation** (via `/cdn-cgi/` paths covered by `'self'`)
 - ✅ **Inline scripts** (via `'unsafe-inline'` - required for inline dashboard scripts)
+- ✅ **Weather overlay services**: RainViewer (`api.rainviewer.com`, `tilecache.rainviewer.com`) for precipitation radar and OpenWeatherMap (`tile.openweathermap.org`) for cloud cover tiles
 
-### Weather Overlay Services
-
-The CSP allows connections to external weather overlay services:
-- ✅ **RainViewer API** (`api.rainviewer.com`, `tilecache.rainviewer.com`) - Precipitation radar
-- ✅ **OpenWeatherMap** (`tile.openweathermap.org`) - Cloud cover tiles
-
-### CSP-Report-Only Warnings
-
-If you see **"[Report Only]"** CSP violations in browser console:
-
-**These are NOT blocking any functionality** - they're just monitoring reports.
-
-**Source**: Likely from Cloudflare's dashboard settings:
-1. **Cloudflare Dashboard** → **Security** → **Page Rules**
-2. Look for CSP-Report-Only headers in Transform Rules or WAF settings
-3. This is used for testing stricter CSP policies without breaking the site
-
-**Options**:
-- **Keep as-is**: Report-Only mode is safe for monitoring
-- **Disable in Cloudflare**: Remove any CSP-Report-Only rules if not needed
-- **Tighten actual CSP**: Migrate to stricter policy based on reports
+Self-hosters who want a CSP set one at their edge. If you embed widgets on your site, make sure the policy's `frame-ancestors` permits the sites doing the embedding (or omits the restriction).
 
 ### Troubleshooting CSP Issues
 
 **Symptom**: Scripts/styles not loading, console shows CSP errors
 
-**Solutions**:
-1. Check if errors are `[Report Only]` (safe) vs actual blocks
-2. Verify `docker/nginx-prod.conf` CSP matches expected policy
-3. Check Cloudflare Dashboard for additional CSP rules
-4. Test with Cloudflare proxy disabled (DNS-only mode)
+The app ships no CSP, so CSP errors come from your edge or a CDN/WAF in front of the container:
 
-**Adding new external resources**:
-1. Update `script-src` or `style-src` in `docker/nginx-prod.conf`
-2. Apply to ALL server blocks (embed + main site)
-3. Test thoroughly before deploying
+1. Check if errors are `[Report Only]` (safe monitoring) vs actual blocks
+2. Review the CSP headers your reverse proxy or edge adds
+3. If a CDN/WAF injects its own policy (Cloudflare dashboard rules are a common source), adjust it there
 
-### Operational Commands
-
-See [Operations Guide](OPERATIONS.md#fail2ban-management) for fail2ban management commands.
+**Adding new external resources**: update `script-src`, `style-src`, or `connect-src` wherever your edge sets the policy, and test before rolling out.
 
 ## If You Accidentally Committed Secrets
 
