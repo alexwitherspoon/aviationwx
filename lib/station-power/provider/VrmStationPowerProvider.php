@@ -502,6 +502,20 @@ final class VrmStationPowerProvider
             $canonical['time_to_go_display'] = null;
         }
 
+        // Plausibility gate: an hours figure physics cannot support never
+        // reaches the cache, whether it is VRM's raw display passing through
+        // or a recompute. The ceiling is the same recompute at a full bank, so
+        // an honest number can never trip it; the load floor rejects readings
+        // below a realistic minimum, and a missing load fails closed. Sites
+        // with no battery config skip the ceiling but keep the load floor.
+        $ttgDisplay = $canonical['time_to_go_display'] ?? null;
+        if ($ttgDisplay !== null) {
+            $ttgHours = is_numeric($ttgDisplay) ? (float) $ttgDisplay : null;
+            if (!BatterySocEstimator::isTtgPlausible($ttgHours, $loadWatts, $nominalVoltage, $capacityAh)) {
+                $canonical['time_to_go_display'] = null;
+            }
+        }
+
         return $canonical;
     }
 

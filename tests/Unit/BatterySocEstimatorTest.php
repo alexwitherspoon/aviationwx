@@ -548,4 +548,96 @@ final class BatterySocEstimatorTest extends TestCase
         $this->assertFalse(BatterySocEstimator::hasUsableVoltage(NAN), 'NAN is no reading');
         $this->assertFalse(BatterySocEstimator::hasUsableVoltage(INF), 'INF is no reading');
     }
+
+    // ------------------------------------------------------------------
+    // Time-to-go plausibility gate: an hours figure physics cannot support
+    // never reaches the cache. The ceiling is the same recompute at a full
+    // bank (capacity_Wh / load); the load floor rejects readings below a
+    // realistic minimum.
+    // ------------------------------------------------------------------
+
+    /**
+     * 24V/100Ah at 30W is an 80h full-bank ceiling. A 40h time-to-go is
+     * inside it and stands.
+     */
+    public function testTtgUnderCeilingIsPlausible(): void
+    {
+        $this->assertTrue(BatterySocEstimator::isTtgPlausible(40.0, 30.0, 24, 100.0));
+    }
+
+    /**
+     * The 4d2 shape: VRM's raw 240h on a bank whose full charge only lasts
+     * 80h at that load. Physics cannot support it.
+     */
+    public function testTtgAboveCeilingIsNotPlausible(): void
+    {
+        $this->assertFalse(BatterySocEstimator::isTtgPlausible(240.0, 30.0, 24, 100.0));
+    }
+
+    /**
+     * The boundary: a time-to-go exactly at the full-bank ceiling is a full
+     * bank at that load, which is real. Honest recomputes at SOC <= 100 can
+     * reach it but never exceed it.
+     */
+    public function testTtgAtCeilingIsPlausible(): void
+    {
+        $this->assertTrue(BatterySocEstimator::isTtgPlausible(80.0, 30.0, 24, 100.0));
+    }
+
+    /**
+     * The display rounds time-to-go to whole hours, so an honest high-SOC
+     * recompute can land up to half an hour above the exact ceiling. 24V/100Ah
+     * at 250W has a 9.6h ceiling; a near-full bank recomputes to ~9.5h and
+     * displays "10". That rounding slack must not false-positive.
+     */
+    public function testTtgRoundingSlackAboveCeilingIsPlausible(): void
+    {
+        $this->assertTrue(BatterySocEstimator::isTtgPlausible(10.0, 250.0, 24, 100.0));
+    }
+
+    /**
+     * The load floor: below about one camera (5W) the load reading is idle
+     * draw or a broken sensor, not an operating load, so no time-to-go against
+     * it is trustworthy even when the hours look modest.
+     */
+    public function testLoadBelowFloorIsNotPlausible(): void
+    {
+        $this->assertFalse(BatterySocEstimator::isTtgPlausible(10.0, 3.0, 24, 100.0));
+    }
+
+    /**
+     * No usable load means nothing to sanity-check the time-to-go against, so
+     * it fails closed. This is the 4d2 shape, where the cached load is null.
+     */
+    public function testNullLoadIsNotPlausible(): void
+    {
+        $this->assertFalse(BatterySocEstimator::isTtgPlausible(240.0, null, 24, 100.0));
+    }
+
+    /**
+     * A site with no battery config has no capacity_Wh to build a ceiling
+     * from, so the ceiling is skipped. The load floor still applies.
+     */
+    public function testMissingBatteryConfigSkipsCeilingButKeepsLoadFloor(): void
+    {
+        $this->assertTrue(
+            BatterySocEstimator::isTtgPlausible(240.0, 30.0, null, null),
+            'no config with a real load: ceiling skipped, TTG stands'
+        );
+        $this->assertFalse(
+            BatterySocEstimator::isTtgPlausible(10.0, 3.0, null, null),
+            'no config with a sub-floor load: load floor still rejects'
+        );
+    }
+
+    /**
+     * An absent, zero, negative, or non-finite time-to-go is not a reading.
+     */
+    public function testInvalidTtgIsNotPlausible(): void
+    {
+        $this->assertFalse(BatterySocEstimator::isTtgPlausible(null, 30.0, 24, 100.0), 'null TTG');
+        $this->assertFalse(BatterySocEstimator::isTtgPlausible(0.0, 30.0, 24, 100.0), 'zero TTG');
+        $this->assertFalse(BatterySocEstimator::isTtgPlausible(-5.0, 30.0, 24, 100.0), 'negative TTG');
+        $this->assertFalse(BatterySocEstimator::isTtgPlausible(NAN, 30.0, 24, 100.0), 'NAN TTG');
+    }
 }
