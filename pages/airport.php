@@ -1182,12 +1182,14 @@ if ($themeCookie === 'dark') {
         $showStationPowerBlock = isAirportLimitedAvailability($airport) && isAirportStationPowerConfigured($airport);
         $stationPowerData = null;
         $stationPowerDisplayable = false;
+        $stationPowerCurrent = false;
         $stationPowerSampleTsSec = 0;
         $stationPowerPollSeconds = 60;
         if ($showStationPowerBlock) {
             $stationPowerPollSeconds = getStationPowerRefreshSeconds($airport);
             $stationPowerData = loadStationPowerCache($airportId);
             $stationPowerDisplayable = is_array($stationPowerData) && stationPowerCacheIsDisplayable($stationPowerData);
+            $stationPowerCurrent = is_array($stationPowerData) && stationPowerCacheIsCurrent($stationPowerData);
             if ($stationPowerDisplayable && is_array($stationPowerData)) {
                 $sampleMs = isset($stationPowerData['sample_time_ms']) ? (int) $stationPowerData['sample_time_ms'] : 0;
                 if ($sampleMs > 0) {
@@ -1202,13 +1204,17 @@ if ($themeCookie === 'dark') {
                 <div class="station-power-header-titles">
                     <h2 id="station-power-heading" class="station-power-title">Station Power</h2>
                 </div>
-                <p id="station-power-last-updated-row" class="station-power-last-updated weather-last-updated-text" style="font-size: 0.85rem; color: #555; margin: 0; display: <?= $stationPowerDisplayable ? 'block' : 'none' ?>;">Last updated: <span id="station-power-timestamp-clock-skew" class="timestamp-clock-skew" style="display: none;" title="Your device clock may be incorrect">🕐⚠️ </span><span id="station-power-timestamp-warning" class="weather-timestamp-warning" style="display: none;">⚠️ </span><span id="station-power-last-updated"<?= $stationPowerSampleTsSec > 0 ? ' data-timestamp="' . htmlspecialchars((string) $stationPowerSampleTsSec, ENT_QUOTES, 'UTF-8') . '"' : '' ?> title="Latest observation time for displayed averages (not server fetch time)">--</span></p>
+                <p id="station-power-last-updated-row" class="station-power-last-updated weather-last-updated-text" style="font-size: 0.85rem; color: #555; margin: 0; display: <?= $stationPowerDisplayable ? 'block' : 'none' ?>;">Last updated: <span id="station-power-timestamp-clock-skew" class="timestamp-clock-skew" style="display: none;" title="Your device clock may be incorrect">🕐⚠️ </span><span id="station-power-timestamp-warning" class="weather-timestamp-warning" title="Not current: showing last known station power values. Time left is hidden until a fresh reading arrives." style="display: <?= ($stationPowerDisplayable && !$stationPowerCurrent) ? 'inline' : 'none' ?>;">⚠️ </span><span id="station-power-last-updated" data-current="<?= $stationPowerCurrent ? '1' : '0' ?>"<?= $stationPowerSampleTsSec > 0 ? ' data-timestamp="' . htmlspecialchars((string) $stationPowerSampleTsSec, ENT_QUOTES, 'UTF-8') . '"' : '' ?> title="Latest observation time for displayed averages (not server fetch time)">--</span></p>
             </div>
             <p id="station-power-empty-state" class="station-power-empty" style="display: <?= $stationPowerDisplayable ? 'none' : 'block' ?>;">No station power data yet.</p>
                 <?php
                 /** @var array<string,mixed> $sp */
                 $sp = ($stationPowerDisplayable && is_array($stationPowerData)) ? $stationPowerData : [];
                 $cells = stationPowerDashboardFormatCells($sp);
+                // A time-to-go is only trustworthy while the row is current. Past
+                // the currency window the readings are last-known, so the estimate
+                // is withheld rather than guessed from a stale load.
+                $stationPowerTtgCell = ($stationPowerDisplayable && !$stationPowerCurrent) ? '---' : $cells['ttg'];
                 ?>
             <div id="station-power-data" class="station-power-data" style="display: <?= $stationPowerDisplayable ? 'block' : 'none' ?>;">
             <div class="station-power-layout">
@@ -1238,7 +1244,7 @@ if ($themeCookie === 'dark') {
                         </div>
                         <div class="station-power-metric station-power-battery-side station-power-battery-ttg">
                             <span class="label" title="Estimated time left on battery at current loads">Time left</span>
-                            <span id="station-power-value-ttg" class="value station-power-battery-secondary"><?= $cells['ttg'] ?></span>
+                            <span id="station-power-value-ttg" class="value station-power-battery-secondary"><?= $stationPowerTtgCell ?></span>
                         </div>
                     </div>
                 </div>

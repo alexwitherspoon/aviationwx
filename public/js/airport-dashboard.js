@@ -4643,8 +4643,11 @@ function updateStationPowerTimestamp() {
     updateTimestampDisplay(el, ts);
     const warningElem = document.getElementById('station-power-timestamp-warning');
     if (warningElem) {
-        // Facility telemetry: do not use weather fail-closed staleness for this indicator.
-        warningElem.style.display = 'none';
+        // Currency staleness: the server reports whether the cache was fetched
+        // within the currency window via data-current. Past it, flag the row as
+        // last-known so stale voltage/SOC are not read as live. The threshold
+        // lives server-side only; this just mirrors the flag.
+        warningElem.style.display = el.dataset.current === '0' ? 'inline' : 'none';
     }
 }
 
@@ -4684,8 +4687,9 @@ function formatStationPowerTtg(s) {
  * Mirrors `stationPowerDashboardFormatCells` / `formatStationPowerTtg` rules on the server.
  *
  * @param {object} sp Station power payload from `/api/station-power.php`
+ * @param {boolean} current Whether the server reports the row as fetched within the currency window; when false the time-to-go is withheld rather than shown from a stale load
  */
-function displayStationPower(sp) {
+function displayStationPower(sp, current) {
     let solarTotal = null;
     if (sp.solar_total_watts !== null && sp.solar_total_watts !== undefined && !Number.isNaN(Number(sp.solar_total_watts))) {
         solarTotal = Number(sp.solar_total_watts);
@@ -4772,7 +4776,10 @@ function displayStationPower(sp) {
 
     const elTtg = document.getElementById('station-power-value-ttg');
     if (elTtg) {
-        elTtg.textContent = formatStationPowerTtg(sp.time_to_go_display);
+        // Withhold the time-to-go unless the row is current. A missing flag is
+        // treated as not current (fail closed): showing a stale estimate as live
+        // is the exact failure this guard exists to prevent.
+        elTtg.textContent = current ? formatStationPowerTtg(sp.time_to_go_display) : '---';
     }
 
     const socRaw = sp.battery_soc_percent;
@@ -4811,8 +4818,9 @@ function displayStationPower(sp) {
  *
  * @param {boolean} displayable Whether `fetched_at` is within the station power retention window
  * @param {object|null} sp Canonical `station_power` object, or null when not displayable
+ * @param {boolean} current Whether the server reports the row as fetched within the currency window
  */
-function applyStationPowerView(displayable, sp) {
+function applyStationPowerView(displayable, sp, current) {
     const emptyEl = document.getElementById('station-power-empty-state');
     const dataEl = document.getElementById('station-power-data');
     const row = document.getElementById('station-power-last-updated-row');
@@ -4832,11 +4840,14 @@ function applyStationPowerView(displayable, sp) {
     if (row) {
         row.style.display = 'block';
     }
-    displayStationPower(sp);
+    displayStationPower(sp, current);
     const sampleMs = sp.sample_time_ms;
     const tsSec = sampleMs > 0 ? Math.floor(sampleMs / 1000) : 0;
     const lu = document.getElementById('station-power-last-updated');
     if (lu) {
+        // Mirror the server currency flag so the timer-driven timestamp refresh
+        // keeps the stale warning in step with the latest poll.
+        lu.dataset.current = current ? '1' : '0';
         if (tsSec > 0) {
             lu.dataset.timestamp = String(tsSec);
         } else {
@@ -4876,7 +4887,7 @@ function fetchStationPower() {
             const stationPowerPayload = (raw !== null && typeof raw === 'object' && !Array.isArray(raw))
                 ? raw
                 : null;
-            applyStationPowerView(!!data.displayable, stationPowerPayload);
+            applyStationPowerView(!!data.displayable, stationPowerPayload, !!data.current);
         })
         .catch(() => {
             /* keep last good render */

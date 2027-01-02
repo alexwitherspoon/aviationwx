@@ -53,6 +53,30 @@ function stationPowerCacheIsDisplayable(array $cache): bool
 }
 
 /**
+ * Whether the cached row is recent enough to keep publishing a time-to-go.
+ *
+ * Anchors on fetched_at, not sample_time_ms: a failed fetch does not rewrite
+ * the cache, so fetched_at freezes at the last successful fetch, while
+ * sample_time_ms oscillates with the provider's ring bucketing and would
+ * false-positive a healthy site. Past the window the row is a last-known
+ * trail, not current, so the dashboard keeps voltage/SOC visible but drops the
+ * time-to-go.
+ *
+ * @param array<string,mixed> $cache Canonical cache
+ */
+function stationPowerCacheIsCurrent(array $cache): bool
+{
+    if (!isset($cache['fetched_at']) || !is_numeric($cache['fetched_at'])) {
+        return false;
+    }
+    $fetched = (int) $cache['fetched_at'];
+    if ($fetched <= 0) {
+        return false;
+    }
+    return (time() - $fetched) <= STATION_POWER_CURRENCY_WINDOW_SECONDS;
+}
+
+/**
  * Atomically write canonical station power JSON.
  *
  * @param array<string,mixed> $canonical

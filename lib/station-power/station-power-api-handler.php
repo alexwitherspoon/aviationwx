@@ -41,6 +41,10 @@ function stationPowerApiBuildResponse(string $rawIdentifier): array
     $pollSeconds = getStationPowerRefreshSeconds($airport);
     $cache = loadStationPowerCache($airportId);
     $displayable = is_array($cache) && stationPowerCacheIsDisplayable($cache);
+    // Currency is a pure fetched_at window, orthogonal to displayability: the
+    // dashboard uses it to decide whether a time-to-go can be trusted, while
+    // displayability decides whether any row renders at all.
+    $current = is_array($cache) && stationPowerCacheIsCurrent($cache);
 
     // The raw reported SOC is for cache-side drift diagnosis only. This
     // endpoint, like every screen, publishes the resolved value. The check
@@ -54,12 +58,14 @@ function stationPowerApiBuildResponse(string $rawIdentifier): array
         'success' => true,
         'poll_interval_seconds' => $pollSeconds,
         'displayable' => $displayable,
+        'current' => $current,
         'station_power' => $displayable ? $cache : null,
     ];
 
     aviationwx_log('info', 'station_power api served', [
         'airport_id' => $airportId,
         'displayable' => $displayable,
+        'current' => $current,
     ], 'user');
 
     return [HTTP_STATUS_OK, $payload];
