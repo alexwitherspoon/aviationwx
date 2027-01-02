@@ -6,28 +6,20 @@ Options -Indexes
     RewriteEngine On
     RewriteBase /
 
-    # Note: HTTPS redirection is handled by Nginx in production
+    # Note: this container serves plain HTTP; TLS termination belongs to the
+    # operator's edge (reverse proxy or host), not here.
 
-    # Handle subdomain requests (Host header preserved by reverse proxy)
-    # Match subdomain pattern like kspb.aviationwx.org
-    RewriteCond %{HTTP_HOST} ^([^\.]+)\.aviationwx\.org$ [NC]
-    # Exclude www, bare domain, and the feature subdomains routed by index.php
-    # These are handled by PHP routing, not as airport identifiers
-    RewriteCond %1 !^(www|aviationwx|status|guides|embed|api|terms|airports|discover)$ [NC]
-    # Exclude existing PHP files (weather.php, webcam.php, etc.)
-    RewriteCond %{REQUEST_FILENAME} !-f
-    # Rewrite to index.php with airport parameter
-    RewriteRule ^(.*)$ index.php?airport=%1 [QSA,L]
+    # Airport subdomains (e.g. kspb.example.com) are resolved in PHP, not here:
+    # index.php reads the Host header and maps it to an airport through the
+    # configured base_domain (resolveAirportIdentifierFromHost in lib/config.php).
+    # That path is domain-agnostic, so no host-specific rewrite is needed.
 
-    # Sitemap only on root domain to establish single authoritative source
+    # Route sitemap.xml to the XML generator on every host. api/sitemap.php
+    # serves it only from the configured base domain (apex or www) and returns
+    # 404 elsewhere, so there is a single authoritative sitemap without
+    # hardcoding a domain here.
     RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteCond %{HTTP_HOST} ^(www\.)?aviationwx\.org$ [NC]
     RewriteRule ^sitemap\.xml$ api/sitemap.php [L]
-    
-    # Block subdomain sitemaps (prevents duplicate sitemap discovery)
-    RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteCond %{HTTP_HOST} !^(www\.)?aviationwx\.org$ [NC]
-    RewriteRule ^sitemap\.xml$ - [R=404,L]
 
     # Route robots.txt to public/robots.txt
     RewriteCond %{REQUEST_FILENAME} !-f
@@ -51,8 +43,9 @@ Options -Indexes
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteRule ^api/v1/(.*)$ api/v1/router.php [QSA,L]
 
-    # Route widget.js to public/js/widget.js for embed convenience
-    # Allows users to use https://embed.aviationwx.org/widget.js
+    # Route widget.js to public/js/widget.js for embed convenience. Embed
+    # users load the widget script from their own site's host, so this rule is
+    # domain-agnostic (no hardcoded host).
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteRule ^widget\.js$ public/js/widget.js [L]
 
@@ -89,7 +82,7 @@ Options -Indexes
 
 # Deny access to dev tools
 # Note: health.php and ready.php are allowed for monitoring/health checks (routed to health/)
-# The admin/ directory has been removed; operator access is via ops.aviationwx.org
+# The admin/ directory has been removed; there is no admin surface in the app.
 <FilesMatch "^(dev/|test-local\.php|test-local\.sh)$">
     Order allow,deny
     Deny from all
@@ -115,8 +108,7 @@ Options -Indexes
 
 # Deny access to hidden files (starting with .)
 # .well-known is exempt: the upload SSH host key roster is served from
-# /.well-known/ via the rewrite rule above (production nginx has an explicit
-# location block for it; this keeps Apache-in-image behavior in sync).
+# /.well-known/ via the rewrite rule above.
 <FilesMatch "^\.(?!well-known$)">
     Order allow,deny
     Deny from all
@@ -186,7 +178,8 @@ Options -Indexes
     </IfModule>
 </FilesMatch>
 
-# Cache webcam images for better performance (nginx handles this in production)
+# Cache webcam images for better performance. Disabled by default; an edge
+# reverse proxy in front of the container usually handles image caching.
 # <FilesMatch "\.jpg$">
 #     ExpiresActive On
 #     ExpiresDefault "access plus 1 minute"

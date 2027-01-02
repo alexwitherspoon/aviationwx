@@ -11,6 +11,30 @@ require_once __DIR__ . '/cache-paths.php';
 require_once __DIR__ . '/public-api/config.php';
 
 /**
+ * Decide whether the sitemap should be served for a given HTTP host.
+ *
+ * The sitemap is served only from the configured base domain (apex or www) so
+ * there is a single authoritative copy for search engines. The domain is never
+ * hardcoded: callers pass the configured base_domain, so the same code serves
+ * aviationwx.org and any self-hosted domain.
+ *
+ * Normalization matches the airport-subdomain resolver: the host is lowercased,
+ * a trailing port is dropped, and a trailing FQDN dot is removed, so
+ * "Example.com:8080." still matches the apex "example.com".
+ *
+ * @param string $host       Raw HTTP_HOST value (may include a port, may be empty)
+ * @param string $baseDomain Value from getBaseDomain()
+ * @return bool True when the host is the apex or www of baseDomain
+ */
+function shouldServeSitemapForHost(string $host, string $baseDomain): bool
+{
+    $normalized = strtolower(trim($host));
+    $normalized = rtrim(preg_replace('/:\d+$/', '', $normalized), '.');
+
+    return isPrimarySiteHost($normalized, $baseDomain);
+}
+
+/**
  * Strip a trailing stream-type annotation from a webcam name. Config names read
  * like "North Runway Camera (MJPEG)"; the parenthetical repeats the webcam
  * stream type and is dropped for sitemap display.
@@ -51,6 +75,10 @@ function getSitemapUrls(): array
         return [];
     }
     
+    // Every URL below is built from the configured base_domain, never a
+    // hardcoded domain, so a self-hosted deployment lists its own hosts.
+    $baseDomain = getBaseDomain();
+
     $urls = [
         'main' => [],
         'airports' => [],
@@ -68,7 +96,7 @@ function getSitemapUrls(): array
     
     // Main pages
     $urls['main'][] = [
-        'loc' => 'https://aviationwx.org/',
+        'loc' => 'https://' . $baseDomain . '/',
         'title' => 'Homepage',
         'lastmod' => $configLastmod,
         'changefreq' => 'daily',
@@ -76,7 +104,7 @@ function getSitemapUrls(): array
     ];
     
     $urls['main'][] = [
-        'loc' => 'https://airports.aviationwx.org/',
+        'loc' => 'https://airports.' . $baseDomain . '/',
         'title' => 'Airport Directory',
         'lastmod' => $today,
         'changefreq' => 'daily',
@@ -87,7 +115,7 @@ function getSitemapUrls(): array
     $listedAirports = getListedAirports($config);
     foreach ($listedAirports as $airportId => $airport) {
         $primaryIdentifier = getPrimaryIdentifier($airportId, $airport);
-        $airportUrl = 'https://' . strtolower($primaryIdentifier) . '.aviationwx.org/';
+        $airportUrl = 'https://' . strtolower($primaryIdentifier) . '.' . $baseDomain . '/';
         
         $weatherCacheFile = getWeatherCachePath($airportId);
         if (file_exists($weatherCacheFile)) {
@@ -122,7 +150,7 @@ function getSitemapUrls(): array
     $readmePath = $guidesDir . '/README.md';
     if (file_exists($readmePath)) {
         $urls['guides'][] = [
-            'loc' => 'https://guides.aviationwx.org/',
+            'loc' => 'https://guides.' . $baseDomain . '/',
             'title' => 'Guides Index',
             'lastmod' => date('Y-m-d', filemtime($readmePath)),
             'changefreq' => 'weekly',
@@ -141,7 +169,7 @@ function getSitemapUrls(): array
                 $guideTitle = ucwords(str_replace('-', ' ', $titlePart));
                 
                 $urls['guides'][] = [
-                    'loc' => 'https://guides.aviationwx.org/' . $guideSlug,
+                    'loc' => 'https://guides.' . $baseDomain . '/' . $guideSlug,
                     'title' => $guideTitle,
                     'lastmod' => date('Y-m-d', filemtime($filePath)),
                     'changefreq' => 'monthly',
@@ -153,7 +181,7 @@ function getSitemapUrls(): array
     
     // Tools & Resources
     $urls['tools'][] = [
-        'loc' => 'https://embed.aviationwx.org/',
+        'loc' => 'https://embed.' . $baseDomain . '/',
         'title' => 'Embed Widget Generator',
         'lastmod' => $today,
         'changefreq' => 'monthly',
@@ -161,7 +189,7 @@ function getSitemapUrls(): array
     ];
     
     $urls['tools'][] = [
-        'loc' => 'https://api.aviationwx.org/',
+        'loc' => 'https://api.' . $baseDomain . '/',
         'title' => 'API Documentation',
         'lastmod' => $today,
         'changefreq' => 'monthly',
@@ -169,7 +197,7 @@ function getSitemapUrls(): array
     ];
     
     $urls['tools'][] = [
-        'loc' => 'https://status.aviationwx.org/',
+        'loc' => 'https://status.' . $baseDomain . '/',
         'title' => 'System Status',
         'lastmod' => $today,
         'changefreq' => 'daily',
@@ -177,7 +205,7 @@ function getSitemapUrls(): array
     ];
     
     $urls['tools'][] = [
-        'loc' => 'https://discover.aviationwx.org/',
+        'loc' => 'https://discover.' . $baseDomain . '/',
         'title' => 'Discover',
         'lastmod' => $today,
         'changefreq' => 'daily',
@@ -185,7 +213,7 @@ function getSitemapUrls(): array
     ];
     
     $urls['tools'][] = [
-        'loc' => 'https://aviationwx.org/sitemap',
+        'loc' => 'https://' . $baseDomain . '/sitemap',
         'title' => 'Site Map',
         'lastmod' => $today,
         'changefreq' => 'daily',
@@ -194,7 +222,7 @@ function getSitemapUrls(): array
     
     // Legal
     $urls['legal'][] = [
-        'loc' => 'https://terms.aviationwx.org/',
+        'loc' => 'https://terms.' . $baseDomain . '/',
         'title' => 'Terms of Service',
         'lastmod' => $today,
         'changefreq' => 'yearly',
