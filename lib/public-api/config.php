@@ -56,8 +56,7 @@ function getPublicApiVersion(): string
  *
  * The running vhost should stay aligned with `canonical_base_url` when set. Deployment may generate or install nginx
  * configuration from the same `airports.json` as the application. The committed `docker/nginx.conf` is the generic
- * self-host template (single domain, Public API served on the same origin); production vhosts live in
- * `docker/nginx-prod.conf`.
+ * self-host template (single domain, Public API served on the same origin).
  *
  * @return string Base URL for appending v1 paths (e.g. `/airports/...`)
  */

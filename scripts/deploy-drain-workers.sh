@@ -7,8 +7,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-# Space-separated compose files (prod default; local may add docker-compose.override.yml).
-COMPOSE_FILE="${COMPOSE_FILE:-docker/docker-compose.prod.yml}"
+# Space-separated compose files (self-host default; set COMPOSE_FILE for your layout).
+COMPOSE_FILE="${COMPOSE_FILE:-docker/docker-compose.yml docker/docker-compose.selfhost.yml}"
 COMPOSE=(docker compose)
 # shellcheck disable=SC2086
 for _compose_file in ${COMPOSE_FILE}; do
